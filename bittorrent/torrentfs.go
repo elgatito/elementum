@@ -276,8 +276,6 @@ func (tf *TorrentFSEntry) Seek(offset int64, whence int) (int64, error) {
 		if toUpdate {
 			tf.t.ResetReaders()
 		}
-
-		tf.t.PrioritizePieces()
 	case io.SeekCurrent:
 		currentOffset, err := tf.File.Seek(0, io.SeekCurrent)
 		if err != nil {
@@ -289,7 +287,14 @@ func (tf *TorrentFSEntry) Seek(offset int64, whence int) (int64, error) {
 	}
 
 	log.Infof("Seeking at %d... with %d", seekingOffset, whence)
-	return tf.File.Seek(offset, whence)
+	ret, err := tf.File.Seek(offset, whence)
+
+	// Reader ranges come from the readers' positions, so pieces are prioritized once this one has moved
+	if whence == io.SeekStart && err == nil {
+		tf.t.PrioritizePieces()
+	}
+
+	return ret, err
 }
 
 func (tf *TorrentFSEntry) waitForPiece(piece int) error {
