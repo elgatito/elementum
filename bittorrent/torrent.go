@@ -595,9 +595,15 @@ func (t *Torrent) PrioritizePiece(piece int) {
 		t.awaitingPieces.AddInt(i)
 
 		t.withHandle(func(th lt.TorrentHandle) {
-			th.SetPieceDeadline(i, i-piece*100, 0)
+			th.SetPieceDeadline(i, pieceDeadline(piece, i), 0)
 		})
 	}
+}
+
+// pieceDeadline is the deadline, in milliseconds from now, for piece i when a reader waits for piece:
+// the awaited piece is due now and each following one 100 ms later.
+func pieceDeadline(piece, i int) int {
+	return (i - piece) * 100
 }
 
 // ClearDeadlines ...
