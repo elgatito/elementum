@@ -606,6 +606,25 @@ func pieceDeadline(piece, i int) int {
 	return (i - piece) * 100
 }
 
+// RefreshPieceDeadline sets again the deadline of a piece a reader waits for, if the piece has lost it.
+// Memory storage drops a piece's deadline and sets its priority to 0 when it refuses or evicts the piece's
+// blocks; PrioritizePieces may give the priority back, but never the deadline.
+func (t *Torrent) RefreshPieceDeadline(piece int) {
+	if t.IsBuffering.Load() || t.th == nil || t.Closer.IsSet() || t.hasPiece(piece) {
+		return
+	}
+
+	t.withHandle(func(th lt.TorrentHandle) {
+		priorities := th.PiecePriorities()
+		defer lt.DeleteStdVectorInt(priorities)
+
+		if piece < int(priorities.Size()) && priorities.Get(piece) == 0 {
+			log.Warningf("Piece %d lost its deadline while a reader waits for it, setting it again", piece)
+			th.SetPieceDeadline(piece, 0, 0)
+		}
+	})
+}
+
 // ClearDeadlines ...
 func (t *Torrent) ClearDeadlines() {
 	t.muAwaitingPieces.Lock()

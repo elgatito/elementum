@@ -20,6 +20,8 @@ import (
 
 const (
 	piecesRefreshDuration = 350 * time.Millisecond
+	// How often a reader still waiting for a piece checks that the piece kept its deadline
+	pieceDeadlineRefreshDuration = 2 * time.Second
 )
 
 // TorrentFS ...
@@ -317,6 +319,9 @@ func (tf *TorrentFSEntry) waitForPiece(piece int) error {
 	pieceRefreshTicker := time.NewTicker(piecesRefreshDuration)
 	defer pieceRefreshTicker.Stop()
 
+	deadlineRefreshTicker := time.NewTicker(pieceDeadlineRefreshDuration)
+	defer deadlineRefreshTicker.Stop()
+
 	removed := tf.removed.C()
 	seeked := tf.seeked.C()
 
@@ -333,6 +338,8 @@ func (tf *TorrentFSEntry) waitForPiece(piece int) error {
 		case <-tf.tfs.ctx.Done():
 			log.Warningf("Unable to wait for piece %d as the client closed the connection", piece)
 			return tf.tfs.ctx.Err()
+		case <-deadlineRefreshTicker.C:
+			tf.t.RefreshPieceDeadline(piece)
 		case <-pieceRefreshTicker.C:
 			continue
 		}
