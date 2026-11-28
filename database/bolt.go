@@ -415,14 +415,15 @@ func (d *BoltDatabase) GetCachedBytes(bucket []byte, key string) (cacheValue []b
 		return nil, nil
 	}
 
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
 	var value []byte
+	d.mu.RLock()
 	err = d.db.View(func(tx *bolt.Tx) error {
-		value = tx.Bucket(bucket).Get([]byte(key))
+		// A copy, as the value is read after the lock is released
+		value = bytes.Clone(tx.Bucket(bucket).Get([]byte(key)))
 		return nil
 	})
+	// Released before Delete below, which takes the write lock and so waits for every read lock, this one too
+	d.mu.RUnlock()
 
 	if err != nil || len(value) == 0 {
 		return
