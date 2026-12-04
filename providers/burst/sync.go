@@ -104,10 +104,73 @@ func github(ctx context.Context, method, target, token string, body any) ([]byte
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err == nil && resp.StatusCode != http.StatusOK {
+	switch {
+	case err != nil:
+	case resp.StatusCode == http.StatusUnauthorized:
+		err = errSignIn
+	case resp.StatusCode != http.StatusOK:
 		err = fmt.Errorf("GitHub answered %d", resp.StatusCode)
 	}
 	return b, err
+}
+
+// errSignIn is GitHub's answer to an expired or revoked token that could not be renewed.
+var errSignIn = errors.New("GitHub sign-in has expired, sign in with GitHub again")
+
+// refreshToken is the general option that keeps GitHub's refresh token. It is not in Options: the user
+// neither sees nor sets it.
+const refreshToken = "cookie_sync_refresh_token"
+
+var renewMu sync.Mutex
+
+// githubAs sends a GitHub API request with the token stored in dir. GitHub expires tokens after 8 hours:
+// an expired one is renewed with the refresh token and the request is sent again.
+func githubAs(ctx context.Context, dir, method, target string, body any) ([]byte, error) {
+	token := LoadGeneral(dir).raw("cookie_sync_token")
+	b, err := github(ctx, method, target, token, body)
+	if !errors.Is(err, errSignIn) {
+		return b, err
+	}
+	if token, err = renewToken(ctx, dir, token); err != nil {
+		return nil, err
+	}
+	return github(ctx, method, target, token, body)
+}
+
+// renewToken stores and returns a new token for the expired one. A refresh token works only once, so a
+// token another request renewed meanwhile is returned as it is.
+func renewToken(ctx context.Context, dir, expired string) (string, error) {
+	renewMu.Lock()
+	defer renewMu.Unlock()
+	opts := LoadGeneral(dir)
+	if token := opts.raw("cookie_sync_token"); token != expired {
+		return token, nil
+	}
+	if opts.raw(refreshToken) == "" { // a token that does not expire, or one of before refresh tokens
+		return "", errSignIn
+	}
+	var answer struct {
+		Token       string `json:"access_token"`
+		Refresh     string `json:"refresh_token"`
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	// Tokens of the device login are renewed without the client secret.
+	form := url.Values{"client_id": {githubClientID}, "grant_type": {"refresh_token"}, "refresh_token": {opts.raw(refreshToken)}}
+	if err := githubForm(ctx, "/login/oauth/access_token", form, &answer); err != nil {
+		return "", err
+	}
+	if answer.Token == "" {
+		log.Warningf("Cookie sync: GitHub did not renew the token: %s", cmp.Or(answer.Description, answer.Error))
+		return "", errSignIn
+	}
+	log.Info("Cookie sync: renewed the expired GitHub token")
+	return answer.Token, saveToken(dir, answer.Token, answer.Refresh)
+}
+
+// saveToken stores the token with its refresh token, "" for a token that does not expire.
+func saveToken(dir, token, refresh string) error {
+	return change(dir, func(f *file) { f.General["cookie_sync_token"], f.General[refreshToken] = token, refresh })
 }
 
 type gist struct {
@@ -123,8 +186,8 @@ type gist struct {
 }
 
 // gistContent returns the cookies file of a gist, "" when the gist has none.
-func gistContent(ctx context.Context, id, token, filename string) (string, error) {
-	b, err := github(ctx, http.MethodGet, GistAPI+"/"+id, token, nil)
+func gistContent(ctx context.Context, dir, id, filename string) (string, error) {
+	b, err := githubAs(ctx, dir, http.MethodGet, GistAPI+"/"+id, nil)
 	if err != nil {
 		return "", err
 	}
@@ -139,17 +202,17 @@ func gistContent(ctx context.Context, id, token, filename string) (string, error
 		if f.Content != "" && !f.Truncated {
 			return f.Content, nil
 		}
-		raw, err := github(ctx, http.MethodGet, f.RawURL, token, nil)
+		raw, err := githubAs(ctx, dir, http.MethodGet, f.RawURL, nil)
 		return string(raw), err
 	}
 	return "", nil
 }
 
 // gistsWithFile returns the gists that have the cookies file, most recently updated first.
-func gistsWithFile(ctx context.Context, token, filename string) []gist {
+func gistsWithFile(ctx context.Context, dir, filename string) []gist {
 	var found []gist
 	for page := 1; page <= 10; page++ { // the list is paged
-		b, err := github(ctx, http.MethodGet, fmt.Sprintf("%s?per_page=100&page=%d", GistAPI, page), token, nil)
+		b, err := githubAs(ctx, dir, http.MethodGet, fmt.Sprintf("%s?per_page=100&page=%d", GistAPI, page), nil)
 		var items []gist
 		if err != nil || json.Unmarshal(b, &items) != nil || len(items) == 0 {
 			break
@@ -177,14 +240,14 @@ type Gist struct {
 // updated first, with how many cookies of how many sites each holds.
 func ListGists(ctx context.Context, dir string) ([]Gist, error) {
 	opts := LoadGeneral(dir)
-	token, password, filename := opts.raw("cookie_sync_token"), opts.raw("cookie_sync_password"), opts.raw("cookie_sync_filename")
-	if token == "" {
+	password, filename := opts.raw("cookie_sync_password"), opts.raw("cookie_sync_filename")
+	if opts.raw("cookie_sync_token") == "" {
 		return nil, errors.New("GitHub is not connected")
 	}
 	var out []Gist
-	for _, g := range gistsWithFile(ctx, token, filename) {
+	for _, g := range gistsWithFile(ctx, dir, filename) {
 		item := Gist{ID: g.ID, Description: g.Description, Updated: g.Updated}
-		if content, err := gistContent(ctx, g.ID, token, filename); err == nil {
+		if content, err := gistContent(ctx, dir, g.ID, filename); err == nil {
 			item.Cookies, item.Sites = countCookies(content, password)
 		}
 		out = append(out, item)
@@ -257,12 +320,12 @@ func (s *cookieSync) pull(ctx context.Context, dir string, opts General) error {
 	content := ""
 	var err error
 	if id != "" {
-		content, err = gistContent(ctx, id, token, filename)
+		content, err = gistContent(ctx, dir, id, filename)
 	}
 	if content == "" { // not set, or gone: the latest gist with the file
-		if found := gistsWithFile(ctx, token, filename); len(found) > 0 {
+		if found := gistsWithFile(ctx, dir, filename); len(found) > 0 {
 			id = found[0].ID
-			if content, err = gistContent(ctx, id, token, filename); content != "" && dir != "" {
+			if content, err = gistContent(ctx, dir, id, filename); content != "" && dir != "" {
 				_ = SaveOption(dir, "cookie_sync_gist_id", id)
 				_ = SaveOption(dir, "cookie_sync_info", GistInfo(found[0].Description, id))
 			}
@@ -322,7 +385,8 @@ func (s *cookieSync) pull(ctx context.Context, dir string, opts General) error {
 }
 
 // push sends the cookies that sites changed since the pull back to the gist.
-func (s *cookieSync) push(ctx context.Context, opts General) {
+func (s *cookieSync) push(ctx context.Context, dir string) {
+	opts := LoadGeneral(dir)
 	password, filename := opts.raw("cookie_sync_password"), opts.raw("cookie_sync_filename")
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -371,7 +435,7 @@ func (s *cookieSync) push(ctx context.Context, opts General) {
 	log.Infof("Cookie sync: sending changed cookies of %v", changed)
 	content, _ := json.Marshal(s.data)
 	body := map[string]any{"files": map[string]any{filename: map[string]any{"content": string(content)}}}
-	if _, err := github(ctx, http.MethodPatch, GistAPI+"/"+opts.raw("cookie_sync_gist_id"), s.token, body); err != nil {
+	if _, err := githubAs(ctx, dir, http.MethodPatch, GistAPI+"/"+opts.raw("cookie_sync_gist_id"), body); err != nil {
 		log.Warningf("Cookie sync: update failed: %s", err)
 	}
 }
@@ -453,6 +517,7 @@ func FinishDeviceLogin(ctx context.Context, dir string, code *DeviceCode) error 
 		}
 		var answer struct {
 			Token       string `json:"access_token"`
+			Refresh     string `json:"refresh_token"` // GitHub has expired tokens for new apps since August 2026
 			Error       string `json:"error"`
 			Description string `json:"error_description"`
 			Interval    int    `json:"interval"`
@@ -462,7 +527,7 @@ func FinishDeviceLogin(ctx context.Context, dir string, code *DeviceCode) error 
 		}
 		switch {
 		case answer.Token != "":
-			return storeToken(ctx, dir, answer.Token)
+			return storeToken(ctx, dir, answer.Token, answer.Refresh)
 		case answer.Error == "slow_down":
 			interval = time.Duration(cmp.Or(answer.Interval, code.Interval+5)) * time.Second
 		case answer.Error != "authorization_pending":
@@ -472,7 +537,7 @@ func FinishDeviceLogin(ctx context.Context, dir string, code *DeviceCode) error 
 	return ErrLoginExpired
 }
 
-func storeToken(ctx context.Context, dir, token string) error {
+func storeToken(ctx context.Context, dir, token, refresh string) error {
 	// The gist of another account is not reachable with the new token.
 	user := ""
 	if b, err := github(ctx, http.MethodGet, strings.TrimSuffix(GistAPI, "/gists")+"/user", token, nil); err == nil {
@@ -488,7 +553,10 @@ func storeToken(ctx context.Context, dir, token string) error {
 			return err
 		}
 	}
-	for id, value := range map[string]any{"cookie_sync_token": token, "cookie_sync_user": user, "cookie_sync_enabled": true} {
+	if err := saveToken(dir, token, refresh); err != nil {
+		return err
+	}
+	for id, value := range map[string]any{"cookie_sync_user": user, "cookie_sync_enabled": true} {
 		if err := SaveOption(dir, id, value); err != nil {
 			return err
 		}

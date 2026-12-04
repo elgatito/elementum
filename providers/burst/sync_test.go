@@ -3,6 +3,7 @@ package burst
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -203,6 +204,7 @@ func TestImportBurst(t *testing.T) {
     <setting id="filter_cam">true</setting>
     <setting id="accept">remux</setting>
     <setting id="cookie_sync_token">TokenWithCase</setting>
+    <setting id="cookie_sync_refresh_token">RefreshWithCase</setting>
     <setting id="unknown_setting">x</setting>
 </settings>`
 	if err := os.WriteFile(burstSettings, []byte(xml), 0o644); err != nil {
@@ -237,7 +239,7 @@ func TestImportBurst(t *testing.T) {
 	if r := set["rutracker"]; r.Username != "me" || r.Password != "secret" || r.Alias != "http://mirror.example" || r.Contains != "shows" || !*r.Enabled || r.Cookies != "sid=1" {
 		t.Errorf("rutracker: %+v", r)
 	}
-	if *set["yts"].Enabled || general.num("max_results") != 15 || !general.on("filter_cam") || general.text("accept") != "remux" || general.raw("cookie_sync_token") != "TokenWithCase" {
+	if *set["yts"].Enabled || general.num("max_results") != 15 || !general.on("filter_cam") || general.text("accept") != "remux" || general.raw("cookie_sync_token") != "TokenWithCase" || general.raw(refreshToken) != "RefreshWithCase" {
 		t.Errorf("yts %+v, general %v", set["yts"], general)
 	}
 	if set["toloka"].Username != "mine" || set["toloka"].Cookies != "a=b" || general.raw("cookie_sync_user") != "octocat" {
@@ -275,7 +277,7 @@ func TestDeviceLogin(t *testing.T) {
 			if polls++; polls == 1 {
 				fmt.Fprint(w, `{"error":"authorization_pending"}`)
 			} else if r.PostForm.Get("device_code") == "DEV" {
-				fmt.Fprint(w, `{"access_token":"NEWTOKEN"}`)
+				fmt.Fprint(w, `{"access_token":"NEWTOKEN","refresh_token":"REFRESH","expires_in":28800}`)
 			}
 		case "/user":
 			if r.Header.Get("Authorization") == "Bearer NEWTOKEN" {
@@ -300,7 +302,7 @@ func TestDeviceLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := LoadGeneral(dir)
-	if g.raw("cookie_sync_token") != "NEWTOKEN" || g.raw("cookie_sync_user") != "octocat" || !g.on("cookie_sync_enabled") || g.raw("cookie_sync_gist_id") != "" || polls != 2 {
+	if g.raw("cookie_sync_token") != "NEWTOKEN" || g.raw(refreshToken) != "REFRESH" || g.raw("cookie_sync_user") != "octocat" || !g.on("cookie_sync_enabled") || g.raw("cookie_sync_gist_id") != "" || polls != 2 {
 		t.Errorf("after login: %v, %d polls", g, polls)
 	}
 	// cancelled while waiting
@@ -363,5 +365,51 @@ func TestListGists(t *testing.T) {
 	_ = SaveOption(dir, "cookie_sync_password", "wrong")
 	if gists, _ = ListGists(context.Background(), dir); len(gists) != 2 || gists[0].Cookies != 0 {
 		t.Errorf("wrong password: %+v", gists)
+	}
+}
+
+func TestTokenRenewal(t *testing.T) {
+	renewals := 0
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch {
+		case r.URL.Path == "/login/oauth/access_token":
+			// a refresh token works once, and the device login's needs no client secret
+			if renewals++; r.PostForm.Get("grant_type") != "refresh_token" || r.PostForm.Get("refresh_token") != "R1" || r.PostForm.Has("client_secret") {
+				fmt.Fprint(w, `{"error":"bad_refresh_token"}`)
+				return
+			}
+			fmt.Fprint(w, `{"access_token":"NEW","refresh_token":"R2","expires_in":28800}`)
+		case r.Header.Get("Authorization") != "Bearer NEW":
+			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+		default:
+			fmt.Fprint(w, "[]")
+		}
+	}))
+	defer hub.Close()
+	oldLogin, oldAPI := GitHubLogin, GistAPI
+	GitHubLogin, GistAPI = hub.URL, hub.URL
+	t.Cleanup(func() { GitHubLogin, GistAPI = oldLogin, oldAPI })
+
+	dir := t.TempDir()
+	_ = saveToken(dir, "OLD", "R1")
+	if _, err := githubAs(context.Background(), dir, http.MethodGet, hub.URL+"/gists", nil); err != nil {
+		t.Fatal(err)
+	}
+	if g := LoadGeneral(dir); g.raw("cookie_sync_token") != "NEW" || g.raw(refreshToken) != "R2" || renewals != 1 {
+		t.Fatalf("after renewal: %v, %d renewals", g, renewals)
+	}
+	// a request that got the expired token before the renewal uses the renewed one, R2 is not spent on it
+	if token, err := renewToken(context.Background(), dir, "OLD"); token != "NEW" || err != nil || renewals != 1 {
+		t.Errorf("renewed meanwhile: %q %v, %d renewals", token, err, renewals)
+	}
+	// renewal refused, or a token that does not expire: sign in again
+	_ = saveToken(dir, "OLD", "USED")
+	if _, err := githubAs(context.Background(), dir, http.MethodGet, hub.URL+"/gists", nil); !errors.Is(err, errSignIn) || LoadGeneral(dir).raw("cookie_sync_token") != "OLD" {
+		t.Errorf("refused renewal: %v", err)
+	}
+	_ = saveToken(dir, "OLD", "")
+	if _, err := githubAs(context.Background(), dir, http.MethodGet, hub.URL+"/gists", nil); !errors.Is(err, errSignIn) || renewals != 2 {
+		t.Errorf("no refresh token: %v, %d renewals", err, renewals)
 	}
 }
