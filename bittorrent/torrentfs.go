@@ -312,7 +312,7 @@ func (tf *TorrentFSEntry) waitForPiece(piece int) error {
 		tf.t.muAwaitingPieces.Unlock()
 	}()
 
-	tf.t.PrioritizePiece(piece)
+	tf.t.PrioritizePiece(piece, 0)
 
 	pieceRefreshTicker := time.NewTicker(piecesRefreshDuration)
 	defer pieceRefreshTicker.Stop()
@@ -334,7 +334,7 @@ func (tf *TorrentFSEntry) waitForPiece(piece int) error {
 			log.Warningf("Unable to wait for piece %d as the client closed the connection", piece)
 			return tf.tfs.ctx.Err()
 		case <-pieceRefreshTicker.C:
-			continue
+			tf.t.PrioritizePiece(piece, time.Since(now))
 		}
 	}
 

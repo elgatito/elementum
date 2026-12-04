@@ -576,34 +576,37 @@ func (t *Torrent) getBufferSize(fileOffset int64, off, length int64) (startPiece
 	return
 }
 
-// PrioritizePiece ...
-func (t *Torrent) PrioritizePiece(piece int) {
+// PrioritizePiece gives deadlines to piece, which a reader has waited for since waited ago, and to the two pieces after it.
+// It is called again while the reader waits: libtorrent drops the deadline of a piece set to priority 0, which
+// PrioritizePieces and memory storage do, so the awaited piece gets its deadline every time.
+func (t *Torrent) PrioritizePiece(piece int, waited time.Duration) {
 	t.muAwaitingPieces.Lock()
 	defer t.muAwaitingPieces.Unlock()
 
-	if t.IsBuffering.Load() || t.th == nil || t.Closer.IsSet() || t.awaitingPieces.ContainsInt(piece) {
+	if t.IsBuffering.Load() || t.th == nil || t.Closer.IsSet() {
 		return
 	}
 
 	defer perf.ScopeTimer()()
 
-	for i := piece; i < piece+3; i++ {
-		if t.awaitingPieces.ContainsInt(i) || t.hasPiece(i) {
+	for i := piece; i < min(piece+3, t.pieceCount); i++ {
+		if (i != piece && t.awaitingPieces.ContainsInt(i)) || t.hasPiece(i) {
 			continue
 		}
 
 		t.awaitingPieces.AddInt(i)
 
 		t.withHandle(func(th lt.TorrentHandle) {
-			th.SetPieceDeadline(i, pieceDeadline(piece, i), 0)
+			th.SetPieceDeadline(i, pieceDeadline(piece, i, waited), 0)
 		})
 	}
 }
 
-// pieceDeadline is the deadline, in milliseconds from now, for piece i when a reader waits for piece:
-// the awaited piece is due now and each following one 100 ms later.
-func pieceDeadline(piece, i int) int {
-	return (i - piece) * 100
+// pieceDeadline is the deadline, in milliseconds from now, of piece i when a reader has waited for piece since waited ago:
+// the awaited piece was due when the wait started and each following one 100 ms later.
+// Setting it again later keeps the same moment, so the awaited piece stays ahead of the ones after it.
+func pieceDeadline(piece, i int, waited time.Duration) int {
+	return (i-piece)*100 - int(waited.Milliseconds())
 }
 
 // ClearDeadlines ...
