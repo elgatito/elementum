@@ -420,7 +420,8 @@ func (d *BoltDatabase) GetCachedBytes(bucket []byte, key string) (cacheValue []b
 
 	var value []byte
 	err = d.db.View(func(tx *bolt.Tx) error {
-		value = tx.Bucket(bucket).Get([]byte(key))
+		// A copy, as bolt's value is only valid inside the transaction
+		value = bytes.Clone(tx.Bucket(bucket).Get([]byte(key)))
 		return nil
 	})
 
@@ -428,12 +429,11 @@ func (d *BoltDatabase) GetCachedBytes(bucket []byte, key string) (cacheValue []b
 		return
 	}
 
+	// Expired and invalid keys are left to CacheCleanup: deleting here would need the write lock while this read lock is held
 	expire, v := ParseCacheItem(value)
 	if expire > 0 && expire < util.NowInt64() {
-		d.Delete(bucket, key)
 		return nil, errors.New("Key Expired")
 	} else if expire == 0 {
-		d.Delete(bucket, key)
 		return nil, errors.New("Invalid Key")
 	}
 
