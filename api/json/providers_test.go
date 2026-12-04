@@ -103,6 +103,10 @@ func TestProviders(t *testing.T) {
 		case "/user":
 			_, _ = w.Write([]byte(`{"login":"octocat"}`))
 		case "/gists":
+			if r.Header.Get("Authorization") != "Bearer TOKEN" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			_, _ = w.Write([]byte(`[]`))
 		}
 	}))
@@ -127,6 +131,11 @@ func TestProviders(t *testing.T) {
 	}
 	if w, _ := call(http.MethodGet, "/api/providers/options", ""); strings.Contains(w.Body.String(), `"TOKEN"`) {
 		t.Error("the token is returned by the API")
+	}
+	// an expired token without a refresh token: sign in again, not "GitHub could not be reached"
+	_, _ = call(http.MethodPut, "/api/providers/options/cookie_sync_token", `{"value":"EXPIRED"}`)
+	if w, _ := call(http.MethodGet, "/api/providers/cookie-sync/gists", ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "sign in with GitHub again") {
+		t.Errorf("gists with an expired token: %d %s", w.Code, w.Body)
 	}
 
 	if w, _ := call(http.MethodPut, "/api/providers/options/filter_cam", `{"value":true}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"value":true`) {

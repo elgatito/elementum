@@ -405,11 +405,15 @@ func TestTokenRenewal(t *testing.T) {
 	}
 	// renewal refused, or a token that does not expire: sign in again
 	_ = saveToken(dir, "OLD", "USED")
-	if _, err := githubAs(context.Background(), dir, http.MethodGet, hub.URL+"/gists", nil); !errors.Is(err, errSignIn) || LoadGeneral(dir).raw("cookie_sync_token") != "OLD" {
+	if _, err := githubAs(context.Background(), dir, http.MethodGet, hub.URL+"/gists", nil); !errors.Is(err, ErrSignIn) || LoadGeneral(dir).raw("cookie_sync_token") != "OLD" {
 		t.Errorf("refused renewal: %v", err)
 	}
 	_ = saveToken(dir, "OLD", "")
-	if _, err := githubAs(context.Background(), dir, http.MethodGet, hub.URL+"/gists", nil); !errors.Is(err, errSignIn) || renewals != 2 {
+	if _, err := githubAs(context.Background(), dir, http.MethodGet, hub.URL+"/gists", nil); !errors.Is(err, ErrSignIn) || renewals != 2 {
 		t.Errorf("no refresh token: %v, %d renewals", err, renewals)
+	}
+	// the gist selector tells to sign in, not that there are no gists
+	if gists, err := ListGists(context.Background(), dir); !errors.Is(err, ErrSignIn) || gists != nil {
+		t.Errorf("gists with an expired sign-in: %v %v", gists, err)
 	}
 }

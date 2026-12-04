@@ -107,15 +107,15 @@ func github(ctx context.Context, method, target, token string, body any) ([]byte
 	switch {
 	case err != nil:
 	case resp.StatusCode == http.StatusUnauthorized:
-		err = errSignIn
+		err = ErrSignIn
 	case resp.StatusCode != http.StatusOK:
 		err = fmt.Errorf("GitHub answered %d", resp.StatusCode)
 	}
 	return b, err
 }
 
-// errSignIn is GitHub's answer to an expired or revoked token that could not be renewed.
-var errSignIn = errors.New("GitHub sign-in has expired, sign in with GitHub again")
+// ErrSignIn is GitHub's answer to an expired or revoked token that could not be renewed.
+var ErrSignIn = errors.New("GitHub sign-in has expired, sign in with GitHub again")
 
 // refreshToken is the general option that keeps GitHub's refresh token. It is not in Options: the user
 // neither sees nor sets it.
@@ -128,7 +128,7 @@ var renewMu sync.Mutex
 func githubAs(ctx context.Context, dir, method, target string, body any) ([]byte, error) {
 	token := LoadGeneral(dir).raw("cookie_sync_token")
 	b, err := github(ctx, method, target, token, body)
-	if !errors.Is(err, errSignIn) {
+	if !errors.Is(err, ErrSignIn) {
 		return b, err
 	}
 	if token, err = renewToken(ctx, dir, token); err != nil {
@@ -147,7 +147,7 @@ func renewToken(ctx context.Context, dir, expired string) (string, error) {
 		return token, nil
 	}
 	if opts.raw(refreshToken) == "" { // a token that does not expire, or one of before refresh tokens
-		return "", errSignIn
+		return "", ErrSignIn
 	}
 	var answer struct {
 		Token       string `json:"access_token"`
@@ -162,7 +162,7 @@ func renewToken(ctx context.Context, dir, expired string) (string, error) {
 	}
 	if answer.Token == "" {
 		log.Warningf("Cookie sync: GitHub did not renew the token: %s", cmp.Or(answer.Description, answer.Error))
-		return "", errSignIn
+		return "", ErrSignIn
 	}
 	log.Info("Cookie sync: renewed the expired GitHub token")
 	return answer.Token, saveToken(dir, answer.Token, answer.Refresh)
@@ -209,12 +209,15 @@ func gistContent(ctx context.Context, dir, id, filename string) (string, error) 
 }
 
 // gistsWithFile returns the gists that have the cookies file, most recently updated first.
-func gistsWithFile(ctx context.Context, dir, filename string) []gist {
+func gistsWithFile(ctx context.Context, dir, filename string) ([]gist, error) {
 	var found []gist
 	for page := 1; page <= 10; page++ { // the list is paged
 		b, err := githubAs(ctx, dir, http.MethodGet, fmt.Sprintf("%s?per_page=100&page=%d", GistAPI, page), nil)
+		if err != nil { // not "no gists": an expired sign-in has to be told
+			return nil, err
+		}
 		var items []gist
-		if err != nil || json.Unmarshal(b, &items) != nil || len(items) == 0 {
+		if json.Unmarshal(b, &items) != nil || len(items) == 0 {
 			break
 		}
 		for _, g := range items {
@@ -226,7 +229,7 @@ func gistsWithFile(ctx context.Context, dir, filename string) []gist {
 		}
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].Updated > found[j].Updated })
-	return found
+	return found, nil
 }
 
 // Gist is a gist with the cookies file, for the user to choose the one to sync with.
@@ -244,8 +247,12 @@ func ListGists(ctx context.Context, dir string) ([]Gist, error) {
 	if opts.raw("cookie_sync_token") == "" {
 		return nil, errors.New("GitHub is not connected")
 	}
+	found, err := gistsWithFile(ctx, dir, filename)
+	if err != nil {
+		return nil, err
+	}
 	var out []Gist
-	for _, g := range gistsWithFile(ctx, dir, filename) {
+	for _, g := range found {
 		item := Gist{ID: g.ID, Description: g.Description, Updated: g.Updated}
 		if content, err := gistContent(ctx, dir, g.ID, filename); err == nil {
 			item.Cookies, item.Sites = countCookies(content, password)
@@ -323,7 +330,11 @@ func (s *cookieSync) pull(ctx context.Context, dir string, opts General) error {
 		content, err = gistContent(ctx, dir, id, filename)
 	}
 	if content == "" { // not set, or gone: the latest gist with the file
-		if found := gistsWithFile(ctx, dir, filename); len(found) > 0 {
+		found, ferr := gistsWithFile(ctx, dir, filename)
+		if ferr != nil {
+			err = ferr
+		}
+		if len(found) > 0 {
 			id = found[0].ID
 			if content, err = gistContent(ctx, dir, id, filename); content != "" && dir != "" {
 				_ = SaveOption(dir, "cookie_sync_gist_id", id)

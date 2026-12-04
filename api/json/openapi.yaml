@@ -720,7 +720,7 @@ paths:
                 items: { $ref: "#/components/schemas/CookieSyncGist" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "409":
-          description: GitHub is not connected (`tracker_not_authorized`)
+          description: GitHub is not connected, or its sign-in has expired (`tracker_not_authorized`)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
