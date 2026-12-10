@@ -828,7 +828,7 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	defer lt.DeleteAddTorrentParams(torrentParams)
 
 	if options.DownloadStorage == config.StorageMemory {
-		torrentParams.SetMemoryStorage(s.GetMemorySize())
+		torrentParams.SetMemoryStorage(withPlayedBuffer(s.GetMemorySize()))
 	}
 
 	torrentParams.SetMaxConnections(getPlatformSpecificConnectionLimit())

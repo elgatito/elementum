@@ -430,7 +430,7 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 			t.MemorySize = preBufferSize + postBufferSize + (1 * t.pieceLength)
 			log.Infof("Adjusting memory size to %s, to fit all buffer!", humanize.Bytes(uint64(t.MemorySize)))
 			t.withHandle(func(lt.TorrentHandle) {
-				t.ms.SetMemorySize(t.MemorySize)
+				t.ms.SetMemorySize(withPlayedBuffer(t.MemorySize))
 			})
 		}
 	}
@@ -537,8 +537,23 @@ func (t *Torrent) AdjustMemorySize(ms int64) {
 	t.MemorySize = ms
 	log.Infof("Adjusting memory size to %s!", humanize.Bytes(uint64(t.MemorySize)))
 	t.withHandle(func(lt.TorrentHandle) {
-		t.ms.SetMemorySize(t.MemorySize)
+		t.ms.SetMemorySize(withPlayedBuffer(t.MemorySize))
 	})
+}
+
+// withPlayedBuffer adds to the memory size the extra memory that keeps already played pieces,
+// so the readahead keeps all of the memory size for the pieces ahead of the reader.
+func withPlayedBuffer(memorySize int64) int64 {
+	return memorySize + memorySize*int64(config.Get().MemoryPlayedBuffer)/100
+}
+
+// playedBufferPieces returns how many already played pieces each reader keeps in memory
+func (t *Torrent) playedBufferPieces() int {
+	if !t.IsMemoryStorage() || t.pieceLength <= 0 {
+		return 0
+	}
+
+	return int((withPlayedBuffer(t.MemorySize) - t.MemorySize) / t.pieceLength)
 }
 
 func (t *Torrent) getBufferSize(fileOffset int64, off, length int64) (startPiece, endPiece int, offset, size int64) {
@@ -688,6 +703,26 @@ func (t *Torrent) PrioritizePieces() {
 		}
 	}
 	t.muAwaitingPieces.RUnlock()
+
+	// Give the pieces that readers have just played the lowest priority, so memory storage
+	// does not drop them first and a short seek back does not download them again.
+	if playedPieces := t.playedBufferPieces(); playedPieces > 0 {
+		playingReaders := make([]*TorrentFSEntry, 0, len(t.readers))
+		for _, r := range t.readers {
+			if !r.IsHead() {
+				playingReaders = append(playingReaders, r)
+			}
+		}
+
+		for _, r := range playingReaders {
+			pr := r.ReaderPiecesRange()
+			for curPiece := max(pr.Begin-playedPieces/len(playingReaders), 0); curPiece < pr.Begin; curPiece++ {
+				if readerPieces[curPiece] == 0 && t.hasPiece(curPiece) {
+					readerPieces[curPiece] = 1
+				}
+			}
+		}
+	}
 	t.muReaders.Unlock()
 
 	// Update progress for piece completion
