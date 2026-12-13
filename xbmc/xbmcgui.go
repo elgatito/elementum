@@ -166,10 +166,11 @@ func (h *XBMCHost) InfoLabels(labels ...string) map[string]string {
 	return retVal
 }
 
-// InfoBooleans ...
+// InfoBooleans asks the add-on, not Kodi's JSON-RPC: the player loop calls it every second, and every call
+// to Kodi opens a new connection that Kodi logs (#1224).
 func (h *XBMCHost) InfoBooleans(conditions ...string) map[string]bool {
 	var retVal map[string]bool
-	h.executeJSONRPC("XBMC.GetInfoBooleans", &retVal, Args{conditions})
+	h.executeJSONRPCEx("GetInfoBooleans", &retVal, Args{conditions})
 	return retVal
 }
 
