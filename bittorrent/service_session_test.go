@@ -2,6 +2,7 @@ package bittorrent
 
 import (
 	"testing"
+	"time"
 
 	lt "github.com/ElementumOrg/libtorrent-go"
 )
@@ -59,5 +60,32 @@ func TestSessionReloadAndClose(t *testing.T) {
 	s.Pause()
 	if s.IsPaused() {
 		t.Fatal("closed session reported as paused")
+	}
+}
+
+func TestCloseSessionDoesNotWaitForStuckLoop(t *testing.T) {
+	defer func(d time.Duration) { goroutinesCloseTimeout = d }(goroutinesCloseTimeout)
+	goroutinesCloseTimeout = 50 * time.Millisecond
+
+	s := &Service{}
+	s.q = NewQueue(s)
+	if !s.setSessionSettings(testSettings(0)) {
+		t.Fatal("session was not created")
+	}
+	// A loop that never calls Done, like one blocked in a call to Kodi
+	s.wg.Add(1)
+
+	closed := make(chan struct{})
+	go func() {
+		s.CloseSession()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("CloseSession hangs on a stuck loop")
+	}
+	if s.SessionGlobal != nil {
+		t.Fatal("session was not closed")
 	}
 }

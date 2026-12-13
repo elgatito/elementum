@@ -47,6 +47,9 @@ import (
 	"github.com/elgatito/elementum/xbmc"
 )
 
+// goroutinesCloseTimeout is how long CloseSession waits for the service loops, a var so tests can shorten it
+var goroutinesCloseTimeout = 15 * time.Second
+
 type PortMapping struct {
 	Gateway net.IP
 	Client  *natpmp.Client
@@ -173,7 +176,17 @@ func (s *Service) Close(isShutdown bool) {
 // because it takes too much to close and Kodi hangs.
 func (s *Service) CloseSession() {
 	log.Infof("Waiting for completion of all goroutines")
-	s.wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(goroutinesCloseTimeout):
+		// A loop stuck in a call to Kodi that never answers must not keep the daemon from exiting and being restarted
+		log.Warningf("Not all goroutines finished in %s, closing session anyway", goroutinesCloseTimeout)
+	}
 
 	now := time.Now()
 	defer func() {
