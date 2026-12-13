@@ -148,6 +148,7 @@ type Configuration struct {
 	AutoAdjustMemorySize        bool
 	AutoMemorySizeStrategy      int
 	MemorySize                  int
+	MemoryPlayedBuffer          int
 	AutoAdjustBufferSize        bool
 	MinCandidateSize            int64
 	MinCandidateShowSize        int64
@@ -687,6 +688,7 @@ func Reload() (ret *Configuration, err error) {
 		AutoAdjustMemorySize:        settings.ToBool("auto_adjust_memory_size"),
 		AutoMemorySizeStrategy:      settings.ToInt("auto_memory_size_strategy"),
 		MemorySize:                  settings.ToInt("memory_size") * 1024 * 1024,
+		MemoryPlayedBuffer:          settings.ToInt("memory_played_buffer"),
 		AutoKodiBufferSize:          settings.ToBool("auto_kodi_buffer_size"),
 		AutoAdjustBufferSize:        settings.ToBool("auto_adjust_buffer_size"),
 		MinCandidateSize:            int64(settings.ToInt("min_candidate_size") * 1024 * 1024),
