@@ -375,6 +375,7 @@ func (movie *Movie) ToListItem() *xbmc.ListItem {
 		Info: &xbmc.ListItemInfo{
 			Year:          movie.Year(),
 			Date:          movie.ReleaseDate,
+			Premiered:     movie.ReleaseDate, // Kodi drops "year" when it restores a cached listing, but reads it from "premiered"
 			Count:         rand.Int(),
 			Title:         title,
 			OriginalTitle: movie.OriginalTitle,
