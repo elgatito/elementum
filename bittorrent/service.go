@@ -3,7 +3,6 @@ package bittorrent
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	stdsync "sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
@@ -73,13 +71,17 @@ type Service struct {
 	// muSettings serializes PackSettings changes, settings_pack is not thread-safe, use applySettings()
 	muSettings sync.Mutex
 
-	listenInterfaces   []net.IP
-	outgoingInterfaces []net.IP
-	// listen_interfaces / outgoing_interfaces last set, with the NAT-PMP mapped ports when there are some
-	listenSettings     []string
-	outgoingSettings   []string
-	mappedPorts        sync.Map
+	// updatingInterfaces guards the listen state below
 	updatingInterfaces sync.Mutex
+	// listen_interfaces / outgoing_interfaces set last
+	listenSettings   []string
+	outgoingSettings []string
+	// listenKey of the settings listenPort and the mappings are for
+	listenKey string
+	// listenPort is used where NAT-PMP maps no port, and asked from gateways first
+	listenPort int
+	// mappedPorts holds NAT-PMP mappings by local IP
+	mappedPorts sync.Map
 
 	Players      map[string]*Player
 	SpaceChecked map[string]bool
@@ -125,7 +127,7 @@ func NewService() *Service {
 
 	s.q = NewQueue(s)
 
-	s.configure(false)
+	s.configure()
 	if s.Session == nil || s.Session.Swigcptr() == 0 {
 		log.Error("Could not start Session")
 		return s
@@ -299,7 +301,6 @@ func (s *Service) Reconfigure() {
 	s.reconfiguring.Lock()
 	defer s.reconfiguring.Unlock()
 
-	oldListenKey := listenKey(s.config)
 	s.stopServices()
 
 	config.Reload()
@@ -307,12 +308,9 @@ func (s *Service) Reconfigure() {
 	UpdateDefaultTrackers()
 
 	s.config = config.Get()
-	// A reload with the same network settings (e.g. a token refresh written back to Kodi) keeps the listen ports
-	// and their NAT-PMP mappings, peers keep reaching us
-	if !s.configure(listenKey(s.config) == oldListenKey) {
-		// configure uses a port without NAT-PMP, so rescan for a mapped one
-		go s.updateInterfaces()
-	}
+	s.configure()
+	// Maps ports for changed settings or new local IPs, the mapped ones stay
+	go s.updateInterfaces(true)
 
 	s.startServices()
 
@@ -322,19 +320,8 @@ func (s *Service) Reconfigure() {
 	}
 }
 
-// listenKey is the configuration the listen and outgoing interfaces are made from
-func listenKey(c *config.Configuration) string {
-	portMin, portMax := c.ListenPortMin, c.ListenPortMax
-	if c.ListenAutoDetectPort {
-		portMin, portMax = 0, 0 // calcInterfacePorts overwrites the range then
-	}
-	return fmt.Sprint(c.ListenAutoDetectIP, "|", c.ListenInterfaces, "|", c.OutgoingInterfaces, "|", c.ListenAutoDetectPort, "|",
-		portMin, "|", portMax, "|", c.DisableNATPMP)
-}
-
-// configure builds the settings and applies them, creating the session on the first call.
-// keepInterfaces keeps the listen and outgoing interfaces set last (and the port mappings), true when it did.
-func (s *Service) configure(keepInterfaces bool) (kept bool) {
+// configure builds the settings and applies them, creating the session on the first call
+func (s *Service) configure() {
 	// configure replaces session and settings, so it must not overlap with interface updates
 	s.updatingInterfaces.Lock()
 	defer s.updatingInterfaces.Unlock()
@@ -611,26 +598,15 @@ func (s *Service) configure(keepInterfaces bool) (kept bool) {
 		settings.SetInt("min_reconnect_time", 20)
 	}
 
-	listenInterfaces, outgoingInterfaces := s.listenSettings, s.outgoingSettings
-	kept = keepInterfaces && s.SessionGlobal != nil && len(listenInterfaces) > 0
-	if !kept {
-		var errInterface error
-		listenInterfaces, outgoingInterfaces, errInterface = s.getInterfaceSettings(false)
-		if errInterface != nil {
-			log.Errorf("Could not create configure libtorrent session due to wrong interfaces configuration: %s", errInterface)
-			lt.DeleteSettingsPack(settings)
-			return false
-		}
-		s.listenSettings, s.outgoingSettings = listenInterfaces, outgoingInterfaces
+	// Known ports and mappings, without NAT-PMP requests: the same values as before do not reopen the sockets
+	listenInterfaces, outgoingInterfaces, errInterface := s.interfaceSettings(false, false)
+	if errInterface != nil {
+		log.Errorf("Could not create configure libtorrent session due to wrong interfaces configuration: %s", errInterface)
+		lt.DeleteSettingsPack(settings)
+		return
 	}
-
-	settings.SetStr("listen_interfaces", strings.Join(listenInterfaces, ","))
-	log.Infof("Libtorrent listen_interfaces set to: %s", strings.Join(listenInterfaces, ","))
-
-	if len(outgoingInterfaces) > 0 {
-		settings.SetStr("outgoing_interfaces", strings.Join(outgoingInterfaces, ","))
-		log.Infof("Libtorrent outgoing_interfaces set to: %s", strings.Join(outgoingInterfaces, ","))
-	}
+	s.listenSettings, s.outgoingSettings = listenInterfaces, outgoingInterfaces
+	setInterfaceSettings(settings, listenInterfaces, outgoingInterfaces)
 
 	// Profile settings go on top of the ones above
 	if config.Get().LibtorrentProfile == profileMinMemory {
@@ -646,7 +622,7 @@ func (s *Service) configure(keepInterfaces bool) (kept bool) {
 	}
 
 	if !s.setSessionSettings(settings) {
-		return false
+		return
 	}
 
 	if !s.config.LimitAfterBuffering {
@@ -654,7 +630,6 @@ func (s *Service) configure(keepInterfaces bool) (kept bool) {
 	}
 
 	s.applyCustomSettings()
-	return kept
 }
 
 // setSessionSettings replaces settings pack and creates the session on first call.
@@ -829,28 +804,28 @@ func (s *Service) getSpaceStatus(t *Torrent) (sizeLeft, availableSpace int64, er
 	return sizeLeft, availableSpace, nil
 }
 
-func (s *Service) updateInterfaces() {
-	// Listen alerts for the old port keep arriving during a NAT scan, so skip triggers while one is running
-	if !s.updatingInterfaces.TryLock() {
+// updateInterfaces renews the NAT-PMP mappings (scanAll: also searches gateways for local IPs without one)
+// and gives libtorrent the listen and outgoing interfaces when they changed
+func (s *Service) updateInterfaces(scanAll bool) {
+	s.updatingInterfaces.Lock()
+	defer s.updatingInterfaces.Unlock()
+	// A refresh racing Close() would map ports again after Close() deleted them
+	if s.Closer.IsSet() {
 		return
 	}
-	defer s.updatingInterfaces.Unlock()
 
-	listenInterfaces, outgoingInterfaces, errInterface := s.getInterfaceSettings(true)
+	listenInterfaces, outgoingInterfaces, errInterface := s.interfaceSettings(true, scanAll)
 	if errInterface != nil {
 		log.Errorf("Could not create configure libtorrent session due to wrong interfaces configuration: %s", errInterface)
+		return
+	}
+	if slices.Equal(listenInterfaces, s.listenSettings) && slices.Equal(outgoingInterfaces, s.outgoingSettings) {
 		return
 	}
 
 	s.listenSettings, s.outgoingSettings = listenInterfaces, outgoingInterfaces
 	s.applySettings(func(settings lt.SettingsPack) {
-		settings.SetStr("listen_interfaces", strings.Join(listenInterfaces, ","))
-		log.Infof("Libtorrent listen_interfaces set to: %s", strings.Join(listenInterfaces, ","))
-
-		if len(outgoingInterfaces) > 0 {
-			settings.SetStr("outgoing_interfaces", strings.Join(outgoingInterfaces, ","))
-			log.Infof("Libtorrent outgoing_interfaces set to: %s", strings.Join(outgoingInterfaces, ","))
-		}
+		setInterfaceSettings(settings, listenInterfaces, outgoingInterfaces)
 	})
 }
 
@@ -1391,11 +1366,12 @@ func (s *Service) onAlertsConsumer() {
 func (s *Service) networkRefresh() {
 	defer s.wg.Done()
 
-	// Initial refresh to make sure we have correct interfaces before starting the session
-	go s.updateInterfaces()
+	// Map ports with NAT-PMP, the session started with the plain port
+	go s.updateInterfaces(true)
 
-	netTicker := time.NewTicker(time.Duration(5) * time.Minute)
-	portTicker := time.NewTicker(time.Duration(45) * time.Second)
+	// Mappings live 60s, so renew them before. Every 5 minutes also pick up new local IPs and gateways.
+	netTicker := time.NewTicker(5 * time.Minute)
+	portTicker := time.NewTicker(45 * time.Second)
 	closing := s.Closer.C()
 	defer func() {
 		netTicker.Stop()
@@ -1408,53 +1384,9 @@ func (s *Service) networkRefresh() {
 			log.Info("Closing port refresh loop...")
 			return
 		case <-netTicker.C:
-			needUpdate := false
-			if listenInterfaces, outgoingInterfaces, err := s.calcInterfaces(); err == nil {
-				if slices.CompareFunc(s.listenInterfaces, listenInterfaces, func(a, b net.IP) int {
-					return cmp.Compare(a.String(), b.String())
-				}) != 0 {
-					needUpdate = true
-				}
-				if slices.CompareFunc(s.outgoingInterfaces, outgoingInterfaces, func(a, b net.IP) int {
-					return cmp.Compare(a.String(), b.String())
-				}) != 0 {
-					needUpdate = true
-				}
-			}
-
-			if needUpdate {
-				log.Infof("Updating listen interfaces due to network changes")
-				go s.updateInterfaces()
-			}
+			s.updateInterfaces(true)
 		case <-portTicker.C:
-			var needUpdate atomic.Bool
-			var wg sync.WaitGroup
-			s.mappedPorts.Range(func(key, value any) bool {
-				wg.Add(1)
-				go func(mapping PortMapping) {
-					defer wg.Done()
-					if mapping.Client == nil {
-						return
-					}
-
-					port, err := tryNatPort(mapping.Client, mapping.Port)
-					if err != nil {
-						log.Warningf("NAT-PMP refresh of port %d for %s failed: %v", mapping.Port, mapping.Gateway, err)
-						needUpdate.Store(true)
-					} else if port != mapping.Port {
-						log.Warningf("NAT-PMP gateway changed port %d to %d for %s", mapping.Port, port, mapping.Gateway)
-						needUpdate.Store(true)
-					}
-				}(value.(PortMapping))
-				return true
-			})
-			wg.Wait()
-
-			if needUpdate.Load() {
-				log.Infof("Updating listen interfaces due to port changes in 5s")
-				time.Sleep(5 * time.Second)
-				go s.updateInterfaces()
-			}
+			s.updateInterfaces(false)
 		}
 	}
 }
@@ -1506,9 +1438,6 @@ func (s *Service) logAlerts() {
 				log.Warningf("%s: %s", alert.What, alert.Message)
 			} else if alert.Type == int(lt.ListenSucceededAlertAlertType) {
 				log.Warningf("%s: %s", alert.What, alert.Message)
-				if port, err := ip.ParseListenPort(alert.Message); err == nil {
-					s.verifyListenPort(port)
-				}
 			} else {
 				log.Noticef("%s: %s", alert.What, alert.Message)
 			}
@@ -2114,9 +2043,9 @@ func (s *Service) watchConfig() {
 			select {
 			case event := <-w.Event:
 				log.Infof("Watcher notify: %v", event)
-				s.configure(false)
+				s.configure()
 				s.applyCustomSettings()
-				go s.updateInterfaces()
+				go s.updateInterfaces(true)
 			case err := <-w.Error:
 				log.Errorf("Watcher error: %s", err)
 			case <-w.Closed:
@@ -2228,53 +2157,133 @@ func SetWatchedFile(path string, size int64, watched bool) {
 	database.GetCache().SetCachedBool(database.CommonBucket, storedWatchedFileExpiration, key, watched)
 }
 
-// getInterfaceSettings is parsing configuration settings and forming list of IPs with ports for libtorrent
-func (s *Service) getInterfaceSettings(enableNatScan bool) ([]string, []string, error) {
-	// Clear existing mappings
-	s.deletePortMappings()
-
-	// Collect interface strings
-	listenInterfaces, outgoingInterfaces, err := s.calcInterfaces()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	s.listenInterfaces = listenInterfaces
-	s.outgoingInterfaces = outgoingInterfaces
-
-	// Search for available port to use
-	listenInterfacesStrings := s.calcInterfacePorts(enableNatScan, listenInterfaces)
-	outgoingInterfacesStrings := []string{}
-	for _, i := range outgoingInterfaces {
-		outgoingInterfacesStrings = append(outgoingInterfacesStrings, i.String())
-	}
-
-	return listenInterfacesStrings, outgoingInterfacesStrings, nil
+// listenKey is the configuration the listen port and its mappings are made for
+func listenKey(c *config.Configuration) string {
+	return fmt.Sprint(c.ListenAutoDetectIP, "|", c.ListenInterfaces, "|", c.ListenAutoDetectPort, "|",
+		c.ListenPortMin, "|", c.ListenPortMax, "|", c.DisableNATPMP)
 }
 
-// calcInterfaces is parsing configuration values and returns list of IPs
-func (s *Service) calcInterfaces() ([]net.IP, []net.IP, error) {
-	listenInterfacesInput := "0.0.0.0"
+// interfaceSettings gives the listen_interfaces and outgoing_interfaces values. With natPMP it renews the NAT-PMP
+// mappings (scanAll: also searches gateways for local IPs without one), otherwise it uses the mappings there are.
+// Must be called with updatingInterfaces locked.
+func (s *Service) interfaceSettings(natPMP, scanAll bool) ([]string, []string, error) {
+	listenInput := "0.0.0.0"
 	if !s.config.ListenAutoDetectIP && strings.TrimSpace(s.config.ListenInterfaces) != "" {
-		listenInterfacesInput = s.config.ListenInterfaces
+		listenInput = s.config.ListenInterfaces
 	}
-
-	listenInterfaces, err := parseInterfaces(listenInterfacesInput)
-	log.Debugf("Parsed listen interfaces %s: %s", listenInterfacesInput, listenInterfaces)
+	listenIPs, err := parseInterfaces(listenInput)
+	if err != nil {
+		return nil, nil, err
+	}
+	outgoingIPs, err := parseInterfaces(s.config.OutgoingInterfaces)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	outgoingInterfaces, err := parseInterfaces(s.config.OutgoingInterfaces)
-	log.Debugf("Parsed outgoing interfaces %s: %s", s.config.OutgoingInterfaces, outgoingInterfaces)
-	if err != nil {
-		return nil, nil, err
+	if key := listenKey(s.config); key != s.listenKey {
+		// New listen settings: a new port, and the mappings for the old one go
+		s.deletePortMappings()
+		s.listenKey = key
+		portMin, portMax := s.config.ListenPortMin, s.config.ListenPortMax
+		if s.config.ListenAutoDetectPort {
+			portMin, portMax = 6891, 6899
+		}
+		s.listenPort = portMin + rand.IntN(max(portMax-portMin, 0)+1)
 	}
 
-	return listenInterfaces, outgoingInterfaces, nil
+	// Local IPs to map ports for, with the listen IP each belongs to
+	localIPs := localListenIPs(listenIPs)
+	if natPMP && s.config.ListenAutoDetectPort && !s.config.DisableNATPMP {
+		s.mapPorts(localIPs, scanAll)
+	}
+
+	mapped := map[string][]int{}
+	s.mappedPorts.Range(func(key, value any) bool {
+		if listenIP, ok := localIPs[key.(string)]; ok {
+			mapped[listenIP.String()] = append(mapped[listenIP.String()], value.(PortMapping).Port)
+		}
+		return true
+	})
+
+	outgoing := []string{}
+	for _, i := range outgoingIPs {
+		outgoing = append(outgoing, i.String())
+	}
+	return listenAddrs(listenIPs, mapped, s.listenPort), outgoing, nil
 }
 
-func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client) {
+// listenAddrs makes listen_interfaces entries: each listen IP with its NAT-PMP mapped ports, or with the fallback port.
+// A wildcard IP listens on all of them, so with one there the other IPs are left out (some routers fail with both).
+func listenAddrs(listenIPs []net.IP, mapped map[string][]int, fallback int) []string {
+	if slices.ContainsFunc(listenIPs, net.IP.IsUnspecified) {
+		listenIPs = slices.DeleteFunc(slices.Clone(listenIPs), func(i net.IP) bool { return !i.IsUnspecified() })
+	}
+
+	ret := []string{}
+	for _, listenIP := range listenIPs {
+		ports := mapped[listenIP.String()]
+		if len(ports) == 0 {
+			ports = []int{fallback}
+		}
+		for _, port := range ports {
+			ret = append(ret, net.JoinHostPort(listenIP.String(), strconv.Itoa(port)))
+		}
+	}
+
+	slices.Sort(ret)
+	return slices.Compact(ret)
+}
+
+func setInterfaceSettings(settings lt.SettingsPack, listenInterfaces, outgoingInterfaces []string) {
+	settings.SetStr("listen_interfaces", strings.Join(listenInterfaces, ","))
+	settings.SetStr("outgoing_interfaces", strings.Join(outgoingInterfaces, ","))
+	log.Infof("Libtorrent listen_interfaces set to: %s, outgoing_interfaces: %s", strings.Join(listenInterfaces, ","), strings.Join(outgoingInterfaces, ","))
+}
+
+// mapPorts renews the NAT-PMP mapping of each local IP, keeping its port. Local IPs without a working mapping get
+// one from the gateways when scanAll is set or their mapping just failed: asking for their old port or listenPort.
+func (s *Service) mapPorts(localIPs map[string]net.IP, scanAll bool) {
+	// Mappings of local IPs we do not listen on anymore
+	s.mappedPorts.Range(func(key, value any) bool {
+		if _, ok := localIPs[key.(string)]; !ok {
+			s.mappedPorts.Delete(key)
+			mapping := value.(PortMapping)
+			deleteNatPort(mapping.Client, mapping.Port)
+		}
+		return true
+	})
+
+	var wg sync.WaitGroup
+	for local := range localIPs {
+		wg.Go(func() {
+			want := s.listenPort
+			if value, ok := s.mappedPorts.Load(local); ok {
+				mapping := value.(PortMapping)
+				port, err := tryNatPort(mapping.Client, mapping.Port)
+				if err == nil {
+					if port != mapping.Port {
+						log.Warningf("NAT-PMP gateway %s changed port %d to %d for %s", mapping.Gateway, mapping.Port, port, local)
+						mapping.Port = port
+						s.mappedPorts.Store(local, mapping)
+					}
+					return
+				}
+				log.Warningf("NAT-PMP renewal of port %d via %s for %s failed: %v", mapping.Port, mapping.Gateway, local, err)
+				s.mappedPorts.Delete(local)
+				want = mapping.Port
+			} else if !scanAll {
+				return
+			}
+
+			if port, client, gw := s.getNatPort(net.ParseIP(local), want); port > 0 {
+				s.mappedPorts.Store(local, PortMapping{Gateway: gw, Client: client, Port: port})
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client, net.IP) {
 	gateways := ip.GetPossibleGateways(local)
 	var wg sync.WaitGroup
 	wg.Add(len(gateways))
@@ -2291,7 +2300,7 @@ func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client) {
 			nat := natpmp.NewClientWithTimeout(gw, 1500*time.Millisecond)
 
 			tryPort, err := tryNatPort(nat, port)
-			if err != nil {
+			if err != nil && gatewayAnswered(err) {
 				// Some gateways do not let us pick the port, ask for any
 				tryPort, err = tryNatPort(nat, 0)
 			}
@@ -2314,7 +2323,15 @@ func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client) {
 		log.Debugf("NAT-PMP not available for %s: %s", local, strings.Join(errs, "; "))
 	}
 
-	return retPort, retNat
+	return retPort, retNat, retGw
+}
+
+// gatewayAnswered tells a gateway that refused the port from one that is not there (most probed ones are guesses):
+// asking that one again for any port would only wait for the timeout again
+func gatewayAnswered(err error) bool {
+	var opErr *net.OpError
+	// shortcut: go-nat-pmp has no timeout error type, matches its message; use the type if it gets one
+	return !errors.As(err, &opErr) && !strings.Contains(err.Error(), "Timed out")
 }
 
 // deletePortMappings is deleting all existing port mappings from NAT gateways
@@ -2379,111 +2396,21 @@ func tryNatPort(nat *natpmp.Client, port int) (int, error) {
 	return int(tcp.MappedExternalPort), nil
 }
 
-// calcInterfacePorts is searching for a proper port to use for each interface and returns an IP:port list
-func (s *Service) calcInterfacePorts(enableNatScan bool, queryAddrs []net.IP) []string {
-	// Set port range for automatic port detect
-	if s.config.ListenAutoDetectPort {
-		s.config.ListenPortMin = 6891
-		s.config.ListenPortMax = 6899
-	}
-
-	var listenPorts []int
-	for p := s.config.ListenPortMin; p <= s.config.ListenPortMax; p++ {
-		listenPorts = append(listenPorts, p)
-	}
-
-	// Transform logical addresses into physical addresses
-	addrs := transformInterfaceAddrs(queryAddrs)
-
-	var wg sync.WaitGroup
-	wg.Add(len(addrs))
-
-	var retMu sync.Mutex
-	ret := []string{}
-
-	for queryAddr, addr := range addrs {
-		go func(queryAddr, addr net.IP) {
-			defer wg.Done()
-
-			// Get random port from a range
-			port := listenPorts[rand.IntN(len(listenPorts))]
-			mapping := PortMapping{}
-
-			// Use NAT-PMP to get available port to use from gateway
-			if s.config.ListenAutoDetectPort && !s.config.DisableNATPMP && enableNatScan {
-				// Try to get NAT port for each local IP
-				if natPort, natClient := s.getNatPort(queryAddr, port); natPort > 0 {
-					port = natPort
-					mapping.Client = natClient
-					mapping.Gateway = queryAddr
-
-					// Store port mapping
-					mapping.Port = port
-					s.mappedPorts.Store(queryAddr.String(), mapping)
-
-					// Construct libtorrent-compatible settings
-					retMu.Lock()
-					if addr.To4() != nil {
-						ret = append(ret, fmt.Sprintf("%s:%d", addr.To4().String(), port))
-					} else {
-						ret = append(ret, fmt.Sprintf("[%s]:%d", addr.To16().String(), port))
-					}
-					if addr.String() != queryAddr.String() {
-						if queryAddr.To4() != nil {
-							ret = append(ret, fmt.Sprintf("%s:%d", queryAddr.To4().String(), port))
-						} else {
-							ret = append(ret, fmt.Sprintf("[%s]:%d", queryAddr.To16().String(), port))
-						}
-					}
-					retMu.Unlock()
-				}
-			} else {
-				// Use the selected port without NAT-PMP
-				retMu.Lock()
-				if addr.To4() != nil {
-					ret = append(ret, fmt.Sprintf("%s:%d", addr.To4().String(), port))
-				} else {
-					ret = append(ret, fmt.Sprintf("[%s]:%d", addr.To16().String(), port))
-				}
-				retMu.Unlock()
-			}
-		}(net.IP(queryAddr), addr)
-	}
-
-	wg.Wait()
-
-	// If we have wildcard address, use only it, otherwise we can have issues with some routers
-	isWildcard := func(item string) bool {
-		return strings.HasPrefix(item, "0.0.0.0") || strings.HasPrefix(item, "[::]")
-	}
-	if slices.ContainsFunc(ret, isWildcard) {
-		ret = slices.DeleteFunc(ret, func(item string) bool { return !isWildcard(item) })
-	}
-
-	// Return only unique listen interfaces; Compact only drops adjacent duplicates
-	slices.Sort(ret)
-	return slices.Compact(ret)
-}
-
-// transformInterfaceAddrs is converting logical addresses into physical ones
-func transformInterfaceAddrs(addrs []net.IP) map[string]net.IP {
+// localListenIPs gives the local IPs to map ports for, with the listen IP each belongs to:
+// a wildcard listen IP stands for all local VPN/LAN IPs
+func localListenIPs(listenIPs []net.IP) map[string]net.IP {
 	ret := map[string]net.IP{}
-
-	for _, addr := range addrs {
-		queryAddrs := []net.IP{addr}
-
-		// Try all local IPs if we don't have a specific interface to be used
-		if addr.String() == "0.0.0.0" {
+	for _, listenIP := range listenIPs {
+		localIPs := []net.IP{listenIP}
+		if listenIP.Equal(net.IPv4zero) {
 			if ips, err := ip.VPNIPs(); err == nil && len(ips) > 0 {
-				queryAddrs = ips
+				localIPs = ips
 			}
 		}
-
-		for _, queryAddr := range queryAddrs {
-			ret[string(queryAddr.To16())] = addr
+		for _, localIP := range localIPs {
+			ret[localIP.String()] = listenIP
 		}
 	}
-
 	return ret
 }
 
@@ -2512,28 +2439,4 @@ func parseInterfaces(input string) ([]net.IP, error) {
 	}
 
 	return ret, nil
-}
-
-func (s *Service) verifyListenPort(port int) {
-	if util.SyncMapLen(&s.mappedPorts) == 0 {
-		return
-	}
-	if port <= 0 || port > 65535 {
-		log.Errorf("Invalid listen port in listen verification: %d", port)
-		return
-	}
-
-	matched := false
-	s.mappedPorts.Range(func(key, value any) bool {
-		mapping := value.(PortMapping)
-		if mapping.Port == port {
-			matched = true
-		}
-		return true
-	})
-
-	if !matched {
-		log.Infof("Verified listen port %d needs an update", port)
-		go s.updateInterfaces()
-	}
 }
