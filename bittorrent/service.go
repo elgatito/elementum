@@ -75,6 +75,9 @@ type Service struct {
 
 	listenInterfaces   []net.IP
 	outgoingInterfaces []net.IP
+	// listen_interfaces / outgoing_interfaces last set, with the NAT-PMP mapped ports when there are some
+	listenSettings     []string
+	outgoingSettings   []string
 	mappedPorts        sync.Map
 	updatingInterfaces sync.Mutex
 
@@ -122,7 +125,7 @@ func NewService() *Service {
 
 	s.q = NewQueue(s)
 
-	s.configure()
+	s.configure(false)
 	if s.Session == nil || s.Session.Swigcptr() == 0 {
 		log.Error("Could not start Session")
 		return s
@@ -165,6 +168,8 @@ func (s *Service) Close(isShutdown bool) {
 
 	log.Info("Stopping Libtorrent Services...")
 	s.stopServices()
+	// Gracefully clean all the port mappings
+	s.deletePortMappings()
 
 	log.Info("Stopping Libtorrent session...")
 	s.CloseSession()
@@ -294,6 +299,7 @@ func (s *Service) Reconfigure() {
 	s.reconfiguring.Lock()
 	defer s.reconfiguring.Unlock()
 
+	oldListenKey := listenKey(s.config)
 	s.stopServices()
 
 	config.Reload()
@@ -301,9 +307,12 @@ func (s *Service) Reconfigure() {
 	UpdateDefaultTrackers()
 
 	s.config = config.Get()
-	s.configure()
-	// configure uses a port without NAT-PMP, so rescan for a mapped one
-	go s.updateInterfaces()
+	// A reload with the same network settings (e.g. a token refresh written back to Kodi) keeps the listen ports
+	// and their NAT-PMP mappings, peers keep reaching us
+	if !s.configure(listenKey(s.config) == oldListenKey) {
+		// configure uses a port without NAT-PMP, so rescan for a mapped one
+		go s.updateInterfaces()
+	}
 
 	s.startServices()
 
@@ -313,7 +322,19 @@ func (s *Service) Reconfigure() {
 	}
 }
 
-func (s *Service) configure() {
+// listenKey is the configuration the listen and outgoing interfaces are made from
+func listenKey(c *config.Configuration) string {
+	portMin, portMax := c.ListenPortMin, c.ListenPortMax
+	if c.ListenAutoDetectPort {
+		portMin, portMax = 0, 0 // calcInterfacePorts overwrites the range then
+	}
+	return fmt.Sprint(c.ListenAutoDetectIP, "|", c.ListenInterfaces, "|", c.OutgoingInterfaces, "|", c.ListenAutoDetectPort, "|",
+		portMin, "|", portMax, "|", c.DisableNATPMP)
+}
+
+// configure builds the settings and applies them, creating the session on the first call.
+// keepInterfaces keeps the listen and outgoing interfaces set last (and the port mappings), true when it did.
+func (s *Service) configure(keepInterfaces bool) (kept bool) {
 	// configure replaces session and settings, so it must not overlap with interface updates
 	s.updatingInterfaces.Lock()
 	defer s.updatingInterfaces.Unlock()
@@ -590,11 +611,17 @@ func (s *Service) configure() {
 		settings.SetInt("min_reconnect_time", 20)
 	}
 
-	listenInterfaces, outgoingInterfaces, errInterface := s.getInterfaceSettings(false)
-	if errInterface != nil {
-		log.Errorf("Could not create configure libtorrent session due to wrong interfaces configuration: %s", errInterface)
-		lt.DeleteSettingsPack(settings)
-		return
+	listenInterfaces, outgoingInterfaces := s.listenSettings, s.outgoingSettings
+	kept = keepInterfaces && s.SessionGlobal != nil && len(listenInterfaces) > 0
+	if !kept {
+		var errInterface error
+		listenInterfaces, outgoingInterfaces, errInterface = s.getInterfaceSettings(false)
+		if errInterface != nil {
+			log.Errorf("Could not create configure libtorrent session due to wrong interfaces configuration: %s", errInterface)
+			lt.DeleteSettingsPack(settings)
+			return false
+		}
+		s.listenSettings, s.outgoingSettings = listenInterfaces, outgoingInterfaces
 	}
 
 	settings.SetStr("listen_interfaces", strings.Join(listenInterfaces, ","))
@@ -619,7 +646,7 @@ func (s *Service) configure() {
 	}
 
 	if !s.setSessionSettings(settings) {
-		return
+		return false
 	}
 
 	if !s.config.LimitAfterBuffering {
@@ -627,6 +654,7 @@ func (s *Service) configure() {
 	}
 
 	s.applyCustomSettings()
+	return kept
 }
 
 // setSessionSettings replaces settings pack and creates the session on first call.
@@ -730,9 +758,6 @@ func (s *Service) stopServices() {
 		}()
 	}
 
-	// Gracefully clean all the port mappings
-	s.deletePortMappings()
-
 	s.applySettings(func(settings lt.SettingsPack) {
 		if !s.config.DisableLSD {
 			log.Info("Stopping LSD...")
@@ -817,6 +842,7 @@ func (s *Service) updateInterfaces() {
 		return
 	}
 
+	s.listenSettings, s.outgoingSettings = listenInterfaces, outgoingInterfaces
 	s.applySettings(func(settings lt.SettingsPack) {
 		settings.SetStr("listen_interfaces", strings.Join(listenInterfaces, ","))
 		log.Infof("Libtorrent listen_interfaces set to: %s", strings.Join(listenInterfaces, ","))
@@ -2088,7 +2114,7 @@ func (s *Service) watchConfig() {
 			select {
 			case event := <-w.Event:
 				log.Infof("Watcher notify: %v", event)
-				s.configure()
+				s.configure(false)
 				s.applyCustomSettings()
 				go s.updateInterfaces()
 			case err := <-w.Error:

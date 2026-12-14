@@ -5,6 +5,8 @@ import (
 	"time"
 
 	lt "github.com/ElementumOrg/libtorrent-go"
+
+	"github.com/elgatito/elementum/config"
 )
 
 func testSettings(downloadLimit int) lt.SettingsPack {
@@ -87,5 +89,28 @@ func TestCloseSessionDoesNotWaitForStuckLoop(t *testing.T) {
 	}
 	if s.SessionGlobal != nil {
 		t.Fatal("session was not closed")
+	}
+}
+
+func TestListenKey(t *testing.T) {
+	c := config.Configuration{ListenAutoDetectPort: true, ListenPortMin: 6871, ListenPortMax: 6879}
+	key := listenKey(&c)
+
+	// Port auto-detection overwrites the range on the live config: that is no change
+	c.ListenPortMin, c.ListenPortMax = 6891, 6899
+	if listenKey(&c) != key {
+		t.Error("auto-detected port range changed the key")
+	}
+
+	c.ListenInterfaces = "eth0"
+	if listenKey(&c) == key {
+		t.Error("listen interfaces change kept the key")
+	}
+
+	fixed := config.Configuration{ListenPortMin: 6871, ListenPortMax: 6879}
+	fixedKey := listenKey(&fixed)
+	fixed.ListenPortMax = 6880
+	if listenKey(&fixed) == fixedKey {
+		t.Error("fixed port range change kept the key")
 	}
 }
