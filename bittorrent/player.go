@@ -454,7 +454,7 @@ func (btp *Player) processMetadata() error {
 		// Just disable sequential download for RAR archives
 		log.Info("Disabling sequential download")
 		btp.t.withHandle(func(th lt.TorrentHandle) {
-			th.SetSequentialDownload(false)
+			th.UnsetFlags(lt.GetTorrentFlagsSequentialDownload())
 		})
 		return nil
 	}
@@ -462,8 +462,8 @@ func (btp *Player) processMetadata() error {
 	// For non-memory storage prioritize current files
 	if !btp.t.IsMemoryStorage() {
 		btp.t.withHandle(func(th lt.TorrentHandle) {
-			filePriorities := th.FilePriorities()
-			defer lt.DeleteStdVectorInt(filePriorities)
+			filePriorities := th.GetFilePriorities()
+			defer lt.DeleteStdVectorDownloadPriority(filePriorities)
 
 			if btp.chosenFile != nil {
 				filePriorities.Set(btp.chosenFile.Index, 4)

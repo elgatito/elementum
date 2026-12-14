@@ -70,9 +70,9 @@ func newTorrentStatus(ts lt.TorrentStatus) *TorrentStatus {
 		State:    int(ts.GetState()),
 		Progress: float64(ts.GetProgress()),
 
-		Paused:               ts.GetPaused(),
-		AutoManaged:          ts.GetAutoManaged(),
-		SequentialDownload:   ts.GetSequentialDownload(),
+		Paused:               ts.GetFlags()&lt.GetTorrentFlagsPaused() != 0,
+		AutoManaged:          ts.GetFlags()&lt.GetTorrentFlagsAutoManaged() != 0,
+		SequentialDownload:   ts.GetFlags()&lt.GetTorrentFlagsSequentialDownload() != 0,
 		NeedSaveResume:       ts.GetNeedSaveResume(),
 		IsSeeding:            ts.GetIsSeeding(),
 		IsFinished:           ts.GetIsFinished(),
@@ -103,9 +103,9 @@ func newTorrentStatus(ts lt.TorrentStatus) *TorrentStatus {
 		AllTimeDownload: ts.GetAllTimeDownload(),
 		AllTimeUpload:   ts.GetAllTimeUpload(),
 
-		ActiveTime:   ts.GetActiveTime(),
-		FinishedTime: ts.GetFinishedTime(),
-		SeedingTime:  ts.GetSeedingTime(),
+		ActiveTime:   int(ts.GetActiveDuration()),
+		FinishedTime: int(ts.GetFinishedDuration()),
+		SeedingTime:  int(ts.GetSeedingDuration()),
 
 		UpdatedAt: time.Now(),
 	}

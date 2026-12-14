@@ -342,7 +342,6 @@ func (s *Service) configure() {
 	settings.SetBool("announce_to_all_tiers", true)
 	settings.SetBool("announce_to_all_trackers", true)
 	settings.SetBool("apply_ip_filter_to_trackers", false)
-	settings.SetBool("lazy_bitfields", true)
 	settings.SetBool("no_atime_storage", true)
 	settings.SetBool("no_connect_privileged_ports", false)
 	settings.SetBool("prioritize_partial_pieces", false)
@@ -444,7 +443,7 @@ func (s *Service) configure() {
 			log.Infof("Rate limiting upload to %s", humanize.Bytes(uint64(s.config.UploadRateLimit)))
 			// If we have an upload rate, use the nicer bittyrant choker
 			settings.SetInt("upload_rate_limit", s.config.UploadRateLimit)
-			settings.SetInt("choking_algorithm", int(lt.SettingsPackBittyrantChoker))
+			settings.SetInt("choking_algorithm", int(lt.SettingsPackDeprecatedBittyrantChoker))
 		}
 	}
 
@@ -520,8 +519,13 @@ func (s *Service) configure() {
 		// Proxy Tracker connections
 		settings.SetBool("proxy_tracker_connections", config.Get().ProxyUseTracker)
 
-		// ensure no leakage, this may break download
-		settings.SetBool("force_proxy", config.Get().ProxyForce)
+		// ensure no leakage, this may break download: libtorrent 1.2 always uses the proxy (force_proxy is gone),
+		// what is left of force_proxy is to not announce us outside of it (startServices does not start them either)
+		if s.proxyForced() {
+			settings.SetBool("enable_lsd", false)
+			settings.SetBool("enable_upnp", false)
+			settings.SetBool("enable_natpmp", false)
+		}
 	}
 
 	// Set alert_mask here so it also applies on reconfigure...
@@ -601,12 +605,17 @@ func (s *Service) configure() {
 		log.Infof("Libtorrent outgoing_interfaces set to: %s", strings.Join(outgoingInterfaces, ","))
 	}
 
+	// Profile settings go on top of the ones above
 	if config.Get().LibtorrentProfile == profileMinMemory {
 		log.Info("Setting Libtorrent profile settings to MinimalMemory")
-		lt.MinMemoryUsage(settings)
+		profile := lt.MinMemoryUsage()
+		settings.Merge(profile)
+		lt.DeleteSettingsPack(profile)
 	} else if config.Get().LibtorrentProfile == profileHighSpeed {
 		log.Info("Setting Libtorrent profile settings to HighSpeed")
-		lt.HighPerformanceSeed(settings)
+		profile := lt.HighPerformanceSeed()
+		settings.Merge(profile)
+		lt.DeleteSettingsPack(profile)
 	}
 
 	if !s.setSessionSettings(settings) {
@@ -645,7 +654,7 @@ func (s *Service) setSessionSettings(settings lt.SettingsPack) bool {
 	}
 
 	var err error
-	s.SessionGlobal, err = lt.NewSession(settings, int(lt.WrappedSessionHandleAddDefaultPlugins))
+	s.SessionGlobal, err = lt.NewSession(settings, lt.WrappedSessionHandleAddDefaultPlugins)
 	if err != nil {
 		log.Errorf("Could not create libtorrent session: %s", err)
 		return false
@@ -673,7 +682,7 @@ func (s *Service) startServices() {
 			settings.SetBool("enable_incoming_utp", false)
 		}
 
-		if !s.config.DisableLSD {
+		if !s.config.DisableLSD && !s.proxyForced() {
 			log.Info("Starting LSD...")
 			settings.SetBool("enable_lsd", true)
 		}
@@ -684,11 +693,16 @@ func (s *Service) startServices() {
 			settings.SetBool("enable_dht", true)
 		}
 
-		if !s.config.DisableUPNP {
+		if !s.config.DisableUPNP && !s.proxyForced() {
 			log.Info("Starting UPNP...")
 			settings.SetBool("enable_upnp", true)
 		}
 	})
+}
+
+// proxyForced is true when all the traffic has to go through the proxy
+func (s *Service) proxyForced() bool {
+	return s.config.ProxyEnabled && s.config.ProxyHost != "" && config.Get().ProxyForce
 }
 
 func (s *Service) stopServices() {
@@ -952,8 +966,8 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 
 	if !skipPriorities {
 		// Setting default priorities to 0 to avoid downloading non-wanted files
-		filesPriorities := lt.NewStdVectorInt()
-		defer lt.DeleteStdVectorInt(filesPriorities)
+		filesPriorities := lt.NewStdVectorDownloadPriority()
+		defer lt.DeleteStdVectorDownloadPriority(filesPriorities)
 		for i := 0; i <= 500; i++ {
 			filesPriorities.Add(0)
 		}
@@ -1020,7 +1034,11 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	}
 
 	log.Infof("Setting sequential download to: %v", options.DownloadStorage != config.StorageMemory)
-	th.SetSequentialDownload(options.DownloadStorage != config.StorageMemory)
+	if options.DownloadStorage != config.StorageMemory {
+		th.SetFlags(lt.GetTorrentFlagsSequentialDownload())
+	} else {
+		th.UnsetFlags(lt.GetTorrentFlagsSequentialDownload())
+	}
 
 	log.Infof("Adding new torrent item with url: %s", options.URI)
 	t := NewTorrent(s, th, th.TorrentFile(), options.URI, options.DownloadStorage)
@@ -1195,7 +1213,7 @@ func (s *Service) onSaveResumeDataWriter() {
 				}
 
 				t.withHandle(func(th lt.TorrentHandle) {
-					th.SaveResumeData(1)
+					th.SaveResumeData(lt.WrappedTorrentHandleFlushDiskCache)
 				})
 			}
 		}
@@ -1329,7 +1347,7 @@ func (s *Service) onAlertsConsumer() {
 
 				alert := &Alert{
 					Type:     alertType,
-					Category: ltAlert.Category(),
+					Category: int(ltAlert.Category()),
 					What:     ltAlert.What(),
 					Message:  alertMessage,
 					Name:     name,
@@ -1458,8 +1476,6 @@ func (s *Service) logAlerts() {
 				continue
 			} else if alert.Category&int(lt.AlertErrorNotification) != 0 {
 				log.Errorf("%s: %s", alert.What, alert.Message)
-			} else if alert.Category&int(lt.AlertDebugNotification) != 0 {
-				log.Debugf("%s: %s", alert.What, alert.Message)
 			} else if alert.Category&int(lt.AlertPerformanceWarning) != 0 {
 				log.Warningf("%s: %s", alert.What, alert.Message)
 			} else if alert.Type == int(lt.ListenSucceededAlertAlertType) {
@@ -1611,8 +1627,8 @@ func (s *Service) onDownloadProgress() {
 					if !ts.Paused {
 						log.Warningf("%s, pausing %s", reason, ts.Name)
 						t.withHandle(func(th lt.TorrentHandle) {
-							th.AutoManaged(false)
-							th.Pause(1)
+							th.UnsetFlags(lt.GetTorrentFlagsAutoManaged())
+							th.Pause(lt.WrappedTorrentHandleGracefulPause)
 						})
 					}
 				}
