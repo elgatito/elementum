@@ -995,7 +995,7 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	}
 
 	// modify trackers
-	log.Debugf("Loaded torrent has %d trackers", th.Trackers().Size()) // from *.fastresume
+	log.Debugf("Loaded torrent has %d trackers", trackersCount(th)) // from *.fastresume
 	if ((config.Get().ModifyTrackersStrategy == modifyTrackersFirstTime && options.FirstTime) || config.Get().ModifyTrackersStrategy == modifyTrackersEveryTime) && !private {
 		if config.Get().RemoveOriginalTrackers {
 			log.Debug("Remove original trackers from torrent")
@@ -1028,10 +1028,10 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 				th.AddTracker(announceEntry)
 			}
 
-			newTrackersSize := int(th.Trackers().Size())
+			newTrackersSize := trackersCount(th)
 			log.Debugf("Added %d extra trackers", newTrackersSize-originalTrackersSize)
 		}
-		log.Debugf("After modifications loaded torrent has %d trackers", th.Trackers().Size())
+		log.Debugf("After modifications loaded torrent has %d trackers", trackersCount(th))
 	}
 
 	log.Infof("Setting sequential download to: %v", options.DownloadStorage != config.StorageMemory)
@@ -2155,6 +2155,13 @@ func SetWatchedFile(path string, size int64, watched bool) {
 	key := fmt.Sprintf("stored.watched_file.%s.%d", path, size)
 
 	database.GetCache().SetCachedBool(database.CommonBucket, storedWatchedFileExpiration, key, watched)
+}
+
+// trackersCount gives the number of trackers, freeing the copy of them Trackers() makes
+func trackersCount(th lt.TorrentHandle) int {
+	trackers := th.Trackers()
+	defer lt.DeleteStdVectorAnnounceEntry(trackers)
+	return int(trackers.Size())
 }
 
 // listenKey is the configuration the listen port and its mappings are made for

@@ -2272,6 +2272,7 @@ func (t *Torrent) TorrentInfo(xbmcHost *xbmc.XBMCHost, w io.Writer, showTrackers
 		lines := []string{}
 		t.withHandle(func(th lt.TorrentHandle) {
 			trackers := th.Trackers()
+			defer lt.DeleteStdVectorAnnounceEntry(trackers)
 			trackersSize := trackers.Size()
 			for i := 0; i < int(trackersSize); i++ {
 				tracker := trackers.Get(i)
