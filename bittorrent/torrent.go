@@ -728,8 +728,8 @@ func (t *Torrent) PrioritizePieces() {
 	// Update progress for piece completion
 	t.piecesProgress(readerProgress)
 
-	piecesPriorities := lt.NewStdVectorInt()
-	defer lt.DeleteStdVectorInt(piecesPriorities)
+	piecesPriorities := lt.NewStdVectorDownloadPriority()
+	defer lt.DeleteStdVectorDownloadPriority(piecesPriorities)
 
 	readerVector := lt.NewStdVectorInt()
 	defer lt.DeleteStdVectorInt(readerVector)
