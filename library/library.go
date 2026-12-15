@@ -143,6 +143,7 @@ func Init() {
 	go removedEpisodesDebouncer()
 
 	RequestJellyfinSync()
+	go jellyfinWatchedLoop()
 
 	InitKodi()
 }

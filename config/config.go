@@ -85,6 +85,7 @@ type Configuration struct {
 	JellyfinLibraryPath         string // mirror of the library with .strm files Jellyfin plays, empty: off
 	JellyfinURL                 string // Jellyfin server, told to rescan the mirror, empty: not told
 	JellyfinAPIKey              string
+	JellyfinUser                string // Jellyfin user whose watched state is synced, empty: the first administrator
 	JellyfinElementumURL        string // Elementum's address as Jellyfin's clients reach it, empty: the LAN address
 	Info                        *xbmc.AddonInfo
 	Platform                    *xbmc.Platform
@@ -681,6 +682,7 @@ func Reload() (ret *Configuration, err error) {
 		JellyfinLibraryPath:         jellyfinLibraryPath,
 		JellyfinURL:                 strings.TrimRight(strings.TrimSpace(settings.ToString("jellyfin_url")), "/"),
 		JellyfinAPIKey:              strings.TrimSpace(settings.ToString("jellyfin_api_key")),
+		JellyfinUser:                strings.TrimSpace(settings.ToString("jellyfin_user")),
 		JellyfinElementumURL:        strings.TrimRight(strings.TrimSpace(settings.ToString("jellyfin_elementum_url")), "/"),
 		TorrentsPath:                torrentsPath,
 		Info:                        info,
