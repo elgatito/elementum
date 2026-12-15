@@ -142,6 +142,8 @@ func Init() {
 	// Started before the Kodi check, so RemoveEpisode never blocks on the unbuffered channel.
 	go removedEpisodesDebouncer()
 
+	RequestJellyfinSync()
+
 	InitKodi()
 }
 
@@ -785,6 +787,7 @@ func updateDBItem(tmdbID int, state int, mediaType int, showID int) error {
 	}
 
 	defer perf.ScopeTimer()()
+	defer RequestJellyfinSync()
 
 	li := database.LibraryItem{
 		Key:       database.LibraryItemKey(mediaType, tmdbID),
@@ -802,6 +805,7 @@ func updateDBItem(tmdbID int, state int, mediaType int, showID int) error {
 
 func updateBatchDBItem(tmdbIds []int, state int, mediaType int, showID int) error {
 	defer perf.ScopeTimer()()
+	defer RequestJellyfinSync()
 
 	tx, err := database.GetStormDB().Begin(true)
 	if err != nil {
@@ -832,6 +836,7 @@ func updateBatchDBItem(tmdbIds []int, state int, mediaType int, showID int) erro
 
 func deleteDBItem(tmdbID int, mediaType int, removal bool, purge bool) error {
 	defer perf.ScopeTimer()()
+	defer RequestJellyfinSync()
 
 	var li database.LibraryItem
 	if err := database.GetStormDB().One("Key", database.LibraryItemKey(mediaType, tmdbID), &li); err != nil {

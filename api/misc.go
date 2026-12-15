@@ -312,6 +312,7 @@ func Reload(s *bittorrent.Service) gin.HandlerFunc {
 
 		if !config.WriteBackOnlyChange() {
 			s.Reconfigure()
+			library.RequestJellyfinSync()
 		}
 		ctx.String(200, "")
 	}
