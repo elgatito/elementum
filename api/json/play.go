@@ -50,7 +50,7 @@ func play(c *gin.Context, path, token string, req *PlaybackRequest, search searc
 	}
 	sess, f := playSession(c, req, search)
 	if f != nil {
-		fail(c, f)
+		playFail(c, f)
 		return
 	}
 
@@ -76,17 +76,17 @@ func play(c *gin.Context, path, token string, req *PlaybackRequest, search searc
 			c.Redirect(http.StatusFound, stream)
 			return
 		case state == PlaybackStateError:
-			fail(c, playFailed)
+			playFail(c, playFailed)
 			return
 		case state == PlaybackStateChoosingFile:
 			if sess, f = playSession(c, req, search); f != nil {
-				fail(c, f)
+				playFail(c, f)
 				return
 			}
 			continue
 		case state == PlaybackStateStopped:
 			if next == nil || next.item != sess.item {
-				fail(c, playFailed)
+				playFail(c, playFailed)
 				return
 			}
 			sess = next
@@ -96,10 +96,18 @@ func play(c *gin.Context, path, token string, req *PlaybackRequest, search searc
 		case <-c.Request.Context().Done():
 			return // the client is gone; the session stays for its retry
 		case <-deadline.C:
-			fail(c, playTimeout)
+			playFail(c, playTimeout)
 			return
 		case <-tick.C:
 		}
+	}
+}
+
+// playFail answers the error and shows the reason on the Jellyfin clients, since the player only says "failed".
+func playFail(c *gin.Context, f *failure) {
+	fail(c, f)
+	if c.Request.Context().Err() == nil {
+		jellyfin.Notify("Elementum", f.body.Error.Message)
 	}
 }
 

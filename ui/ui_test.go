@@ -201,3 +201,24 @@ func TestMultiRouting(t *testing.T) {
 		t.Error("Background is nil")
 	}
 }
+
+func TestBackgroundNotifier(t *testing.T) {
+	var got []Notice
+	AddNotifier(func(n Notice) { got = append(got, n) })
+	defer func() { notifiers = nil }()
+
+	if background.Connected() != (Multi{HTTPHost{Default}, LocalKodi}).Connected() {
+		t.Error("a notifier changed Connected")
+	}
+	Background().Notify(Notice{Message: "hi"})
+	if len(got) != 1 || got[0].Message != "hi" {
+		t.Errorf("notifier got %v", got)
+	}
+	ToastOn(For(nil), "http only")
+	if len(got) != 1 {
+		t.Error("only background reaches notifiers")
+	}
+	if _, answered := Background().Confirm(context.Background(), Question{}); answered {
+		t.Error("a notifier answered a question")
+	}
+}
