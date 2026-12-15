@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 
 	humanize "github.com/dustin/go-humanize"
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util/ip"
 	"github.com/elgatito/elementum/xbmc"
 
@@ -82,18 +84,15 @@ func Pastebin(ctx *gin.Context) {
 		return
 	}
 
-	dialog := xbmcHost.NewDialogProgressBG("Elementum", "LOCALIZE[30457]", "LOCALIZE[30457]")
-	if dialog != nil {
-		dialog.Update(0, "Elementum", "LOCALIZE[30457]")
-	}
+	host := ui.For(xbmcHost)
+	dialog := host.Progress(ui.Progress{Title: "Elementum", Message: "LOCALIZE[30457]", Background: true})
+	dialog.Update(0, "Elementum", "LOCALIZE[30457]")
 	pasteURL := ""
 	defer func() {
-		if dialog != nil {
-			dialog.Close()
-		}
+		dialog.Close()
 
 		if pasteURL != "" {
-			xbmcHost.Dialog("Elementum", "LOCALIZE[30454];;"+pasteURL)
+			host.Confirm(context.Background(), ui.Question{Title: "Elementum", Message: "LOCALIZE[30454];;" + pasteURL, Style: ui.ConfirmPlain})
 		}
 	}()
 
