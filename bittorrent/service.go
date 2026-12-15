@@ -377,8 +377,6 @@ func (s *Service) configure() {
 	// settings.SetInt("torrent_connect_boost", 100)
 	// settings.SetInt("torrent_connect_boost", 0)
 	settings.SetInt("aio_threads", runtime.NumCPU()*4)
-	// Don't drop resume data (and re-hash everything) on file mtime mismatch, sizes are still verified; libtorrent >= 1.2 does the same
-	settings.SetBool("ignore_resume_timestamps", true)
 	settings.SetInt("cache_size", -1)
 	settings.SetInt("mixed_mode_algorithm", int(lt.SettingsPackPreferTcp))
 
@@ -449,9 +447,9 @@ func (s *Service) configure() {
 		}
 		if s.config.UploadRateLimit > 0 {
 			log.Infof("Rate limiting upload to %s", humanize.Bytes(uint64(s.config.UploadRateLimit)))
-			// If we have an upload rate, use the nicer bittyrant choker
+			// With an upload limit, unchoke only as many peers as the upload rate serves well (libtorrent 1.2 dropped bittyrant)
 			settings.SetInt("upload_rate_limit", s.config.UploadRateLimit)
-			settings.SetInt("choking_algorithm", int(lt.SettingsPackDeprecatedBittyrantChoker))
+			settings.SetInt("choking_algorithm", int(lt.SettingsPackRateBasedChoker))
 		}
 	}
 
@@ -512,7 +510,7 @@ func (s *Service) configure() {
 			settings.SetInt("proxy_type", ProxyTypeI2PSAM)
 			settings.SetInt("i2p_port", s.config.ProxyPort)
 			settings.SetStr("i2p_hostname", s.config.ProxyHost)
-			settings.SetBool("allows_i2p_mixed", true)
+			settings.SetBool("allow_i2p_mixed", true)
 		}
 
 		settings.SetInt("proxy_port", s.config.ProxyPort)

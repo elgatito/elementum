@@ -1224,7 +1224,6 @@ func (btp *Player) setRateLimiting(enable bool) {
 					settings.SetInt("download_rate_limit", btp.s.config.DownloadRateLimit)
 				}
 				if btp.s.config.UploadRateLimit > 0 {
-					// If we have an upload rate, use the nicer bittyrant choker
 					log.Infof("Buffer filled, rate limiting upload to %s", humanize.Bytes(uint64(btp.s.config.UploadRateLimit)))
 					settings.SetInt("upload_rate_limit", btp.s.config.UploadRateLimit)
 				}
