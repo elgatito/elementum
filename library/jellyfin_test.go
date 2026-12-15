@@ -98,3 +98,21 @@ func TestSyncJellyfinRefuses(t *testing.T) {
 		t.Error("a refused sync deleted files")
 	}
 }
+
+func TestSyncJellyfinKeepsMirrorOfUnreadableLibrary(t *testing.T) {
+	src, dst := setupMirror(t)
+	write(t, src+"/Movies/a/a.strm", "plugin://plugin.video.elementum/library/movie/play/1")
+	if u := SyncJellyfin(); len(u) != 1 {
+		t.Fatalf("first sync: %v", u)
+	}
+	// An offline share looks like a missing folder: the mirror must not be emptied.
+	if err := os.Rename(src, src+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	if u := SyncJellyfin(); len(u) != 0 {
+		t.Errorf("synced a missing library: %v", u)
+	}
+	if _, err := os.Stat(dst + "/Movies/a/a.strm"); err != nil {
+		t.Error("the mirror lost its files while the library was missing")
+	}
+}

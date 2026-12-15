@@ -19,8 +19,9 @@ import (
 const jellyfinDebounce = 10 * time.Second
 
 var (
-	jellyfinLock  sync.Mutex // one sync at a time, and guards the timer
-	jellyfinTimer *time.Timer
+	jellyfinTimerMu sync.Mutex // guards the timer only: a request must not wait for a running sync
+	jellyfinTimer   *time.Timer
+	jellyfinSyncMu  sync.Mutex // one sync at a time
 
 	strmMovieRe   = regexp.MustCompile(`^/library/movie/play/(\d+)`)
 	strmEpisodeRe = regexp.MustCompile(`^/library/show/play/(\d+)/(\d+)/(\d+)`)
@@ -31,8 +32,8 @@ func RequestJellyfinSync() {
 	if config.Get().JellyfinLibraryPath == "" {
 		return
 	}
-	jellyfinLock.Lock()
-	defer jellyfinLock.Unlock()
+	jellyfinTimerMu.Lock()
+	defer jellyfinTimerMu.Unlock()
 	if jellyfinTimer != nil {
 		jellyfinTimer.Stop()
 	}
@@ -69,8 +70,8 @@ func inside(path, dir string) bool {
 // SyncJellyfin makes JellyfinLibraryPath a mirror of LibraryPath: same folders and .nfo files, .strm files with
 // play URLs. It writes only what differs and deletes only .strm and .nfo files, and returns what changed.
 func SyncJellyfin() (updates []jellyfin.Update) {
-	jellyfinLock.Lock()
-	defer jellyfinLock.Unlock()
+	jellyfinSyncMu.Lock()
+	defer jellyfinSyncMu.Unlock()
 
 	src, dst := config.Get().LibraryPath, config.Get().JellyfinLibraryPath
 	if dst == "" || src == "" {
@@ -82,14 +83,22 @@ func SyncJellyfin() (updates []jellyfin.Update) {
 		return nil
 	}
 
+	// Deleting follows from what the walk saw: a library it could not read fully (an offline share) would empty
+	// the mirror, and Jellyfin would drop the items with their watched state. So an unreadable folder stops the sync.
 	want := map[string]bool{}
-	filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
 		ext := filepath.Ext(p)
-		if err != nil || d.IsDir() || (ext != ".strm" && ext != ".nfo") {
+		if d.IsDir() || (ext != ".strm" && ext != ".nfo") {
 			return nil
 		}
+		rel, _ := filepath.Rel(src, p)
+		out := filepath.Join(dst, rel)
 		data, err := os.ReadFile(p)
 		if err != nil {
+			want[out] = true // keep its mirror copy
 			log.Warningf("Jellyfin mirror: cannot read %s: %s", p, err)
 			return nil
 		}
@@ -101,8 +110,6 @@ func SyncJellyfin() (updates []jellyfin.Update) {
 			}
 			data = []byte(url)
 		}
-		rel, _ := filepath.Rel(src, p)
-		out := filepath.Join(dst, rel)
 		want[out] = true
 		old, err := os.ReadFile(out)
 		if err == nil && bytes.Equal(old, data) {
@@ -123,6 +130,11 @@ func SyncJellyfin() (updates []jellyfin.Update) {
 		updates = append(updates, jellyfin.Update{Path: out, UpdateType: kind})
 		return nil
 	})
+
+	if walkErr != nil {
+		log.Warningf("Jellyfin mirror: cannot read the library, not syncing: %s", walkErr)
+		return updates
+	}
 
 	var dirs []string
 	filepath.WalkDir(dst, func(p string, d fs.DirEntry, err error) error {
