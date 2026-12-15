@@ -1495,6 +1495,9 @@ type MediaParam = MediaKind
 // PageParam defines model for PageParam.
 type PageParam = int
 
+// PlayTokenParam defines model for PlayTokenParam.
+type PlayTokenParam = string
+
 // SeasonParam Example: 1
 type SeasonParam = int
 
@@ -1521,6 +1524,9 @@ type Forbidden = Error
 
 // NotFound defines model for NotFound.
 type NotFound = Error
+
+// PlaybackFailed defines model for PlaybackFailed.
+type PlaybackFailed = Error
 
 // ProvidersUnavailable defines model for ProvidersUnavailable.
 type ProvidersUnavailable = Error
@@ -1605,6 +1611,18 @@ type GetPersonCreditsParams struct {
 	// Images, logos and videos are also requested in this language first, then Elementum's second
 	// language, English, and no language.
 	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+}
+
+// PlayMovieParams defines parameters for PlayMovie.
+type PlayMovieParams struct {
+	// Token Signature of the play path, as written into the `.strm` file.
+	Token PlayTokenParam `form:"token" json:"token"`
+}
+
+// PlayEpisodeParams defines parameters for PlayEpisode.
+type PlayEpisodeParams struct {
+	// Token Signature of the play path, as written into the `.strm` file.
+	Token PlayTokenParam `form:"token" json:"token"`
 }
 
 // ListProviderOptionsParams defines parameters for ListProviderOptions.
@@ -1828,6 +1846,12 @@ type ServerInterface interface {
 	// GetPersonCredits Movies and shows a person appears in (cast and crew), most popular first
 	// (GET /people/{tmdb_id}/credits)
 	GetPersonCredits(c *gin.Context, tmdbId TmdbIdParam, params GetPersonCreditsParams)
+	// PlayMovie Play a movie (Jellyfin .strm URL)
+	// (GET /play/movies/{tmdb_id})
+	PlayMovie(c *gin.Context, tmdbId TmdbIdParam, params PlayMovieParams)
+	// PlayEpisode Play an episode (Jellyfin .strm URL)
+	// (GET /play/shows/{tmdb_id}/seasons/{season}/episodes/{episode})
+	PlayEpisode(c *gin.Context, tmdbId TmdbIdParam, season SeasonParam, episode EpisodeParam, params PlayEpisodeParams)
 	// CreatePlayback Start a playback session
 	// (POST /playback)
 	CreatePlayback(c *gin.Context)
@@ -2318,6 +2342,96 @@ func (siw *ServerInterfaceWrapper) GetPersonCredits(c *gin.Context) {
 	}
 
 	siw.Handler.GetPersonCredits(c, tmdbId, params)
+}
+
+// PlayMovie operation middleware
+func (siw *ServerInterfaceWrapper) PlayMovie(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "tmdb_id" -------------
+	var tmdbId TmdbIdParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "tmdb_id", c.Param("tmdb_id"), &tmdbId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter tmdb_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PlayMovieParams
+
+	// ------------- Required query parameter "token" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "token", c.Request.URL.Query(), &params.Token, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter token: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.PlayMovie(c, tmdbId, params)
+}
+
+// PlayEpisode operation middleware
+func (siw *ServerInterfaceWrapper) PlayEpisode(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "tmdb_id" -------------
+	var tmdbId TmdbIdParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "tmdb_id", c.Param("tmdb_id"), &tmdbId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter tmdb_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "season" -------------
+	var season SeasonParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "season", c.Param("season"), &season, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter season: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "episode" -------------
+	var episode EpisodeParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "episode", c.Param("episode"), &episode, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter episode: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PlayEpisodeParams
+
+	// ------------- Required query parameter "token" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "token", c.Request.URL.Query(), &params.Token, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter token: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.PlayEpisode(c, tmdbId, season, episode, params)
 }
 
 // CreatePlayback operation middleware
@@ -3486,4 +3600,6 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/ui/events", wrapper.GetUiEvents)
 	router.POST(options.BaseURL+"/ui/requests/:id", wrapper.AnswerUiRequest)
 	router.GET(options.BaseURL+"/stream/:id/:file_index", wrapper.GetStream)
+	router.GET(options.BaseURL+"/play/movies/:tmdb_id", wrapper.PlayMovie)
+	router.GET(options.BaseURL+"/play/shows/:tmdb_id/seasons/:season/episodes/:episode", wrapper.PlayEpisode)
 }

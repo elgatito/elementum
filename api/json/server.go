@@ -46,7 +46,7 @@ func Register(r *gin.Engine, s *bittorrent.Service) {
 	})
 	group := r.Group("/api", recovery, basicAuth)
 	paramError := func(c *gin.Context, err error, status int) {
-		if strings.HasPrefix(c.FullPath(), "/api/stream/") {
+		if isLink(c) {
 			fail(c, forbidden) // every stream link rejection looks the same
 			return
 		}
@@ -54,7 +54,11 @@ func Register(r *gin.Engine, s *bittorrent.Service) {
 	}
 	RegisterHandlersWithOptions(group, Server{}, GinServerOptions{ErrorHandler: paramError})
 	// OpenAPI 3.0 can't declare HEAD; the stream handler serves it like GET (players probe with it).
-	group.HEAD("/stream/:id/:file_index", (&ServerInterfaceWrapper{Handler: Server{}, ErrorHandler: paramError}).GetStream)
+	w := &ServerInterfaceWrapper{Handler: Server{}, ErrorHandler: paramError}
+	group.HEAD("/stream/:id/:file_index", w.GetStream)
+	// Jellyfin's server probes play URLs with HEAD or GET.
+	group.HEAD("/play/movies/:tmdb_id", w.PlayMovie)
+	group.HEAD("/play/shows/:tmdb_id/seasons/:season/episodes/:episode", w.PlayEpisode)
 
 	// Without handlers gin still writes its plain 404 for other paths, so Kodi routes are unaffected.
 	r.NoRoute(func(c *gin.Context) {
@@ -64,11 +68,16 @@ func Register(r *gin.Engine, s *bittorrent.Service) {
 	})
 }
 
+// isLink tells the routes authorized by a signed link, not by Basic auth.
+func isLink(c *gin.Context) bool {
+	return strings.HasPrefix(c.FullPath(), "/api/stream/") || strings.HasPrefix(c.FullPath(), "/api/play/")
+}
+
 // basicAuth checks the same credentials as the Kodi routes, but answers with a JSON 401 and
-// no WWW-Authenticate header, so browsers show no login popup. /stream is authorized by its signed link.
+// no WWW-Authenticate header, so browsers show no login popup. /stream and /play are authorized by their signed links.
 func basicAuth(c *gin.Context) {
 	login, password := config.Args.LocalLogin, config.Args.LocalPassword
-	if (login == "" && password == "") || strings.HasPrefix(c.FullPath(), "/api/stream/") {
+	if (login == "" && password == "") || isLink(c) {
 		c.Next()
 		return
 	}

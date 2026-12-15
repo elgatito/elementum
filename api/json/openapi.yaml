@@ -942,6 +942,49 @@ paths:
         "416": { description: Range not satisfiable }
         default: { $ref: "#/components/responses/Error" }
 
+  /play/movies/{tmdb_id}:
+    get:
+      tags: [playback]
+      operationId: playMovie
+      summary: Play a movie (Jellyfin .strm URL)
+      description: |
+        For the play URLs in Jellyfin's `.strm` files. Picks the first search result like Kodi's automatic choice,
+        buffers it and answers 302 to the signed `getStream` link; a second request for the same movie while its
+        session lives reuses the session. The wait ends at the buffer timeout setting.
+        Authorized only by `token = hex(HMAC-SHA256(key, path))` of the exact path, with a key kept in the
+        database, not by Basic auth. A missing or wrong token gets 403. HEAD answers like GET.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TmdbIdParam"
+        - $ref: "#/components/parameters/PlayTokenParam"
+      responses:
+        "302": { $ref: "#/components/responses/PlayRedirect" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/ProvidersUnavailable" }
+        "503": { $ref: "#/components/responses/PlaybackFailed" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /play/shows/{tmdb_id}/seasons/{season}/episodes/{episode}:
+    get:
+      tags: [playback]
+      operationId: playEpisode
+      summary: Play an episode (Jellyfin .strm URL)
+      description: Same behaviour as `playMovie`; `tmdb_id` is the show's.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TmdbIdParam"
+        - $ref: "#/components/parameters/SeasonParam"
+        - $ref: "#/components/parameters/EpisodeParam"
+        - $ref: "#/components/parameters/PlayTokenParam"
+      responses:
+        "302": { $ref: "#/components/responses/PlayRedirect" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/ProvidersUnavailable" }
+        "503": { $ref: "#/components/responses/PlaybackFailed" }
+        default: { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     basicAuth:
@@ -981,6 +1024,12 @@ components:
       in: path
       required: true
       schema: { type: integer, minimum: 1, example: 1 }
+    PlayTokenParam:
+      name: token
+      in: query
+      required: true
+      description: Signature of the play path, as written into the `.strm` file.
+      schema: { type: string, pattern: "^[0-9a-f]{64}$" }
     SessionIdParam:
       name: id
       in: path
@@ -1032,6 +1081,16 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
           example: { error: { code: bad_request, message: "genre is required for by_genre" } }
+    PlayRedirect:
+      description: The session is ready; redirects to its signed `getStream` link
+      headers:
+        Location: { schema: { type: string } }
+    PlaybackFailed:
+      description: The torrent could not be played, or the wait ended before it was ready (`playback_failed`)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: playback_failed, message: "the torrent could not be played" } }
     Unauthorized:
       description: Missing or wrong credentials (`unauthorized`). No `WWW-Authenticate` header.
       content:
