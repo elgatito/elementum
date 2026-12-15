@@ -1814,7 +1814,7 @@ func removedEpisodesDebouncer() {
 				}
 				if len(labels) > 0 {
 					label = strings.Join(labels, ", ")
-					if xbmcHost != nil && confirmClean(label) {
+					if xbmcHost != nil && confirmClean(xbmcHost, label) {
 						xbmcHost.VideoLibraryClean()
 					}
 				}
@@ -1825,7 +1825,7 @@ func removedEpisodesDebouncer() {
 						log.Error(err)
 					}
 				}
-				if xbmcHost != nil && confirmClean(label) {
+				if xbmcHost != nil && confirmClean(xbmcHost, label) {
 					xbmcHost.VideoLibraryClean()
 				}
 			}
@@ -1841,8 +1841,8 @@ func removedEpisodesDebouncer() {
 	}
 }
 
-// confirmClean asks Kodi whether to clean its library after items were removed.
-func confirmClean(label string) bool {
-	yes, _ := ui.Background().Confirm(context.Background(), ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30278];;%s", label), Style: ui.ConfirmFocused, Default: true})
+// confirmClean asks Kodi whether to clean its library after items were removed: a question about Kodi's own library.
+func confirmClean(xbmcHost *xbmc.XBMCHost, label string) bool {
+	yes, _ := ui.Kodi(xbmcHost).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30278];;%s", label), Style: ui.ConfirmFocused, Default: true})
 	return yes
 }

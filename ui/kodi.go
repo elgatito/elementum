@@ -104,7 +104,7 @@ func (k KodiHost) Progress(p Progress) ProgressHandle {
 	}
 	if p.Background {
 		if d := h.NewDialogProgressBG(p.Title, p.Message); d != nil {
-			return kodiBG{d}
+			return kodiBG{d, LanguageOf(h)}
 		}
 	} else if d := h.NewDialogProgress(p.Title, p.Message, "", ""); d != nil {
 		return kodiModal{d}
@@ -112,15 +112,21 @@ func (k KodiHost) Progress(p Progress) ProgressHandle {
 	return noProgress{}
 }
 
-type kodiBG struct{ d *xbmc.DialogProgressBG }
+type kodiBG struct {
+	d    *xbmc.DialogProgressBG
+	lang string
+}
 
-func (p kodiBG) Update(pct int, heading, msg string) { p.d.Update(pct, heading, msg) }
-func (p kodiBG) Canceled() bool                      { return false }
-func (p kodiBG) Close()                              { p.d.Close() }
+// Update resolves LOCALIZE texts here: the add-on looks them up only in the translations given at creation.
+func (p kodiBG) Update(pct int, heading, msg string) {
+	p.d.Update(pct, Translate(p.lang, heading), Translate(p.lang, msg))
+}
+func (p kodiBG) Canceled() bool { return false }
+func (p kodiBG) Close()         { p.d.Close() }
 
 type kodiModal struct{ d *xbmc.DialogProgress }
 
-// Update takes the dialog'"'"'s third line after a newline in msg.
+// Update takes the dialog's third line after a newline in msg.
 func (p kodiModal) Update(pct int, heading, msg string) {
 	line2, line3, _ := strings.Cut(msg, "\n")
 	p.d.Update(pct, heading, line2, line3)

@@ -52,7 +52,8 @@ func scanLibrary(question string) {
 	if config.Get().LibraryUpdate == 0 {
 		xbmcHost.VideoLibraryScan()
 	} else if config.Get().LibraryUpdate == 1 {
-		if yes, _ := ui.Background().Confirm(context.Background(), ui.Question{Title: "Elementum", Message: question, Style: ui.ConfirmFocused, Default: true}); yes {
+		// Kodi's own library: only Kodi is asked
+		if yes, _ := ui.Kodi(xbmcHost).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: question, Style: ui.ConfirmFocused, Default: true}); yes {
 			xbmcHost.VideoLibraryScan()
 		}
 	}

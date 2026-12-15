@@ -1683,10 +1683,13 @@ func (s *Service) updateProgressDialog(host ui.Host, activeTorrents []*activeTor
 	}
 
 	if !s.config.DisableBgProgress && (!s.config.DisableBgProgressPlayback || !s.anyPlayerIsPlaying()) {
-		if s.dialogProgressBG == nil {
+		// Created only with somebody to show it to, so a Kodi or client that connects later still gets it
+		if c, ok := host.(ui.Connector); s.dialogProgressBG == nil && (!ok || c.Connected()) {
 			s.dialogProgressBG = host.Progress(ui.Progress{Title: "Elementum", Background: true})
 		}
-		s.dialogProgressBG.Update(showProgress, "Elementum", showTorrent)
+		if s.dialogProgressBG != nil {
+			s.dialogProgressBG.Update(showProgress, "Elementum", showTorrent)
+		}
 	}
 
 	return showNext
