@@ -21,7 +21,7 @@ var jellyfinWatchedMu sync.Mutex // one run at a time
 
 // watchedOps are what a run reads and changes, so the decisions can be tested without Jellyfin or trackers.
 type watchedOps struct {
-	local    func(ref jellyfin.Ref) bool
+	local    func(ref jellyfin.Ref) (watched, known bool) // known: watched, or explicitly unwatched since the last refresh
 	setLocal func(ref jellyfin.Ref, watched bool) error
 	setJF    func(itemID string, played bool) error
 }
@@ -31,17 +31,17 @@ type watchedOps struct {
 func reconcile(items map[string]jellyfin.Played, prev map[string]bool, ops watchedOps) (next map[string]bool, changed int) {
 	next = make(map[string]bool, len(items))
 	for key, it := range items {
-		p, known := prev[key]
-		local := ops.local(it.Ref)
+		p, seen := prev[key]
+		local, known := ops.local(it.Ref)
 		state := it.Played
 		var err error
 		switch {
-		case known && it.Played != p: // changed in Jellyfin
+		case seen && it.Played != p: // changed in Jellyfin
 			if it.Played != local {
 				err = ops.setLocal(it.Ref, it.Played)
 				changed++
 			}
-		case !known: // first sight: union, never unmark
+		case !seen: // first sight: union, never unmark
 			if it.Played && !local {
 				err = ops.setLocal(it.Ref, true)
 				changed++
@@ -50,14 +50,17 @@ func reconcile(items map[string]jellyfin.Played, prev map[string]bool, ops watch
 				state = true
 				changed++
 			}
-		case local != it.Played: // unchanged in Jellyfin: Elementum wins
+		// Unchanged in Jellyfin: Elementum wins. Its state lives in memory and is rebuilt from the tracker and Kodi on
+		// each refresh, so "not watched" is often just unknown (no tracker, after a restart): only an explicit unwatch
+		// unmarks an item in Jellyfin, else a lost state would wipe Jellyfin's.
+		case local != it.Played && (local || known):
 			err = ops.setJF(it.ID, local)
 			state = local
 			changed++
 		}
 		if err != nil {
 			log.Warningf("Jellyfin watched sync of %s failed, will retry: %s", key, err)
-			if known {
+			if seen {
 				next[key] = p
 			}
 			continue
@@ -97,11 +100,12 @@ func SyncJellyfinWatched() {
 	}
 
 	next, changed := reconcile(items, prev, watchedOps{
-		local: func(r jellyfin.Ref) bool {
+		local: func(r jellyfin.Ref) (bool, bool) {
 			if r.Movie {
-				return bool(playcount.GetWatchedMovieByTMDB(r.ID))
+				return bool(playcount.GetWatchedMovieByTMDB(r.ID)), playcount.Known(playcount.MovieType, r.ID)
 			}
-			return bool(playcount.GetWatchedEpisodeByTMDB(r.ID, r.Season, r.Episode))
+			return bool(playcount.GetWatchedEpisodeByTMDB(r.ID, r.Season, r.Episode)),
+				playcount.Known(playcount.EpisodeType, r.ID, r.Season, r.Episode)
 		},
 		setLocal: func(r jellyfin.Ref, watched bool) error {
 			item := tracker.Item{Type: tracker.MovieType, IDs: tracker.IDs{TMDB: r.ID}}

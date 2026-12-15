@@ -15,6 +15,7 @@ func TestReconcile(t *testing.T) {
 		jf                    bool
 		prev                  *bool // nil: first sight
 		local                 bool
+		unknown               bool // local "not watched" is only missing state
 		failing               bool
 		wantLocal, wantJF     *bool // what gets set, nil: nothing
 		wantState, wantStored bool
@@ -27,6 +28,8 @@ func TestReconcile(t *testing.T) {
 		{name: "first sight agree", jf: false, local: false, wantStored: true},
 		{name: "watched locally later", jf: false, prev: b(false), local: true, wantJF: b(true), wantState: true, wantStored: true},
 		{name: "unwatched locally later", jf: true, prev: b(true), local: false, wantJF: b(false), wantStored: true},
+		{name: "local state missing keeps Jellyfin played", jf: true, prev: b(true), unknown: true, wantState: true, wantStored: true},
+		{name: "local state missing, first sight", jf: true, unknown: true, wantLocal: b(true), wantState: true, wantStored: true},
 		{name: "failure keeps old state", jf: true, prev: b(false), local: false, failing: true, wantLocal: b(true), wantStored: true},
 		{name: "failure on first sight stores nothing", jf: true, local: false, failing: true, wantLocal: b(true)},
 	}
@@ -38,7 +41,7 @@ func TestReconcile(t *testing.T) {
 				err = fail
 			}
 			ops := watchedOps{
-				local:    func(jellyfin.Ref) bool { return tt.local },
+				local:    func(jellyfin.Ref) (bool, bool) { return tt.local, tt.local || !tt.unknown },
 				setLocal: func(_ jellyfin.Ref, w bool) error { gotLocal = &w; return err },
 				setJF:    func(_ string, p bool) error { gotJF = &p; return err },
 			}
