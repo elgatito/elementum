@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/providers"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
@@ -57,7 +59,7 @@ func Search(s *bittorrent.Service) gin.HandlerFunc {
 
 		fakeTmdbID := strconv.Itoa(int(xxhash.Sum64String(query)))
 		existingTorrent := s.HasTorrentByQuery(query)
-		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || (existingTorrent.IsNextFile.Load() && config.Get().SmartEpisodeChoose) || xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30608];;[B]%s[/B]", existingTorrent.Title()))) {
+		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || (existingTorrent.IsNextFile.Load() && config.Get().SmartEpisodeChoose) || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
 			xbmcHost.PlayURLWithTimeout(URLQuery(
 				URLForXBMC("%s", runAction),
 				"resume", existingTorrent.InfoHash(),
@@ -97,7 +99,7 @@ func Search(s *bittorrent.Service) gin.HandlerFunc {
 		}
 
 		if len(torrents) == 0 {
-			xbmcHost.Notify("Elementum", "LOCALIZE[30205]", config.AddonIcon())
+			ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30205]")
 			return
 		}
 
@@ -146,7 +148,7 @@ func Search(s *bittorrent.Service) gin.HandlerFunc {
 		if detectPlayAction("", searchType) == "play" {
 			choice = 0
 		} else {
-			choice = xbmcHost.ListDialogLarge("LOCALIZE[30228]", query, choices...)
+			choice = selectLink(xbmcHost, query, choices)
 		}
 
 		if choice >= 0 {
@@ -233,12 +235,27 @@ func ProviderIcon(ctx *gin.Context) {
 	ctx.File(file)
 }
 
+// confirmResume asks whether to resume an already added torrent; Kodi's timeout answer is yes.
+func confirmResume(host ui.Host, title string) bool {
+	yes, answered := host.Confirm(context.Background(), ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30608];;[B]%s[/B]", title), Style: ui.ConfirmFocused, Default: true})
+	return yes || !answered
+}
+
+// selectLink shows the list of found links and returns the chosen index, -1 on cancel.
+func selectLink(xbmcHost *xbmc.XBMCHost, subject string, choices []string) int {
+	idx, ok := ui.For(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30228]", Message: subject, Options: choices, Large: true})
+	if !ok {
+		return -1
+	}
+	return idx[0]
+}
+
 func searchLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, query string) []*bittorrent.TorrentFile {
 	searchLog.Infof("Searching providers for query: %s", query)
 
 	searchers := providers.GetSearchers(xbmcHost, callbackHost)
 	if len(searchers) == 0 {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30204]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30204]")
 	}
 
 	return providers.Search(xbmcHost, searchers, query)
@@ -252,7 +269,7 @@ func searchHistoryProcess(ctx *gin.Context, historyType string, keyboard string)
 
 	if len(keyboard) > 0 {
 		query := ""
-		if query = xbmcHost.Keyboard("", "LOCALIZE[30206]"); len(query) == 0 {
+		if query, _ = ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30206]"}); len(query) == 0 {
 			return
 		}
 		searchHistoryAppend(ctx, historyType, query)

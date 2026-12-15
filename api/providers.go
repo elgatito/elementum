@@ -9,7 +9,7 @@ import (
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/gin-gonic/gin"
 
-	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -122,8 +122,8 @@ func ProviderCheck(ctx *gin.Context) {
 
 	addonID := ctx.Params.ByName("provider")
 	failures := xbmcHost.AddonCheck(addonID)
-	translated := xbmcHost.GetLocalizedString(30243)
-	xbmcHost.Notify("Elementum", fmt.Sprintf("%s: %d", translated, failures), config.AddonIcon())
+	translated := ui.Translate(ui.LanguageOf(xbmcHost), "LOCALIZE[30243]")
+	ui.ToastOn(ui.For(xbmcHost), fmt.Sprintf("%s: %d", translated, failures))
 	ctx.String(200, "")
 }
 

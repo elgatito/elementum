@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -21,6 +22,7 @@ import (
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
@@ -660,7 +662,7 @@ func showSeasonLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, showID int, s
 
 	searchers := providers.GetSeasonSearchers(xbmcHost, callbackHost)
 	if len(searchers) == 0 {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30204]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30204]")
 	}
 
 	return providers.SearchSeason(xbmcHost, searchers, show, season)
@@ -718,7 +720,7 @@ func ShowSeasonLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		longName := season.GetSearchTitle(show)
 
 		existingTorrent := s.HasTorrentBySeason(showID, seasonNumber)
-		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30608];;[B]%s[/B]", existingTorrent.Title()))) {
+		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
 			rURL := URLQuery(URLForXBMC("%s", runAction),
 				"doresume", doresume,
 				"resume", existingTorrent.InfoHash(),
@@ -761,7 +763,7 @@ func ShowSeasonLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 			if !isCustom {
 				torrents = showSeasonLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), showID, seasonNumber)
 			} else {
-				if query := xbmcHost.Keyboard(longName, "LOCALIZE[30209]"); len(query) != 0 {
+				if query, _ := ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30209]", Default: longName}); len(query) != 0 {
 					torrents = searchLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), query)
 				}
 			}
@@ -780,7 +782,7 @@ func ShowSeasonLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		}
 
 		if len(torrents) == 0 {
-			xbmcHost.Notify("Elementum", "LOCALIZE[30205]", config.AddonIcon())
+			ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30205]")
 			return
 		}
 
@@ -829,7 +831,7 @@ func ShowSeasonLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		if action == "play" {
 			choice = 0
 		} else {
-			choice = xbmcHost.ListDialogLarge("LOCALIZE[30228]", longName, choices...)
+			choice = selectLink(xbmcHost, longName, choices)
 		}
 
 		if choice >= 0 {
@@ -863,7 +865,7 @@ func showEpisodeLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, showID int, 
 
 	searchers := providers.GetEpisodeSearchers(xbmcHost, callbackHost)
 	if len(searchers) == 0 {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30204]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30204]")
 	}
 
 	return providers.SearchEpisode(xbmcHost, searchers, show, season, episode)
@@ -914,7 +916,7 @@ func ShowEpisodeLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		longName := episode.GetSearchTitle(show)
 
 		existingTorrent := s.HasTorrentByEpisode(showID, seasonNumber, episodeNumber)
-		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || (existingTorrent.IsNextFile.Load() && config.Get().SmartEpisodeChoose) || xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30608];;[B]%s[/B]", existingTorrent.Title()))) {
+		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || (existingTorrent.IsNextFile.Load() && config.Get().SmartEpisodeChoose) || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
 			rURL := URLQuery(URLForXBMC("%s", runAction),
 				"doresume", doresume,
 				"resume", existingTorrent.InfoHash(),
@@ -956,7 +958,7 @@ func ShowEpisodeLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 			if !isCustom {
 				torrents = showEpisodeLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), showID, seasonNumber, episodeNumber)
 			} else {
-				if query := xbmcHost.Keyboard(longName, "LOCALIZE[30209]"); len(query) != 0 {
+				if query, _ := ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30209]", Default: longName}); len(query) != 0 {
 					torrents = searchLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), query)
 					err = nil
 				}
@@ -977,7 +979,7 @@ func ShowEpisodeLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		}
 
 		if len(torrents) == 0 {
-			xbmcHost.Notify("Elementum", "LOCALIZE[30205]", config.AddonIcon())
+			ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30205]")
 			return
 		}
 
@@ -1026,7 +1028,7 @@ func ShowEpisodeLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		if action == "play" {
 			choice = 0
 		} else {
-			choice = xbmcHost.ListDialogLarge("LOCALIZE[30228]", longName, choices...)
+			choice = selectLink(xbmcHost, longName, choices)
 		}
 
 		if choice >= 0 {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/trakt"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
@@ -570,7 +572,7 @@ func movieLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, tmdbID string) []*
 
 	searchers := providers.GetMovieSearchers(xbmcHost, callbackHost)
 	if len(searchers) == 0 {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30204]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30204]")
 		return nil
 	}
 
@@ -609,7 +611,7 @@ func MovieLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		}
 
 		existingTorrent := s.HasTorrentByID(movie.ID)
-		if existingTorrent != nil && !listMode && (config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30608];;[B]%s[/B]", existingTorrent.Title()))) {
+		if existingTorrent != nil && !listMode && (config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
 			rURL := URLQuery(URLForXBMC("%s", runAction),
 				"doresume", doresume,
 				"resume", existingTorrent.InfoHash(),
@@ -644,7 +646,7 @@ func MovieLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 			if !isCustom {
 				torrents = movieLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), tmdbID)
 			} else {
-				if query := xbmcHost.Keyboard(movie.GetTitle(), "LOCALIZE[30209]"); len(query) != 0 {
+				if query, _ := ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30209]", Default: movie.GetTitle()}); len(query) != 0 {
 					torrents = searchLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), query)
 				}
 			}
@@ -661,7 +663,7 @@ func MovieLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		}
 
 		if len(torrents) == 0 {
-			xbmcHost.Notify("Elementum", "LOCALIZE[30205]", config.AddonIcon())
+			ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30205]")
 			return
 		}
 
@@ -710,7 +712,7 @@ func MovieLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		if action == "play" {
 			choice = 0
 		} else {
-			choice = xbmcHost.ListDialogLarge("LOCALIZE[30228]", movie.GetSearchTitle(), choices...)
+			choice = selectLink(xbmcHost, movie.GetSearchTitle(), choices)
 		}
 
 		if choice >= 0 {
