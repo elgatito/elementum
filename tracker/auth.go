@@ -11,7 +11,6 @@ import (
 	"github.com/elgatito/elementum/broadcast"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/ui"
-	"github.com/elgatito/elementum/xbmc"
 )
 
 var (
@@ -183,8 +182,8 @@ func RunDeviceAuth(p Provider, f DeviceFlow) error {
 	if err != nil {
 		return err
 	}
-	xbmcHost, _ := xbmc.GetLocalXBMCHost()
-	if xbmcHost == nil {
+	host := ui.Background()
+	if c, ok := host.(ui.Connector); ok && !c.Connected() { // nobody to show it to
 		return nil
 	}
 	str := authStrings(p)
@@ -192,27 +191,17 @@ func RunDeviceAuth(p Provider, f DeviceFlow) error {
 	if str.NoName {
 		args = args[1:]
 	}
-	title, message := xbmcHost.GetLocalizedString(str.Title), fmt.Sprintf(xbmcHost.GetLocalizedString(str.Steps), args...)
-	dialog := xbmcHost.NewDialogProgress(title, message, "", "")
-	if dialog == nil { // an add-on that could not open it: the dialog to confirm, as before
-		if !xbmcHost.Dialog(title, message) {
-			return errAuthCanceled
-		}
-		return nil
-	}
+	lang := ui.InterfaceLanguage()
+	title := ui.Translate(lang, fmt.Sprintf("LOCALIZE[%d]", str.Title))
+	message := fmt.Sprintf(ui.Translate(lang, fmt.Sprintf("LOCALIZE[%d]", str.Steps)), args...)
+	dialog := host.Progress(ui.Progress{Title: title, Message: message})
 	defer dialog.Close()
 	return waitForLogin(p.ID(), done, dialog, time.Duration(max(code.ExpiresIn, 60))*time.Second, message)
 }
 
-// loginDialog is what waitForLogin needs of Kodi's progress dialog.
-type loginDialog interface {
-	Update(percent int, line1, line2, line3 string)
-	IsCanceled() bool
-}
-
 // waitForLogin keeps the instructions up, with the time left on the code as the bar, until polling ends
 // or the user cancels; a cancel stops the polling.
-func waitForLogin(id string, done <-chan bool, dialog loginDialog, lifetime time.Duration, message string) error {
+func waitForLogin(id string, done <-chan bool, dialog ui.ProgressHandle, lifetime time.Duration, message string) error {
 	started := time.Now()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
@@ -224,12 +213,12 @@ func waitForLogin(id string, done <-chan bool, dialog loginDialog, lifetime time
 			}
 			return nil
 		case <-tick.C:
-			if dialog.IsCanceled() {
+			if dialog.Canceled() {
 				BeginAuth(id) // the poller of this login sees it is no longer the latest and stops
 				return errAuthCanceled
 			}
 			left := 100 - int(time.Since(started)*100/lifetime)
-			dialog.Update(max(left, 0), message, "", "")
+			dialog.Update(max(left, 0), message, "")
 		}
 	}
 }

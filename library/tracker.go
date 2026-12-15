@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/trakt"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -47,8 +49,12 @@ func scanLibrary(question string) {
 	if xbmcHost == nil {
 		return
 	}
-	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && xbmcHost.DialogConfirmFocused("Elementum", question)) {
+	if config.Get().LibraryUpdate == 0 {
 		xbmcHost.VideoLibraryScan()
+	} else if config.Get().LibraryUpdate == 1 {
+		if yes, _ := ui.Background().Confirm(context.Background(), ui.Question{Title: "Elementum", Message: question, Style: ui.ConfirmFocused, Default: true}); yes {
+			xbmcHost.VideoLibraryScan()
+		}
 	}
 }
 

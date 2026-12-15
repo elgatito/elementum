@@ -43,7 +43,7 @@ func BuiltinSettings(ctx *gin.Context) {
 	if xbmcHost == nil || dir == "" {
 		return
 	}
-	providers.OfferBurstImport(xbmcHost)
+	providers.OfferBurstImport(ui.For(xbmcHost))
 	d := builtinDialog{h: xbmcHost, dir: dir, lang: ui.LanguageOf(xbmcHost)}
 	failed := func(err error) {
 		if err != nil {
@@ -228,7 +228,7 @@ func (d builtinDialog) icon(id string) string { return config.KodiPath(burst.Ico
 // importBurst takes over the Burst add-on's settings, after asking.
 func (d builtinDialog) importBurst() error {
 	if d.h.DialogConfirmNonTimed("Elementum", d.t("Import settings of the Burst add-on into the built-in search?")) {
-		providers.ImportBurstSettings(d.h)
+		providers.ImportBurstSettings(ui.For(d.h))
 	}
 	return nil
 }

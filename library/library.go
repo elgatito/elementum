@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1813,7 +1814,7 @@ func removedEpisodesDebouncer() {
 				}
 				if len(labels) > 0 {
 					label = strings.Join(labels, ", ")
-					if xbmcHost != nil && xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30278];;%s", label)) {
+					if xbmcHost != nil && confirmClean(label) {
 						xbmcHost.VideoLibraryClean()
 					}
 				}
@@ -1824,7 +1825,7 @@ func removedEpisodesDebouncer() {
 						log.Error(err)
 					}
 				}
-				if xbmcHost != nil && xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30278];;%s", label)) {
+				if xbmcHost != nil && confirmClean(label) {
 					xbmcHost.VideoLibraryClean()
 				}
 			}
@@ -1838,4 +1839,10 @@ func removedEpisodesDebouncer() {
 			episodes = append(episodes, episode)
 		}
 	}
+}
+
+// confirmClean asks Kodi whether to clean its library after items were removed.
+func confirmClean(label string) bool {
+	yes, _ := ui.Background().Confirm(context.Background(), ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30278];;%s", label), Style: ui.ConfirmFocused, Default: true})
+	return yes
 }

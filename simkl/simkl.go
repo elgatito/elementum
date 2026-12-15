@@ -21,9 +21,9 @@ import (
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/tracker"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util/ident"
 	"github.com/elgatito/elementum/util/reqapi"
-	"github.com/elgatito/elementum/xbmc"
 )
 
 var log = logging.MustGetLogger("simkl")
@@ -445,14 +445,12 @@ func statusItems(lib *library, status string, t tracker.MediaType) []*tracker.It
 // other accounts get only the status lists.
 func (p *Provider) Lists() ([]*tracker.List, error) {
 	// names are resolved here, not as LOCALIZE[] labels: they also go to select dialogs and saved settings
-	xbmcHost, _ := xbmc.GetLocalXBMCHost()
+	lang := ui.InterfaceLanguage()
 	ret := make([]*tracker.List, 0, len(statusLists))
 	for _, s := range statusLists {
 		name := s.name
-		if xbmcHost != nil {
-			if l := xbmcHost.GetLocalizedString(s.label); l != "" {
-				name = l
-			}
+		if l := ui.Translate(lang, "LOCALIZE["+strconv.Itoa(s.label)+"]"); !strings.HasPrefix(l, "LOCALIZE[") {
+			name = l
 		}
 		ret = append(ret, &tracker.List{ID: statusListPrefix + s.status, Name: name})
 	}

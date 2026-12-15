@@ -67,9 +67,9 @@ func BurstSettingsPath() string {
 }
 
 // ImportBurstSettings takes over the settings of the Burst add-on and tells Kodi how it went.
-func ImportBurstSettings(xbmcHost *xbmc.XBMCHost) {
+func ImportBurstSettings(host ui.Host) {
 	if enabled, imported := burst.ImportBurst(ProvidersDir(), BurstSettingsPath()); imported {
-		xbmcHost.Notify("Elementum", fmt.Sprintf(ui.Text(ui.LanguageOf(xbmcHost), "Burst settings imported, %d providers enabled"), enabled), config.AddonIcon())
+		ui.ToastOn(host, ui.Localized("Burst settings imported, %d providers enabled", enabled))
 	}
 }
 
@@ -77,9 +77,9 @@ func ImportBurstSettings(xbmcHost *xbmc.XBMCHost) {
 // settings of the Burst add-on: enabled providers, logins, mirrors, filters and the cookie sync. The
 // answer is final (closing the dialog counts as no): afterwards the built-in search has its own settings
 // file. Without a Kodi to ask nothing happens, and it is offered on the next search from Kodi.
-func OfferBurstImport(xbmcHost *xbmc.XBMCHost) {
+func OfferBurstImport(host ui.Host) {
 	dir := ProvidersDir()
-	if xbmcHost == nil || dir == "" {
+	if dir == "" {
 		return
 	}
 	importMu.Lock() // two searches at once must not ask twice
@@ -87,14 +87,17 @@ func OfferBurstImport(xbmcHost *xbmc.XBMCHost) {
 	if !burst.CanImportBurst(dir, BurstSettingsPath()) {
 		return
 	}
-	lang := ui.LanguageOf(xbmcHost)
-	if !xbmcHost.DialogConfirmNonTimed("Elementum", ui.Text(lang, "Import settings of the Burst add-on into the built-in search?")) {
+	yes, answered := host.Confirm(context.Background(), ui.Question{Title: "Elementum", Message: ui.Localized("Import settings of the Burst add-on into the built-in search?"), Style: ui.ConfirmNonTimed})
+	if !answered {
+		return
+	}
+	if !yes {
 		if err := burst.SkipImport(dir); err != nil {
 			log.Warningf("Could not create the built-in search settings: %s", err)
 		}
 		return
 	}
-	ImportBurstSettings(xbmcHost)
+	ImportBurstSettings(host)
 }
 
 // search runs the built-in search. A search that is not silent shows its progress in Kodi, when the
@@ -104,17 +107,17 @@ func (b builtinSearcher) search(q burst.Query, silent bool) []*bittorrent.Torren
 	defer cancel()
 	var progress func(done, total int, waiting []string)
 	if host := b.objects.xbmcHost; host != nil && !silent {
-		OfferBurstImport(host)
+		h := ui.For(host)
+		OfferBurstImport(h)
 		lang := ui.LanguageOf(host)
-		if dialog := host.NewDialogProgressBG("Elementum", ui.Text(lang, "Built-in search")); dialog != nil {
-			defer dialog.Close()
-			progress = func(done, total int, waiting []string) {
-				message := fmt.Sprintf(ui.Text(lang, "Searching: %s"), strings.Join(waiting, ", "))
-				if len(waiting) > 4 {
-					message = fmt.Sprintf(ui.Text(lang, "%d providers left"), len(waiting))
-				}
-				dialog.Update(done*100/max(total, 1), "Elementum", message)
+		dialog := h.Progress(ui.Progress{Title: "Elementum", Message: ui.Text(lang, "Built-in search"), Background: true})
+		defer dialog.Close()
+		progress = func(done, total int, waiting []string) {
+			message := fmt.Sprintf(ui.Text(lang, "Searching: %s"), strings.Join(waiting, ", "))
+			if len(waiting) > 4 {
+				message = fmt.Sprintf(ui.Text(lang, "%d providers left"), len(waiting))
 			}
+			dialog.Update(done*100/max(total, 1), "Elementum", message)
 		}
 	}
 	for k, v := range q.Titles { // definitions name languages in lower case

@@ -308,8 +308,9 @@ type fakeLoginDialog struct {
 	updates  atomic.Int32
 }
 
-func (d *fakeLoginDialog) Update(int, string, string, string) { d.updates.Add(1) }
-func (d *fakeLoginDialog) IsCanceled() bool                   { return d.canceled.Load() }
+func (d *fakeLoginDialog) Update(int, string, string) { d.updates.Add(1) }
+func (d *fakeLoginDialog) Canceled() bool             { return d.canceled.Load() }
+func (d *fakeLoginDialog) Close()                     {}
 
 func TestWaitForLogin(t *testing.T) {
 	// the login ends while the instructions are up: nothing to confirm
