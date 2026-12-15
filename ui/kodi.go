@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 
 	"github.com/elgatito/elementum/xbmc"
 )
@@ -119,6 +120,10 @@ func (p kodiBG) Close()                              { p.d.Close() }
 
 type kodiModal struct{ d *xbmc.DialogProgress }
 
-func (p kodiModal) Update(pct int, heading, msg string) { p.d.Update(pct, heading, msg, "") }
-func (p kodiModal) Canceled() bool                      { return p.d.IsCanceled() }
-func (p kodiModal) Close()                              { p.d.Close() }
+// Update takes the dialog'"'"'s third line after a newline in msg.
+func (p kodiModal) Update(pct int, heading, msg string) {
+	line2, line3, _ := strings.Cut(msg, "\n")
+	p.d.Update(pct, heading, line2, line3)
+}
+func (p kodiModal) Canceled() bool { return p.d.IsCanceled() }
+func (p kodiModal) Close()         { p.d.Close() }

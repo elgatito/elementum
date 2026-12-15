@@ -3,6 +3,7 @@ package bittorrent
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -93,7 +94,7 @@ type Service struct {
 	ListenPort  int
 	DisableIPv6 bool
 
-	dialogProgressBG *xbmc.DialogProgressBG
+	dialogProgressBG ui.ProgressHandle
 
 	alertsBroadcaster *broadcast.Broadcaster
 	Closer            event.Event
@@ -1050,9 +1051,9 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	s.q.Add(t)
 
 	if !t.HasMetadata() {
-		if err := t.WaitForMetadata(xbmcHost, infoHash); err != nil {
+		if err := t.WaitForMetadata(ui.For(xbmcHost), infoHash); err != nil {
 			log.Infof("Auto removing torrent %s after not getting metadata", infoHash)
-			s.RemoveTorrent(xbmcHost, t, RemoveOptions{})
+			s.RemoveTorrent(ui.For(xbmcHost), t, RemoveOptions{})
 			return nil, err
 		}
 	}
@@ -1067,7 +1068,7 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 }
 
 // RemoveTorrent ...
-func (s *Service) RemoveTorrent(xbmcHost *xbmc.XBMCHost, t *Torrent, flags RemoveOptions) bool {
+func (s *Service) RemoveTorrent(host ui.Host, t *Torrent, flags RemoveOptions) bool {
 	if t == nil {
 		return false
 	}
@@ -1088,17 +1089,22 @@ func (s *Service) RemoveTorrent(xbmcHost *xbmc.XBMCHost, t *Torrent, flags Remov
 		configKeepFilesFinished = 2
 	}
 
+	ctx := context.Background()
 	keepDownloading := false
 	if flags.ForceConfirmation { // action came from menu
 		// if user said no - we do not delete torrent file
-		if xbmcHost != nil && !xbmcHost.DialogConfirmNonTimed("Elementum", fmt.Sprintf("LOCALIZE[30711];;%s", t.Name())) {
+		if yes, answered := host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30711];;%s", t.Name()), Style: ui.ConfirmNonTimed}); answered && !yes {
 			keepDownloading = true
 		}
 	} else { // action came from playback
 		if flags.ForceDrop || configKeepDownloading == 2 || len(t.ChosenFiles) == 0 {
 			keepDownloading = false
-		} else if configKeepDownloading == 0 || (xbmcHost == nil && configKeepDownloading == 1) || (xbmcHost != nil && xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30146];;%s", t.Name()))) {
+		} else if configKeepDownloading == 0 {
 			keepDownloading = true
+		} else if yes, answered := host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30146];;%s", t.Name()), Style: ui.ConfirmFocused, Default: true}); answered {
+			keepDownloading = yes
+		} else {
+			keepDownloading = configKeepDownloading == 1
 		}
 	}
 
@@ -1113,7 +1119,7 @@ func (s *Service) RemoveTorrent(xbmcHost *xbmc.XBMCHost, t *Torrent, flags Remov
 	if !keepDownloading {
 		if flags.ForceConfirmation { // action came from menu
 			// if user said yes - we delete torrent data
-			if xbmcHost != nil && xbmcHost.DialogConfirmNonTimed("Elementum", fmt.Sprintf("LOCALIZE[30269];;%s", t.Name())) {
+			if yes, answered := host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30269];;%s", t.Name()), Style: ui.ConfirmNonTimed}); answered && yes {
 				deleteTorrentData = true
 			}
 		} else { // action came from playback
@@ -1123,7 +1129,9 @@ func (s *Service) RemoveTorrent(xbmcHost *xbmc.XBMCHost, t *Torrent, flags Remov
 				deleteTorrentData = true
 			} else if keepSetting == 0 {
 				deleteTorrentData = false
-			} else if keepSetting == 2 || (xbmcHost != nil && xbmcHost.DialogConfirm("Elementum", fmt.Sprintf("LOCALIZE[30269];;%s", t.Name()))) {
+			} else if keepSetting == 2 {
+				deleteTorrentData = true
+			} else if yes, answered := host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30269];;%s", t.Name()), Style: ui.ConfirmTimed}); answered && yes {
 				deleteTorrentData = true
 			}
 		}
@@ -1602,7 +1610,7 @@ func (s *Service) onDownloadProgress() {
 				go s.moveCompleted(xbmcHost, t, ts.Name, &pathChecked, &warnedMissing)
 			}
 
-			showNext = s.updateProgressDialog(xbmcHost, activeTorrents, totalDownloadRate, totalUploadRate, showNext)
+			showNext = s.updateProgressDialog(ui.Background(), activeTorrents, totalDownloadRate, totalUploadRate, showNext)
 		}
 	}
 }
@@ -1644,7 +1652,7 @@ func (s *Service) seedLimitReached(t *Torrent, ts *TorrentStatus, progress int) 
 }
 
 // updateProgressDialog shows total progress and each active torrent in turn, returns the next torrent to show
-func (s *Service) updateProgressDialog(xbmcHost *xbmc.XBMCHost, activeTorrents []*activeTorrent, totalDownloadRate, totalUploadRate float64, showNext int) int {
+func (s *Service) updateProgressDialog(host ui.Host, activeTorrents []*activeTorrent, totalDownloadRate, totalUploadRate float64, showNext int) int {
 	totalActive := len(activeTorrents)
 	if totalActive == 0 {
 		if (!s.config.DisableBgProgress || (s.config.DisableBgProgressPlayback && s.anyPlayerIsPlaying())) && s.dialogProgressBG != nil {
@@ -1676,11 +1684,9 @@ func (s *Service) updateProgressDialog(xbmcHost *xbmc.XBMCHost, activeTorrents [
 
 	if !s.config.DisableBgProgress && (!s.config.DisableBgProgressPlayback || !s.anyPlayerIsPlaying()) {
 		if s.dialogProgressBG == nil {
-			s.dialogProgressBG = xbmcHost.NewDialogProgressBG("Elementum", "")
+			s.dialogProgressBG = host.Progress(ui.Progress{Title: "Elementum", Background: true})
 		}
-		if s.dialogProgressBG != nil {
-			s.dialogProgressBG.Update(showProgress, "Elementum", showTorrent)
-		}
+		s.dialogProgressBG.Update(showProgress, "Elementum", showTorrent)
 	}
 
 	return showNext
@@ -2127,14 +2133,13 @@ func (s *Service) readCustomSettings() map[string]string {
 
 // StopNextFiles stops all torrents that wait for "next" playback
 func (s *Service) StopNextFiles() {
-	xbmcHost, _ := xbmc.GetLocalXBMCHost()
 
 	for _, t := range s.q.All() {
 		if t.IsNextFile.Load() && t.PlayerAttached.Load() <= 0 {
 			log.Infof("Stopping torrent '%s' as a not-needed next episode", t.Name())
 
 			t.stopNextTimer()
-			s.RemoveTorrent(xbmcHost, t, RemoveOptions{})
+			s.RemoveTorrent(ui.Background(), t, RemoveOptions{})
 		}
 	}
 

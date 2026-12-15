@@ -10,6 +10,7 @@ import (
 
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/database"
+	"github.com/elgatito/elementum/ui"
 )
 
 // Torrents go through the same Service and Torrent calls as the Kodi /torrents routes (api/torrents.go),
@@ -122,7 +123,7 @@ func (Server) ResumeTorrent(c *gin.Context, hash InfoHashParam) {
 func (Server) RemoveTorrent(c *gin.Context, hash InfoHashParam, p RemoveTorrentParams) {
 	torrentAction(c, hash, func(t *bittorrent.Torrent) {
 		deleteFiles := p.DeleteFiles != nil && *p.DeleteFiles
-		sessions.bts.RemoveTorrent(nil, t, bittorrent.RemoveOptions{ForceDrop: true, ForceDelete: deleteFiles, ForceKeepTorrentData: !deleteFiles})
+		sessions.bts.RemoveTorrent(ui.For(nil), t, bittorrent.RemoveOptions{ForceDrop: true, ForceDelete: deleteFiles, ForceKeepTorrentData: !deleteFiles})
 
 		stopSessions(func(sess *session) bool {
 			return sess.hash == t.InfoHash() || (sess.state != PlaybackStateResolving && sess.player != nil && sess.player.GetTorrent() == t)

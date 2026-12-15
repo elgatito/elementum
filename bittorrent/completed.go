@@ -18,6 +18,7 @@ import (
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
@@ -147,7 +148,7 @@ func (s *Service) moveCompleted(xbmcHost *xbmc.XBMCHost, t *Torrent, torrentName
 	log.Info("Removing the torrent without deleting files after Completed move ...")
 
 	// Removing torrent from libtorrent session before moving files physically
-	s.RemoveTorrent(xbmcHost, t, RemoveOptions{ForceDrop: true, ForceKeepTorrentData: true})
+	s.RemoveTorrent(ui.For(xbmcHost), t, RemoveOptions{ForceDrop: true, ForceKeepTorrentData: true})
 
 	if len(t.files) <= 0 {
 		return errors.New("No files listed in the torrent")

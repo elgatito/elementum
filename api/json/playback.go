@@ -23,6 +23,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/ui"
 )
 
 // Playback sessions drive a bittorrent.Player in External mode: no Kodi dialogs or player callbacks.
@@ -154,7 +155,7 @@ func (Server) CreatePlayback(c *gin.Context) {
 func run(sess *session, reused *bittorrent.Torrent) {
 	p := sess.player
 	if reused != nil && !reused.HasMetadata() {
-		reused.WaitForMetadata(nil, reused.InfoHash())
+		reused.WaitForMetadata(ui.For(nil), reused.InfoHash())
 	}
 	err := p.Buffer()
 	var files []PlaybackFile

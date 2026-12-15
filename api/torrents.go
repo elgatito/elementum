@@ -21,6 +21,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/providers"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/util/ident"
 	"github.com/elgatito/elementum/xbmc"
@@ -499,7 +500,7 @@ func AddTorrent(s *bittorrent.Service) gin.HandlerFunc {
 			t.DownloadAllFiles()
 			t.SaveDBFiles()
 		} else {
-			file, _, err := t.ChooseFile(nil, xbmcHost)
+			file, _, err := t.ChooseFile(nil, ui.For(xbmcHost))
 			if err == nil && file != nil {
 				t.DownloadFile(file)
 				t.SaveDBFiles()
@@ -614,7 +615,7 @@ func RemoveTorrent(s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 
-		s.RemoveTorrent(xbmcHost, torrent, bittorrent.RemoveOptions{
+		s.RemoveTorrent(ui.For(xbmcHost), torrent, bittorrent.RemoveOptions{
 			ForceConfirmation: confirmation == "true",
 			ForceDrop:         deleteTorrent == "true",
 			ForceDelete:       deleteFiles == "true",
@@ -683,7 +684,7 @@ func SelectFileTorrent(s *bittorrent.Service, isPlay bool) gin.HandlerFunc {
 			return
 		}
 
-		file, choice, err := torrent.ChooseFile(nil, xbmcHost)
+		file, choice, err := torrent.ChooseFile(nil, ui.For(xbmcHost))
 		if err == nil && file != nil {
 			if isPlay {
 				url := torrent.GetPlayURL(strconv.Itoa(choice))

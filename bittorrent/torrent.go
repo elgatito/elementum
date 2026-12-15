@@ -2,6 +2,7 @@ package bittorrent
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -224,7 +225,7 @@ func (t *Torrent) Watch() {
 
 		case <-t.nextTimer.C:
 			if t.IsNextFile.CompareAndSwap(true, false) {
-				go t.Service.RemoveTorrent(nil, t, RemoveOptions{})
+				go t.Service.RemoveTorrent(ui.For(nil), t, RemoveOptions{})
 			}
 
 		case <-updateMetadataTicker.C:
@@ -1622,7 +1623,7 @@ func (t *Torrent) HasMetadata() bool {
 }
 
 // WaitForMetadata waits for getting torrent information or cancels if torrent is closed
-func (t *Torrent) WaitForMetadata(xbmcHost *xbmc.XBMCHost, infoHash string) (err error) {
+func (t *Torrent) WaitForMetadata(host ui.Host, infoHash string) (err error) {
 	sc := t.Service.Closer.C()
 	tc := t.Closer.C()
 	mc := t.GotInfo()
@@ -1630,16 +1631,8 @@ func (t *Torrent) WaitForMetadata(xbmcHost *xbmc.XBMCHost, infoHash string) (err
 	defer to.Stop()
 
 	log.Infof("Waiting for information fetched for torrent: %s", infoHash)
-	var dialog *xbmc.DialogProgressBG
-	if xbmcHost != nil {
-		dialog = xbmcHost.NewDialogProgressBG("Elementum", "LOCALIZE[30583]", "LOCALIZE[30583]")
-	}
-
-	defer func() {
-		if dialog != nil {
-			dialog.Close()
-		}
-	}()
+	dialog := host.Progress(ui.Progress{Title: "Elementum", Message: "LOCALIZE[30583]", Background: true})
+	defer dialog.Close()
 
 	for {
 		select {
@@ -1801,10 +1794,10 @@ func (t *Torrent) GetCandidateFiles(btp *Player) ([]*CandidateFile, int, error) 
 
 		if reRar.MatchString(fileName) && size > 10*1024*1024 {
 			t.IsRarArchive.Store(true)
-			if btp == nil || btp.xbmcHost == nil {
+			if btp == nil {
 				return nil, -1, errors.New("RAR archive detected and download was cancelled")
 			}
-			if !btp.xbmcHost.DialogConfirm("Elementum", "LOCALIZE[30303]") {
+			if yes, _ := ui.For(btp.xbmcHost).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: "LOCALIZE[30303]", Style: ui.ConfirmTimed}); !yes {
 				btp.notEnoughSpace = true
 				return nil, -1, errors.New("RAR archive detected and download was cancelled")
 			}
@@ -1952,7 +1945,7 @@ func (t *Torrent) SelectDownloadFiles(btp *Player) {
 }
 
 // ChooseFile opens file selector if not provided with Player, otherwise tries to detect what to open.
-func (t *Torrent) ChooseFile(btp *Player, xbmcHost *xbmc.XBMCHost) (*File, int, error) {
+func (t *Torrent) ChooseFile(btp *Player, host ui.Host) (*File, int, error) {
 	// Checking if we need to open specific file from torrent file.
 	if btp != nil && btp.p.OriginalIndex >= 0 {
 		for _, f := range t.files {
@@ -2052,7 +2045,7 @@ func (t *Torrent) ChooseFile(btp *Player, xbmcHost *xbmc.XBMCHost) (*File, int, 
 		// Automatic selection above still has priority and existing behavior
 		// remains unchanged unless this option is requested.
 		if btp != nil && btp.p.SkipFileDialog {
-			ui.ToastOn(ui.For(xbmcHost), "No matching file was found in this torrent.")
+			ui.ToastOn(host, "No matching file was found in this torrent.")
 			return nil, -1, fmt.Errorf("automatic file selection failed and file dialog is disabled")
 		}
 
@@ -2076,16 +2069,11 @@ func (t *Torrent) ChooseFile(btp *Player, xbmcHost *xbmc.XBMCHost) (*File, int, 
 			items = append(items, choice.DisplayName)
 		}
 
-		if btp != nil && btp.xbmcHost != nil {
-			xbmcHost = btp.xbmcHost
-		} else if xbmcHost == nil {
-			xbmcHost, _ = xbmc.GetLocalXBMCHost()
+		idx, answered := host.Select(context.Background(), ui.Question{Title: "LOCALIZE[30560];;" + searchTitle, Options: items})
+		choice := -1
+		if answered && len(idx) > 0 {
+			choice = idx[0]
 		}
-		if xbmcHost == nil {
-			return nil, -1, errNoXBMCHost
-		}
-
-		choice := xbmcHost.ListDialog("LOCALIZE[30560];;"+searchTitle, items...)
 		log.Debugf("Choice selected: %d", choice)
 		if choice >= 0 {
 			if btp == nil {
@@ -2209,7 +2197,7 @@ func (t *Torrent) TorrentInfo(xbmcHost *xbmc.XBMCHost, w io.Writer, showTrackers
 	fmt.Fprintf(w, "    Name:               %s \n", st.Name)
 	fmt.Fprintf(w, "    Title:              %s \n", t.Title())
 	fmt.Fprintf(w, "    Infohash:           %s \n", st.InfoHash)
-	fmt.Fprintf(w, "    Status:             %s \n", xbmcHost.Translate(StatusStrings[st.State]))
+	fmt.Fprintf(w, "    Status:             %s \n", ui.Translate(ui.LanguageOf(xbmcHost), StatusStrings[st.State]))
 	fmt.Fprintf(w, "    Piece size:         %d \n", numPieces)
 	fmt.Fprintf(w, "    Piece length:       %s \n", humanize.Bytes(uint64(pieceLength)))
 	fmt.Fprint(w, "\n")
