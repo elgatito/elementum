@@ -25,7 +25,11 @@ var userCache struct {
 
 func init() {
 	// Package init runs before main, so the notifier exists before any toast.
-	ui.AddNotifier(func(n ui.Notice) { Notify(n.Title, n.Message) })
+	// Toasts may hold LOCALIZE[...] keys, which only Kodi resolves itself.
+	ui.AddNotifier(func(n ui.Notice) {
+		lang := ui.InterfaceLanguage()
+		Notify(ui.Translate(lang, n.Title), ui.Translate(lang, n.Message))
+	})
 }
 
 // Notify shows a message on the Jellyfin clients of the synced user. It never blocks the caller and does nothing
