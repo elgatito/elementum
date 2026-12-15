@@ -82,6 +82,10 @@ type Configuration struct {
 	DownloadPath                string
 	TorrentsPath                string
 	LibraryPath                 string
+	JellyfinLibraryPath         string // mirror of the library with .strm files Jellyfin plays, empty: off
+	JellyfinURL                 string // Jellyfin server, told to rescan the mirror, empty: not told
+	JellyfinAPIKey              string
+	JellyfinElementumURL        string // Elementum's address as Jellyfin's clients reach it, empty: the LAN address
 	Info                        *xbmc.AddonInfo
 	Platform                    *xbmc.Platform
 	Language                    string
@@ -572,6 +576,10 @@ func Reload() (ret *Configuration, err error) {
 	downloadPath := WindowsToWSLPath(TranslatePath(pathHost, settings.ToString("download_path")))
 	torrentsPath := WindowsToWSLPath(TranslatePath(pathHost, settings.ToString("torrents_path")))
 	libraryKodiPath, libraryPath := translatePath(pathHost, settings.ToString("library_path"))
+	jellyfinLibraryPath := settings.ToString("jellyfin_library_path")
+	if jellyfinLibraryPath != "" {
+		_, jellyfinLibraryPath = translatePath(pathHost, jellyfinLibraryPath)
+	}
 	libraryPath = WindowsToWSLPath(libraryPath)
 	// Kodi still needs Windows path to scan the library, so map it back unless user defined own substitution
 	if _, exists := LibrarySubstitutions[libraryKodiPath]; !exists && libraryPath != libraryKodiPath && Args.LibraryPath == "" {
@@ -670,6 +678,10 @@ func Reload() (ret *Configuration, err error) {
 	newConfig := Configuration{
 		DownloadPath:                downloadPath,
 		LibraryPath:                 libraryPath,
+		JellyfinLibraryPath:         jellyfinLibraryPath,
+		JellyfinURL:                 strings.TrimRight(strings.TrimSpace(settings.ToString("jellyfin_url")), "/"),
+		JellyfinAPIKey:              strings.TrimSpace(settings.ToString("jellyfin_api_key")),
+		JellyfinElementumURL:        strings.TrimRight(strings.TrimSpace(settings.ToString("jellyfin_elementum_url")), "/"),
 		TorrentsPath:                torrentsPath,
 		Info:                        info,
 		Platform:                    platform,
