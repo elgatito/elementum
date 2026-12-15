@@ -47,7 +47,7 @@ func Changelog(ctx *gin.Context) {
 		return
 	}
 
-	ui.For(xbmcHost).Text(context.Background(), title, string(text))
+	xbmcHost.DialogText(title, string(text)) // Kodi's viewer filled from outside: unlike ui.Host.Text it does not block the plugin call
 	ctx.String(200, "")
 }
 
@@ -156,7 +156,7 @@ func Status(s *bittorrent.Service) gin.HandlerFunc {
 			deletedShowsCount,
 		)
 
-		ui.For(xbmcHost).Text(context.Background(), title, string(text))
+		xbmcHost.DialogText(title, string(text)) // Kodi's viewer filled from outside: unlike ui.Host.Text it does not block the plugin call
 		ctx.String(200, "")
 	}
 }
@@ -221,7 +221,7 @@ func SelectNetworkInterface(ctx *gin.Context) {
 	}
 
 	choice := -1
-	if idx, answered := ui.For(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30474]", Options: items}); answered {
+	if idx, answered := ui.Kodi(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30474]", Options: items}); answered {
 		choice = idx[0]
 	}
 	if choice >= 0 && choice < len(ifaces) {
@@ -296,7 +296,7 @@ func languageSelector(xbmcHost *xbmc.XBMCHost, nameSetting, defaultSetting strin
 	}
 
 	choice := -1
-	if idx, answered := ui.For(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30373]", Options: items, Preselect: []int{selected}}); answered {
+	if idx, answered := ui.Kodi(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30373]", Options: items, Preselect: []int{selected}}); answered {
 		choice = idx[0]
 	}
 	if choice >= 1 {
