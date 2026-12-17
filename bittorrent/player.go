@@ -1765,6 +1765,12 @@ func MatchEpisodeFilename(s, e int, isSingleSeason bool, activeSeason int, show 
 		}
 	}
 
+	// A season folder can distinguish identical episode numbers across seasons.
+	if found == 0 {
+		re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, e))
+		index, found = countSeasonFolderMatches(choices, s, re)
+	}
+
 	if isSingleSeason && found == 0 {
 		re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, e))
 		for i, choice := range choices {
