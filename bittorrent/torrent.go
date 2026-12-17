@@ -1628,8 +1628,9 @@ func (t *Torrent) GetPaused() bool {
 // GetNextEpisodeFile ...
 func (t *Torrent) GetNextEpisodeFile(season, episode int) *File {
 	re := regexp.MustCompile(fmt.Sprintf(episodeMatchRegex, season, episode))
+	episodeRE := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, episode))
 	for _, choice := range t.files {
-		if re.MatchString(choice.Name) || matchSeasonFolderEpisode(choice.Path, season, episode) {
+		if re.MatchString(choice.Name) || matchSeasonFolderEpisode(choice.Path, season, episodeRE) {
 			return choice
 		}
 	}

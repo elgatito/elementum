@@ -1962,6 +1962,7 @@ func (s *Service) HasTorrentByEpisode(tmdbID int, season, episode int) *Torrent 
 	defer s.mu.Unlock()
 
 	re := regexp.MustCompile(fmt.Sprintf(episodeMatchRegex, season, episode))
+	episodeRE := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, episode))
 
 	for _, t := range s.q.All() {
 		if t == nil || t.DBItem == nil {
@@ -1974,7 +1975,7 @@ func (s *Service) HasTorrentByEpisode(tmdbID int, season, episode int) *Torrent 
 		} else if t.DBItem.ShowID == tmdbID {
 			// Try to find an episode
 			for _, choice := range t.files {
-				if re.MatchString(choice.Name) || matchSeasonFolderEpisode(choice.Path, season, episode) {
+				if re.MatchString(choice.Name) || matchSeasonFolderEpisode(choice.Path, season, episodeRE) {
 					return t
 				}
 			}

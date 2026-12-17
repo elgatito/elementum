@@ -1,6 +1,10 @@
 package bittorrent
 
-import "testing"
+import (
+	"fmt"
+	"regexp"
+	"testing"
+)
 
 func TestGetNextEpisodeFileFirstMatch(t *testing.T) {
 	folder := &File{Name: "17.mkv", Path: "Season_01/17.mkv"}
@@ -49,6 +53,12 @@ func TestMatchSeasonFolderEpisode(t *testing.T) {
 		{`Show.1998/Season_02/01. Title.mkv`, 2, 1, true},
 		{`Show.1998/Season_02/01. Title.mkv`, 1, 1, false},
 		{`Season 01/17 - Title.mkv`, 1, 17, true},
+		{`Season_01/Show - 17 - Title.mkv`, 1, 17, true},
+		{`Season_01/Title E17.mkv`, 1, 17, true},
+		{`Season_01/Title_ep017.mkv`, 1, 17, true},
+		{`Season_01/Title E117.mkv`, 1, 17, false},
+		{`Season_01/Title 17a.mkv`, 1, 17, false},
+		{`Season_17/Title.mkv`, 17, 17, false},
 		{`Season_01/Video/17.mkv`, 1, 17, true},
 		{`Season_02 Part 1/17.mkv`, 1, 17, false},
 		{`Season_02 Part 1/17.mkv`, 2, 17, false},
@@ -64,7 +74,8 @@ func TestMatchSeasonFolderEpisode(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		if got := matchSeasonFolderEpisode(tc.path, tc.season, tc.episode); got != tc.want {
+		re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, tc.episode))
+		if got := matchSeasonFolderEpisode(tc.path, tc.season, re); got != tc.want {
 			t.Errorf("matchSeasonFolderEpisode(%q, %d, %d) = %v, want %v", tc.path, tc.season, tc.episode, got, tc.want)
 		}
 	}

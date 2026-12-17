@@ -1764,10 +1764,10 @@ func MatchEpisodeFilename(s, e int, isSingleSeason bool, activeSeason int, show 
 		}
 	}
 
-	// Season_01/17. Title.mkv keeps the season number in the directory. Matching
-	// the bare file name marks every season's episode 17 and the file list stays open.
+	// A season folder can distinguish identical episode numbers across seasons.
 	if found == 0 {
-		index, found = countSeasonFolderMatches(choices, s, e)
+		re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, e))
+		index, found = countSeasonFolderMatches(choices, s, re)
 	}
 
 	if isSingleSeason && found == 0 {
