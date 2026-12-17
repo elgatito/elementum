@@ -10,13 +10,13 @@ import (
 // 01 is season 1, 11 is season 11.
 var (
 	numberPattern        = regexp.MustCompile(`\d+`)
-	leadingNumberPattern = regexp.MustCompile(`^(\d+)`)
+	leadingNumberPattern = regexp.MustCompile(`^\d+`)
 )
 
 // matchSeasonFolderEpisode reports whether a parent directory contains the
 // season number and the file name starts with the episode number.
-// The nearest directory that has a number decides, so Season_02 is not season 1
-// even if a parent folder also contains 1.
+// The nearest directory with digits must contain exactly one run of digits.
+// Multiple numbers are ambiguous, so do not fall back to a parent directory.
 func matchSeasonFolderEpisode(path string, season, episode int) bool {
 	if path == "" || season < 0 || episode < 0 {
 		return false
@@ -32,17 +32,15 @@ func matchSeasonFolderEpisode(path string, season, episode int) bool {
 		if dir == "" || dir == "." {
 			continue
 		}
-		numbers := numberPattern.FindAllString(dir, -1)
+		numbers := numberPattern.FindAllString(dir, 2)
 		if len(numbers) == 0 {
 			continue
 		}
-		for _, raw := range numbers {
-			number, err := strconv.Atoi(raw)
-			if err == nil && number == season {
-				return true
-			}
+		if len(numbers) > 1 {
+			return false
 		}
-		return false
+		number, err := strconv.Atoi(numbers[0])
+		return err == nil && number == season
 	}
 
 	return false
@@ -60,13 +58,7 @@ func countSeasonFolderMatches(choices []*CandidateFile, season, episode int) (in
 }
 
 func fileStartsWithEpisode(name string, episode int) bool {
-	match := leadingNumberPattern.FindStringSubmatch(strings.TrimSpace(name))
-	if match == nil {
-		return false
-	}
-	number, err := strconv.Atoi(match[1])
-	if err != nil {
-		return false
-	}
-	return number == episode
+	raw := leadingNumberPattern.FindString(strings.TrimSpace(name))
+	number, err := strconv.Atoi(raw)
+	return err == nil && number == episode
 }

@@ -2,6 +2,26 @@ package bittorrent
 
 import "testing"
 
+func TestGetNextEpisodeFileFirstMatch(t *testing.T) {
+	folder := &File{Name: "17.mkv", Path: "Season_01/17.mkv"}
+	explicit := &File{Name: "Show.S01E17.mkv", Path: "Show.S01E17.mkv"}
+	for _, tc := range []struct {
+		files []*File
+		want  *File
+	}{
+		{[]*File{folder, explicit}, folder},
+		{[]*File{explicit, folder}, explicit},
+		{[]*File{folder}, folder},
+		{[]*File{folder, {Name: "17.alt.mkv", Path: "Season_01/17.alt.mkv"}}, folder},
+		{[]*File{{Name: "18.mkv", Path: "Season_01/18.mkv"}}, nil},
+	} {
+		torrent := &Torrent{files: tc.files}
+		if got := torrent.GetNextEpisodeFile(1, 17); got != tc.want {
+			t.Errorf("first file %q: got %v, want %v", tc.files[0].Path, got, tc.want)
+		}
+	}
+}
+
 func TestMatchSeasonFolderEpisode(t *testing.T) {
 	cases := []struct {
 		path    string
@@ -29,6 +49,12 @@ func TestMatchSeasonFolderEpisode(t *testing.T) {
 		{`Show.1998/Season_02/01. Title.mkv`, 2, 1, true},
 		{`Show.1998/Season_02/01. Title.mkv`, 1, 1, false},
 		{`Season 01/17 - Title.mkv`, 1, 17, true},
+		{`Season_01/Video/17.mkv`, 1, 17, true},
+		{`Season_02 Part 1/17.mkv`, 1, 17, false},
+		{`Season_02 Part 1/17.mkv`, 2, 17, false},
+		{`Season_01 [1080p]/17.mkv`, 1, 17, false},
+		{`Season_01/Disc 1 of 2/17.mkv`, 1, 17, false},
+		{`Season_01 Part 01/17.mkv`, 1, 17, false},
 		{`S01/17.mkv`, 1, 17, true},
 		{`Staffel_02/05. Title.mkv`, 2, 5, true},
 		{`Сезон_01/17. Title.mkv`, 1, 17, true},
