@@ -828,6 +828,14 @@ func (s *Service) updateInterfaces(scanAll bool) {
 	})
 }
 
+func (s *Service) torrentSavePath(storage int) string {
+	// libtorrent 1.2 requires a non-empty save_path even for memory storage.
+	if storage == config.StorageMemory && s.config.DownloadPath == "" {
+		return s.config.TemporaryPath
+	}
+	return s.config.DownloadPath
+}
+
 // AddTorrent ...
 func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *Torrent, retErr error) {
 	defer perf.ScopeTimer()()
@@ -937,8 +945,9 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 		infoHash = hex.EncodeToString([]byte(shaHash))
 	}
 
-	log.Infof("Setting save path to %s", s.config.DownloadPath)
-	torrentParams.SetSavePath(s.config.DownloadPath)
+	savePath := s.torrentSavePath(options.DownloadStorage)
+	log.Infof("Setting save path to %s", savePath)
+	torrentParams.SetSavePath(savePath)
 
 	skipPriorities := false
 	if options.DownloadStorage != config.StorageMemory {
