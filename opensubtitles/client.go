@@ -271,12 +271,12 @@ func DoDownload(id string) (*os.File, string, string, error) {
 	defer resp.Body.Close()
 
 	subtitlesPath := filepath.Join(config.Get().DownloadPath, "Subtitles")
-	if config.Get().DownloadPath == "." {
+	if config.Get().DownloadPath == "" || config.Get().DownloadPath == "." {
 		subtitlesPath = filepath.Join(config.Get().TemporaryPath, "Subtitles")
 	}
 	if _, errStat := os.Stat(subtitlesPath); errors.Is(errStat, os.ErrNotExist) {
 		if errMk := os.Mkdir(subtitlesPath, 0755); errMk != nil {
-			return nil, "", "", fmt.Errorf("Unable to create Subtitles folder")
+			return nil, "", "", fmt.Errorf("Unable to create Subtitles folder %q: %w", subtitlesPath, errMk)
 		}
 	}
 
