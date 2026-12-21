@@ -206,10 +206,13 @@ func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer
 		torrents.GET("/undownloadall/:torrentId", UnDownloadAllTorrent(s))
 		torrents.GET("/selectfile/:torrentId", SelectFileTorrent(s, true))
 		torrents.GET("/downloadfile/:torrentId", SelectFileTorrent(s, false))
+		torrents.GET("/downloadfile/:torrentId/:file", SwitchFileTorrent(s, true))
+		torrents.GET("/undownloadfile/:torrentId/:file", SwitchFileTorrent(s, false))
 		torrents.GET("/assign/:torrentId/:tmdbId", AssignTorrent(s))
 
 		// Web UI json
 		torrents.GET("/list", ListTorrentsWeb(s))
+		torrents.GET("/files/:torrentId", ListTorrentFilesWeb(s))
 	}
 
 	movies := r.Group("/movies")

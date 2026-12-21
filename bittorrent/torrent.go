@@ -1094,7 +1094,7 @@ func (t *Torrent) DownloadFile(addFile *File) {
 }
 
 // UnDownloadFile ...
-func (t *Torrent) UnDownloadFile(addFile *File) bool {
+func (t *Torrent) UnDownloadFile(addFile *File) {
 	addFile.Selected = false
 
 	idx := -1
@@ -1105,15 +1105,14 @@ func (t *Torrent) UnDownloadFile(addFile *File) bool {
 		}
 	}
 
-	if idx == -1 {
-		return false
+	log.Debugf("UnChoosing file for download: %s", addFile.Path)
+	// Not chosen file can still be downloading, see DownloadingFiles
+	if idx != -1 {
+		t.ChosenFiles = append(t.ChosenFiles[:idx], t.ChosenFiles[idx+1:]...)
 	}
 
-	log.Debugf("UnChoosing file for download: %s", addFile.Path)
-	t.ChosenFiles = append(t.ChosenFiles[:idx], t.ChosenFiles[idx+1:]...)
-
 	if t.IsMemoryStorage() {
-		return true
+		return
 	}
 
 	t.withHandle(func(th lt.TorrentHandle) {
@@ -1122,8 +1121,22 @@ func (t *Torrent) UnDownloadFile(addFile *File) bool {
 
 	// Need to sleep because file_priority is executed async
 	time.Sleep(50 * time.Millisecond)
+}
 
-	return true
+// DownloadingFiles returns files libtorrent is set to download. These can be more than ChosenFiles,
+// because fastresume data of a torrent added again restores its file priorities.
+func (t *Torrent) DownloadingFiles() (files []*File) {
+	t.withHandle(func(th lt.TorrentHandle) {
+		filePriorities := th.GetFilePriorities()
+		defer lt.DeleteStdVectorDownloadPriority(filePriorities)
+
+		for _, f := range t.files {
+			if filePriorities.Get(f.Index) > 0 {
+				files = append(files, f)
+			}
+		}
+	})
+	return
 }
 
 // InfoHash ...
@@ -2249,8 +2262,10 @@ func (t *Torrent) TorrentInfo(xbmcHost *xbmc.XBMCHost, w io.Writer, showTrackers
 		filePriorities := th.GetFilePriorities()
 		defer lt.DeleteStdVectorDownloadPriority(filePriorities)
 
-		slices.SortFunc(t.files, func(a, b *File) int { return cmp.Compare(a.Path, b.Path) })
-		for _, f := range t.files {
+		// Sorts a copy: t.files is read by others at the same time, and candidates are chosen by its order
+		files := slices.Clone(t.files)
+		slices.SortFunc(files, func(a, b *File) int { return cmp.Compare(a.Path, b.Path) })
+		for _, f := range files {
 			if pr := filePriorities.Get(f.Index); pr > 0 {
 				fmt.Fprintf(w, "        %s (%s): %d \n", f.Path, humanize.Bytes(uint64(f.Size)), pr)
 			} else {

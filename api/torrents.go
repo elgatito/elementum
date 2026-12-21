@@ -57,6 +57,21 @@ type TorrentsWeb struct {
 	PeersTotal    int     `json:"peers_total"`
 }
 
+// TorrentFilesWeb ...
+type TorrentFilesWeb struct {
+	// Memory storage downloads only what is being played, so its files cannot be switched
+	Switchable bool              `json:"switchable"`
+	Files      []*TorrentFileWeb `json:"files"`
+}
+
+// TorrentFileWeb ...
+type TorrentFileWeb struct {
+	Index    int    `json:"index"`
+	Path     string `json:"path"`
+	Size     int64  `json:"size"`
+	Download bool   `json:"download"`
+}
+
 // AddToTorrentsMap ...
 func AddToTorrentsMap(tmdbID string, torrent *bittorrent.TorrentFile) {
 	defer perf.ScopeTimer()()
@@ -421,6 +436,69 @@ func ListTorrentsWeb(s *bittorrent.Service) gin.HandlerFunc {
 	}
 }
 
+// ListTorrentFilesWeb lists files of a torrent and whether they are set to be downloaded
+func ListTorrentFilesWeb(s *bittorrent.Service) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		defer perf.ScopeTimer()()
+
+		torrent, err := GetTorrentFromParam(s, ctx.Params.ByName("torrentId"))
+		if err != nil {
+			ctx.String(404, err.Error())
+			return
+		}
+
+		files := torrent.GetFiles()
+		downloading := map[int]bool{}
+		for _, f := range torrent.DownloadingFiles() {
+			downloading[f.Index] = true
+		}
+
+		ret := TorrentFilesWeb{Switchable: !torrent.IsMemoryStorage(), Files: make([]*TorrentFileWeb, 0, len(files))}
+		for _, f := range files {
+			ret.Files = append(ret.Files, &TorrentFileWeb{Index: f.Index, Path: f.Path, Size: f.Size, Download: downloading[f.Index]})
+		}
+		slices.SortFunc(ret.Files, func(a, b *TorrentFileWeb) int { return strings.Compare(a.Path, b.Path) })
+
+		ctx.JSON(200, ret)
+	}
+}
+
+// SwitchFileTorrent starts or stops downloading of one file, chosen by its index in the torrent
+func SwitchFileTorrent(s *bittorrent.Service, download bool) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		defer perf.ScopeTimer()()
+
+		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
+
+		torrent, err := GetTorrentFromParam(s, ctx.Params.ByName("torrentId"))
+		if err != nil {
+			ctx.String(404, err.Error())
+			return
+		}
+
+		index, err := strconv.Atoi(ctx.Params.ByName("file"))
+		file := torrent.GetFileByIndex(index)
+		if err != nil || file == nil {
+			ctx.String(404, "File not found")
+			return
+		}
+		if torrent.IsMemoryStorage() {
+			ctx.String(409, "Files of a torrent in memory storage cannot be switched")
+			return
+		}
+
+		if download {
+			torrent.DownloadFile(file)
+		} else {
+			torrent.UnDownloadFile(file)
+		}
+		torrent.SaveDBFiles()
+
+		xbmcHost.Refresh()
+		ctx.String(200, "")
+	}
+}
+
 // PauseSession ...
 func PauseSession(s *bittorrent.Service) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
@@ -449,7 +527,8 @@ func ResumeSession(s *bittorrent.Service) gin.HandlerFunc {
 	}
 }
 
-// AddTorrent ...
+// AddTorrent adds a torrent and selects what to download. With external=1, when there are several files to
+// choose from, no dialog is shown: the response is the torrent's id and the client chooses files itself.
 func AddTorrent(s *bittorrent.Service) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		defer perf.ScopeTimer()()
@@ -506,6 +585,16 @@ func AddTorrent(s *bittorrent.Service) gin.HandlerFunc {
 			torrentsLog.Infof("Selecting all files for download")
 			t.DownloadAllFiles()
 			t.SaveDBFiles()
+		} else if choices, _, err := t.GetCandidateFiles(nil); ctx.Request.FormValue("external") != "" && (err != nil || len(choices) > 1) {
+			// Files already downloading stay selected if nothing is chosen
+			for _, f := range t.DownloadingFiles() {
+				f.Selected = true
+			}
+			t.SaveDBFiles()
+
+			xbmcHost.Refresh()
+			ctx.String(200, t.InfoHash())
+			return
 		} else {
 			file, _, err := t.ChooseFile(nil, ui.For(xbmcHost))
 			if err == nil && file != nil {
