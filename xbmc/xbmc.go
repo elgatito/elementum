@@ -25,6 +25,10 @@ func (h *XBMCHost) ResetRPC() (retVal string) {
 
 // Refresh ...
 func (h *XBMCHost) Refresh() (retVal string) {
+	// Web UI works without Kodi too
+	if h == nil {
+		return
+	}
 	h.executeJSONRPCEx("Refresh", &retVal, nil)
 	return
 }
