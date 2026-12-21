@@ -16,6 +16,7 @@ import (
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/diskusage"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util/ip"
 	"github.com/elgatito/elementum/xbmc"
 )
@@ -81,7 +82,7 @@ func LeftoversDelete(s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 
-		if !xbmcHost.DialogConfirm("Elementum", fmt.Sprintf("LOCALIZE[30751];;%s", rel)) {
+		if !confirmOn(xbmcHost, ui.ConfirmTimed, fmt.Sprintf("LOCALIZE[30751];;%s", rel)) {
 			ctx.String(200, "")
 			return
 		}
@@ -96,7 +97,7 @@ func LeftoversDelete(s *bittorrent.Service) gin.HandlerFunc {
 		log.Infof("Removing leftover %s from download path", rel)
 		if err := root.RemoveAll(rel); err != nil {
 			log.Errorf("Could not remove %s: %s", rel, err)
-			xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+			ui.ToastOn(ui.For(xbmcHost), err.Error())
 		}
 
 		xbmcHost.Refresh()

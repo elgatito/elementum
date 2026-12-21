@@ -2,6 +2,7 @@ package bittorrent
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -224,7 +225,7 @@ func (t *Torrent) Watch() {
 
 		case <-t.nextTimer.C:
 			if t.IsNextFile.CompareAndSwap(true, false) {
-				go t.Service.RemoveTorrent(nil, t, RemoveOptions{})
+				go t.Service.RemoveTorrent(ui.For(nil), t, RemoveOptions{})
 			}
 
 		case <-updateMetadataTicker.C:
@@ -430,7 +431,7 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 			t.MemorySize = preBufferSize + postBufferSize + (1 * t.pieceLength)
 			log.Infof("Adjusting memory size to %s, to fit all buffer!", humanize.Bytes(uint64(t.MemorySize)))
 			t.withHandle(func(lt.TorrentHandle) {
-				t.ms.SetMemorySize(t.MemorySize)
+				t.ms.SetMemorySize(withPlayedBuffer(t.MemorySize))
 			})
 		}
 	}
@@ -478,8 +479,8 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 	t.muDemandPieces.Lock()
 	t.withHandle(func(th lt.TorrentHandle) {
 		if isStartup {
-			piecesPriorities := th.PiecePriorities()
-			defer lt.DeleteStdVectorInt(piecesPriorities)
+			piecesPriorities := th.GetPiecePriorities()
+			defer lt.DeleteStdVectorDownloadPriority(piecesPriorities)
 
 			for curPiece = preBufferStart; curPiece <= preBufferEnd; curPiece++ { // get this part
 				piecesPriorities.Set(curPiece, 7)
@@ -517,10 +518,10 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 		// As long as file storage has many enabled pieces, we make sure buffer pieces are sent immediately
 		if !t.IsMemoryStorage() {
 			for curPiece = preBufferStart; curPiece <= preBufferEnd; curPiece++ { // get this part
-				th.SetPieceDeadline(curPiece, 0, 0)
+				th.SetPieceDeadline(curPiece, 0)
 			}
 			for curPiece = postBufferStart; curPiece <= postBufferEnd; curPiece++ { // get this part
-				th.SetPieceDeadline(curPiece, 0, 0)
+				th.SetPieceDeadline(curPiece, 0)
 			}
 		}
 	})
@@ -537,8 +538,23 @@ func (t *Torrent) AdjustMemorySize(ms int64) {
 	t.MemorySize = ms
 	log.Infof("Adjusting memory size to %s!", humanize.Bytes(uint64(t.MemorySize)))
 	t.withHandle(func(lt.TorrentHandle) {
-		t.ms.SetMemorySize(t.MemorySize)
+		t.ms.SetMemorySize(withPlayedBuffer(t.MemorySize))
 	})
+}
+
+// withPlayedBuffer adds to the memory size the extra memory that keeps already played pieces,
+// so the readahead keeps all of the memory size for the pieces ahead of the reader.
+func withPlayedBuffer(memorySize int64) int64 {
+	return memorySize + memorySize*int64(config.Get().MemoryPlayedBuffer)/100
+}
+
+// playedBufferPieces returns how many already played pieces each reader keeps in memory
+func (t *Torrent) playedBufferPieces() int {
+	if !t.IsMemoryStorage() || t.pieceLength <= 0 {
+		return 0
+	}
+
+	return int((withPlayedBuffer(t.MemorySize) - t.MemorySize) / t.pieceLength)
 }
 
 func (t *Torrent) getBufferSize(fileOffset int64, off, length int64) (startPiece, endPiece int, offset, size int64) {
@@ -576,28 +592,37 @@ func (t *Torrent) getBufferSize(fileOffset int64, off, length int64) (startPiece
 	return
 }
 
-// PrioritizePiece ...
-func (t *Torrent) PrioritizePiece(piece int) {
+// PrioritizePiece gives deadlines to piece, which a reader has waited for since waited ago, and to the two pieces after it.
+// It is called again while the reader waits: libtorrent drops the deadline of a piece set to priority 0, which
+// PrioritizePieces and memory storage do, so the awaited piece gets its deadline every time.
+func (t *Torrent) PrioritizePiece(piece int, waited time.Duration) {
 	t.muAwaitingPieces.Lock()
 	defer t.muAwaitingPieces.Unlock()
 
-	if t.IsBuffering.Load() || t.th == nil || t.Closer.IsSet() || t.awaitingPieces.ContainsInt(piece) {
+	if t.IsBuffering.Load() || t.th == nil || t.Closer.IsSet() {
 		return
 	}
 
 	defer perf.ScopeTimer()()
 
-	for i := piece; i < piece+3; i++ {
-		if t.awaitingPieces.ContainsInt(i) || t.hasPiece(i) {
+	for i := piece; i < min(piece+3, t.pieceCount); i++ {
+		if (i != piece && t.awaitingPieces.ContainsInt(i)) || t.hasPiece(i) {
 			continue
 		}
 
 		t.awaitingPieces.AddInt(i)
 
 		t.withHandle(func(th lt.TorrentHandle) {
-			th.SetPieceDeadline(i, i-piece*100, 0)
+			th.SetPieceDeadline(i, pieceDeadline(piece, i, waited))
 		})
 	}
+}
+
+// pieceDeadline is the deadline, in milliseconds from now, of piece i when a reader has waited for piece since waited ago:
+// the awaited piece was due when the wait started and each following one 100 ms later.
+// Setting it again later keeps the same moment, so the awaited piece stays ahead of the ones after it.
+func pieceDeadline(piece, i int, waited time.Duration) int {
+	return (i-piece)*100 - int(waited.Milliseconds())
 }
 
 // ClearDeadlines ...
@@ -679,13 +704,33 @@ func (t *Torrent) PrioritizePieces() {
 		}
 	}
 	t.muAwaitingPieces.RUnlock()
+
+	// Give the pieces that readers have just played the lowest priority, so memory storage
+	// does not drop them first and a short seek back does not download them again.
+	if playedPieces := t.playedBufferPieces(); playedPieces > 0 {
+		playingReaders := make([]*TorrentFSEntry, 0, len(t.readers))
+		for _, r := range t.readers {
+			if !r.IsHead() {
+				playingReaders = append(playingReaders, r)
+			}
+		}
+
+		for _, r := range playingReaders {
+			pr := r.ReaderPiecesRange()
+			for curPiece := max(pr.Begin-playedPieces/len(playingReaders), 0); curPiece < pr.Begin; curPiece++ {
+				if readerPieces[curPiece] == 0 && t.hasPiece(curPiece) {
+					readerPieces[curPiece] = 1
+				}
+			}
+		}
+	}
 	t.muReaders.Unlock()
 
 	// Update progress for piece completion
 	t.piecesProgress(readerProgress)
 
-	piecesPriorities := lt.NewStdVectorInt()
-	defer lt.DeleteStdVectorInt(piecesPriorities)
+	piecesPriorities := lt.NewStdVectorDownloadPriority()
+	defer lt.DeleteStdVectorDownloadPriority(piecesPriorities)
 
 	readerVector := lt.NewStdVectorInt()
 	defer lt.DeleteStdVectorInt(readerVector)
@@ -945,8 +990,8 @@ func (t *Torrent) GetRealProgress() float64 {
 // DownloadFiles sets priority 1 to list of files
 func (t *Torrent) DownloadFiles(files []*File) {
 	t.withHandle(func(th lt.TorrentHandle) {
-		filePriorities := th.FilePriorities()
-		defer lt.DeleteStdVectorInt(filePriorities)
+		filePriorities := th.GetFilePriorities()
+		defer lt.DeleteStdVectorDownloadPriority(filePriorities)
 
 		for _, f := range files {
 			log.Debugf("Choosing file for download: %s", f.Path)
@@ -962,8 +1007,8 @@ func (t *Torrent) DownloadFiles(files []*File) {
 // UndownloadFiles sets priority 0 to list of files
 func (t *Torrent) UndownloadFiles(files []*File) {
 	t.withHandle(func(th lt.TorrentHandle) {
-		filePriorities := th.FilePriorities()
-		defer lt.DeleteStdVectorInt(filePriorities)
+		filePriorities := th.GetFilePriorities()
+		defer lt.DeleteStdVectorDownloadPriority(filePriorities)
 
 		for _, f := range files {
 			log.Debugf("UnChoosing file for download: %s", f.Path)
@@ -1160,9 +1205,9 @@ func (t *Torrent) Drop(removeFiles, removeData bool) {
 			defer util.FreeMemoryGC()
 		}
 
-		toRemove := 0
+		var toRemove uint64
 		if removeData && !t.IsMemoryStorage() {
-			toRemove = 1
+			toRemove = lt.WrappedSessionHandleDeleteFiles
 			log.Info("Removing the torrent and deleting files after playing ...")
 		} else {
 			log.Info("Removing the torrent without deleting files after playing ...")
@@ -1238,7 +1283,7 @@ func (t *Torrent) Pause() {
 	log.Infof("Pausing torrent: %s", t.InfoHash())
 
 	t.withHandle(func(th lt.TorrentHandle) {
-		th.AutoManaged(false)
+		th.UnsetFlags(lt.GetTorrentFlagsAutoManaged())
 		th.Pause()
 	})
 
@@ -1254,7 +1299,7 @@ func (t *Torrent) Resume() {
 	log.Infof("Resuming torrent: %s", t.InfoHash())
 
 	t.withHandle(func(th lt.TorrentHandle) {
-		th.AutoManaged(true)
+		th.SetFlags(lt.GetTorrentFlagsAutoManaged())
 		th.Resume()
 	})
 
@@ -1578,7 +1623,7 @@ func (t *Torrent) HasMetadata() bool {
 }
 
 // WaitForMetadata waits for getting torrent information or cancels if torrent is closed
-func (t *Torrent) WaitForMetadata(xbmcHost *xbmc.XBMCHost, infoHash string) (err error) {
+func (t *Torrent) WaitForMetadata(host ui.Host, infoHash string) (err error) {
 	sc := t.Service.Closer.C()
 	tc := t.Closer.C()
 	mc := t.GotInfo()
@@ -1586,16 +1631,8 @@ func (t *Torrent) WaitForMetadata(xbmcHost *xbmc.XBMCHost, infoHash string) (err
 	defer to.Stop()
 
 	log.Infof("Waiting for information fetched for torrent: %s", infoHash)
-	var dialog *xbmc.DialogProgressBG
-	if xbmcHost != nil {
-		dialog = xbmcHost.NewDialogProgressBG("Elementum", "LOCALIZE[30583]", "LOCALIZE[30583]")
-	}
-
-	defer func() {
-		if dialog != nil {
-			dialog.Close()
-		}
-	}()
+	dialog := host.Progress(ui.Progress{Title: "Elementum", Message: "LOCALIZE[30583]", Background: true})
+	defer dialog.Close()
 
 	for {
 		select {
@@ -1758,10 +1795,10 @@ func (t *Torrent) GetCandidateFiles(btp *Player) ([]*CandidateFile, int, error) 
 
 		if reRar.MatchString(fileName) && size > 10*1024*1024 {
 			t.IsRarArchive.Store(true)
-			if btp == nil || btp.xbmcHost == nil {
+			if btp == nil {
 				return nil, -1, errors.New("RAR archive detected and download was cancelled")
 			}
-			if !btp.xbmcHost.DialogConfirm("Elementum", "LOCALIZE[30303]") {
+			if yes, _ := ui.For(btp.xbmcHost).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: "LOCALIZE[30303]", Style: ui.ConfirmTimed}); !yes {
 				btp.notEnoughSpace = true
 				return nil, -1, errors.New("RAR archive detected and download was cancelled")
 			}
@@ -1909,7 +1946,7 @@ func (t *Torrent) SelectDownloadFiles(btp *Player) {
 }
 
 // ChooseFile opens file selector if not provided with Player, otherwise tries to detect what to open.
-func (t *Torrent) ChooseFile(btp *Player, xbmcHost *xbmc.XBMCHost) (*File, int, error) {
+func (t *Torrent) ChooseFile(btp *Player, host ui.Host) (*File, int, error) {
 	// Checking if we need to open specific file from torrent file.
 	if btp != nil && btp.p.OriginalIndex >= 0 {
 		for _, f := range t.files {
@@ -2009,7 +2046,7 @@ func (t *Torrent) ChooseFile(btp *Player, xbmcHost *xbmc.XBMCHost) (*File, int, 
 		// Automatic selection above still has priority and existing behavior
 		// remains unchanged unless this option is requested.
 		if btp != nil && btp.p.SkipFileDialog {
-			ui.ToastOn(ui.For(xbmcHost), "No matching file was found in this torrent.")
+			ui.ToastOn(host, "No matching file was found in this torrent.")
 			return nil, -1, fmt.Errorf("automatic file selection failed and file dialog is disabled")
 		}
 
@@ -2033,16 +2070,11 @@ func (t *Torrent) ChooseFile(btp *Player, xbmcHost *xbmc.XBMCHost) (*File, int, 
 			items = append(items, choice.DisplayName)
 		}
 
-		if btp != nil && btp.xbmcHost != nil {
-			xbmcHost = btp.xbmcHost
-		} else if xbmcHost == nil {
-			xbmcHost, _ = xbmc.GetLocalXBMCHost()
+		idx, answered := host.Select(context.Background(), ui.Question{Title: "LOCALIZE[30560];;" + searchTitle, Options: items})
+		choice := -1
+		if answered && len(idx) > 0 {
+			choice = idx[0]
 		}
-		if xbmcHost == nil {
-			return nil, -1, errNoXBMCHost
-		}
-
-		choice := xbmcHost.ListDialog("LOCALIZE[30560];;"+searchTitle, items...)
 		log.Debugf("Choice selected: %d", choice)
 		if choice >= 0 {
 			if btp == nil {
@@ -2166,7 +2198,7 @@ func (t *Torrent) TorrentInfo(xbmcHost *xbmc.XBMCHost, w io.Writer, showTrackers
 	fmt.Fprintf(w, "    Name:               %s \n", st.Name)
 	fmt.Fprintf(w, "    Title:              %s \n", t.Title())
 	fmt.Fprintf(w, "    Infohash:           %s \n", st.InfoHash)
-	fmt.Fprintf(w, "    Status:             %s \n", xbmcHost.Translate(StatusStrings[st.State]))
+	fmt.Fprintf(w, "    Status:             %s \n", ui.Translate(ui.LanguageOf(xbmcHost), StatusStrings[st.State]))
 	fmt.Fprintf(w, "    Piece size:         %d \n", numPieces)
 	fmt.Fprintf(w, "    Piece length:       %s \n", humanize.Bytes(uint64(pieceLength)))
 	fmt.Fprint(w, "\n")
@@ -2207,8 +2239,8 @@ func (t *Torrent) TorrentInfo(xbmcHost *xbmc.XBMCHost, w io.Writer, showTrackers
 
 	fmt.Fprint(w, "    Files (Priority):\n")
 	t.withHandle(func(th lt.TorrentHandle) {
-		filePriorities := th.FilePriorities()
-		defer lt.DeleteStdVectorInt(filePriorities)
+		filePriorities := th.GetFilePriorities()
+		defer lt.DeleteStdVectorDownloadPriority(filePriorities)
 
 		slices.SortFunc(t.files, func(a, b *File) int { return cmp.Compare(a.Path, b.Path) })
 		for _, f := range t.files {
@@ -2229,16 +2261,25 @@ func (t *Torrent) TorrentInfo(xbmcHost *xbmc.XBMCHost, w io.Writer, showTrackers
 		lines := []string{}
 		t.withHandle(func(th lt.TorrentHandle) {
 			trackers := th.Trackers()
+			defer lt.DeleteStdVectorAnnounceEntry(trackers)
 			trackersSize := trackers.Size()
 			for i := 0; i < int(trackersSize); i++ {
 				tracker := trackers.Get(i)
+				// The state is per endpoint (listen interface): show the best of them
+				seeds, peers, updating, working, message := -1, -1, false, false, ""
+				endpoints := tracker.GetEndpoints()
+				for j := 0; j < int(endpoints.Size()); j++ {
+					endpoint := endpoints.Get(j)
+					seeds = max(seeds, endpoint.GetScrapeComplete())
+					peers = max(peers, endpoint.GetScrapeIncomplete())
+					updating = updating || endpoint.GetUpdating()
+					working = working || endpoint.IsWorking()
+					if message == "" {
+						message = endpoint.GetMessage()
+					}
+				}
 				lines = append(lines, fmt.Sprintf("        %-60s: %-3s seeds, %-3s peers, updating: %-5v, is_working: %-5v, message: %s\n",
-					tracker.GetUrl(),
-					peerNumToString(tracker.GetScrapeComplete()),
-					peerNumToString(tracker.GetScrapeIncomplete()),
-					tracker.GetUpdating(),
-					tracker.IsWorking(),
-					tracker.GetMessage()))
+					tracker.GetUrl(), peerNumToString(seeds), peerNumToString(peers), updating, working, message))
 			}
 		})
 		slices.Sort(lines)
@@ -2264,8 +2305,8 @@ func (t *Torrent) TorrentInfo(xbmcHost *xbmc.XBMCHost, w io.Writer, showTrackers
 	if showPieces {
 		var priorities []int
 		t.withHandle(func(th lt.TorrentHandle) {
-			piecesPriorities := th.PiecePriorities()
-			defer lt.DeleteStdVectorInt(piecesPriorities)
+			piecesPriorities := th.GetPiecePriorities()
+			defer lt.DeleteStdVectorDownloadPriority(piecesPriorities)
 
 			for i := 0; i < int(piecesPriorities.Size()); i++ {
 				priorities = append(priorities, piecesPriorities.Get(i))

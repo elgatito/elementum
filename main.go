@@ -290,7 +290,10 @@ func main() {
 	}))
 
 	if config.Args.ConfigPath != "" {
-		go config.WatchSettingsFile(config.Args.ConfigPath, config.SettingsPollInterval, s.Closer.C(), s.Reconfigure)
+		go config.WatchSettingsFile(config.Args.ConfigPath, config.SettingsPollInterval, s.Closer.C(), func() {
+			s.Reconfigure()
+			library.RequestJellyfinSync() // the folder or Elementum's address may have changed
+		})
 	}
 
 	if config.Get().GreetingEnabled {

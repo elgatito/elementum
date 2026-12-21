@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/elgatito/elementum/config"
@@ -159,9 +158,13 @@ IFACES:
 }
 
 func LocalIP(xbmcHost *xbmc.XBMCHost) (net.IP, error) {
-	// Use IP that was requested by client in the request, if possible
+	// Our address on the route to Kodi, which Kodi can reach; Kodi's own address is another machine in remote mode
+	kodi := config.Args.RemoteHost
 	if xbmcHost != nil && xbmcHost.Host != "" {
-		if ip := net.ParseIP(xbmcHost.Host); ip != nil {
+		kodi = xbmcHost.Host
+	}
+	if kodi != "" {
+		if ip, err := LocalIPFor(kodi); err == nil {
 			return ip, nil
 		}
 	}
@@ -199,23 +202,21 @@ func GetLocalHost() string {
 
 // GetHTTPHost ...
 func GetHTTPHost(xbmcHost *xbmc.XBMCHost) string {
-	// We should always use local IP, instead of external one, if possible
-	// to avoid situations when ip has changed and Kodi expects it anyway.
-	host := "127.0.0.1"
-	if xbmcHost != nil && xbmcHost.Host != "" {
-		host = xbmcHost.Host
-	} else if config.Args.RemoteHost == "" || config.Args.RemoteHost == "127.0.0.1" {
-		// If behind NAT - use external server IP to create URL for client.
-		if config.Args.ServerExternalIP != "" {
-			host = config.Args.ServerExternalIP
-		} else if localIP, err := LocalIP(xbmcHost); err == nil {
-			host = localIP.String()
-		} else {
-			log.Debugf("Error getting local IP: %s", err)
-		}
-	}
+	return fmt.Sprintf("http://%s:%d", serverHost(xbmcHost), config.Args.LocalPort)
+}
 
-	return fmt.Sprintf("http://%s:%d", host, config.Args.LocalPort)
+// serverHost returns the address Kodi should use to reach this server
+func serverHost(xbmcHost *xbmc.XBMCHost) string {
+	// If behind NAT - use external server IP to create URL for client.
+	if config.Args.ServerExternalIP != "" {
+		return config.Args.ServerExternalIP
+	}
+	localIP, err := LocalIP(xbmcHost)
+	if err != nil {
+		log.Debugf("Error getting local IP: %s", err)
+		return "127.0.0.1"
+	}
+	return localIP.String()
 }
 
 // GetLocalHTTPHost ...
@@ -249,16 +250,7 @@ func ElementumURL(xbmcHost *xbmc.XBMCHost) string {
 
 // InternalProxyURL returns internal proxy url
 func InternalProxyURL(xbmcHost *xbmc.XBMCHost) string {
-	ip := "127.0.0.1"
-	if xbmcHost != nil && xbmcHost.Host != "" {
-		ip = xbmcHost.Host
-	} else if localIP, err := LocalIP(xbmcHost); err == nil {
-		ip = localIP.String()
-	} else {
-		log.Debugf("Error getting local IP: %s", err)
-	}
-
-	return fmt.Sprintf("http://%s:%d", ip, proxy.ProxyPort)
+	return fmt.Sprintf("http://%s:%d", serverHost(xbmcHost), proxy.ProxyPort)
 }
 
 func RequestUserIP(r *http.Request) string {
@@ -308,18 +300,4 @@ func GetPossibleGateways(addr net.IP) (ret []net.IP) {
 	}
 
 	return ret
-}
-
-func ParseListenPort(message string) (int, error) {
-	parts := strings.Split(message, ":")
-	if len(parts) < 2 {
-		return 0, fmt.Errorf("invalid listen address in the message: %s", message)
-	}
-
-	port, err := strconv.Atoi(parts[len(parts)-1])
-	if err != nil {
-		return 0, fmt.Errorf("invalid port in the message (%s): %w", message, err)
-	}
-
-	return port, nil
 }

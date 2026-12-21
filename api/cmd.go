@@ -8,6 +8,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/library"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -31,7 +32,7 @@ func ClearCache(ctx *gin.Context) {
 	} else {
 		log.Debug("Removing all the cache")
 
-		if !xbmcHost.DialogConfirm("Elementum", "LOCALIZE[30471]") {
+		if !confirmOn(xbmcHost, ui.ConfirmTimed, "LOCALIZE[30471]") {
 			ctx.String(200, "")
 			return
 		}
@@ -39,7 +40,7 @@ func ClearCache(ctx *gin.Context) {
 		database.GetCache().RecreateBucket(database.CommonBucket)
 	}
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30200]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30200]")
 }
 
 // ClearCacheTMDB ...
@@ -53,7 +54,7 @@ func ClearCacheTMDB(ctx *gin.Context) {
 
 	library.ClearTmdbCache(xbmcHost)
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30200]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30200]")
 }
 
 // ClearCacheTrakt ...
@@ -67,7 +68,7 @@ func ClearCacheTrakt(ctx *gin.Context) {
 
 	library.ClearTraktCache(xbmcHost)
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30200]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30200]")
 }
 
 // ClearPageCache ...
@@ -199,7 +200,7 @@ func ClearDatabaseDeletedMovies(ctx *gin.Context) {
 	query := db.Select(q.Eq("MediaType", library.MovieType), q.Eq("State", library.StateDeleted))
 	_ = query.Delete(&database.LibraryItem{})
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30472]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
 
 	ctx.String(200, "")
 }
@@ -221,7 +222,7 @@ func ClearDatabaseMovies(ctx *gin.Context) {
 	query := db.Select(q.Eq("MediaType", library.MovieType))
 	_ = query.Delete(&database.LibraryItem{})
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30472]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
 
 	ctx.String(200, "")
 }
@@ -238,7 +239,7 @@ func ClearDatabaseDeletedShows(ctx *gin.Context) {
 	query := database.GetStormDB().Select(q.Eq("MediaType", library.ShowType), q.Eq("State", library.StateDeleted))
 	_ = query.Delete(&database.LibraryItem{})
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30472]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
 
 	ctx.String(200, "")
 }
@@ -255,7 +256,7 @@ func ClearDatabaseShows(ctx *gin.Context) {
 	query := database.GetStormDB().Select(q.Eq("MediaType", library.ShowType))
 	_ = query.Delete(&database.LibraryItem{})
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30472]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
 
 	ctx.String(200, "")
 }
@@ -273,7 +274,7 @@ func ClearDatabaseTorrentHistory(ctx *gin.Context) {
 	database.GetStormDB().Drop(&database.TorrentAssignItem{})
 	database.GetStormDB().Drop(&database.TorrentHistory{})
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30472]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
 
 	ctx.String(200, "")
 }
@@ -289,7 +290,7 @@ func ClearDatabaseSearchHistory(ctx *gin.Context) {
 
 	database.GetStormDB().Drop(&database.QueryHistory{})
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30472]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
 
 	ctx.String(200, "")
 }
@@ -303,7 +304,7 @@ func ClearDatabase(ctx *gin.Context) {
 
 	log.Debug("Removing all the database")
 
-	if !xbmcHost.DialogConfirm("Elementum", "LOCALIZE[30471]") {
+	if !confirmOn(xbmcHost, ui.ConfirmTimed, "LOCALIZE[30471]") {
 		ctx.String(200, "")
 		return
 	}
@@ -314,7 +315,7 @@ func ClearDatabase(ctx *gin.Context) {
 	database.GetStormDB().Drop(&database.TorrentAssignItem{})
 	database.GetStormDB().Drop(&database.QueryHistory{})
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30472]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
 
 	ctx.String(200, "")
 }
@@ -326,7 +327,7 @@ func CompactDatabase(ctx *gin.Context) {
 		return
 	}
 
-	if !xbmcHost.DialogConfirm("Elementum", "LOCALIZE[30471]") {
+	if !confirmOn(xbmcHost, ui.ConfirmTimed, "LOCALIZE[30471]") {
 		ctx.String(200, "")
 		return
 	}
@@ -334,9 +335,9 @@ func CompactDatabase(ctx *gin.Context) {
 	log.Debug("Compacting database")
 	if err := database.GetStorm().Compress(); err != nil {
 		log.Errorf("Error compacting cache: %s", err)
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	} else {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30674]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30674]")
 	}
 
 	ctx.String(200, "")
@@ -349,7 +350,7 @@ func CompactCache(ctx *gin.Context) {
 		return
 	}
 
-	if !xbmcHost.DialogConfirm("Elementum", "LOCALIZE[30471]") {
+	if !confirmOn(xbmcHost, ui.ConfirmTimed, "LOCALIZE[30471]") {
 		ctx.String(200, "")
 		return
 	}
@@ -357,9 +358,9 @@ func CompactCache(ctx *gin.Context) {
 	log.Debug("Compacting cache")
 	if err := database.GetCache().Compress(); err != nil {
 		log.Errorf("Error compacting cache: %s", err)
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	} else {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30674]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30674]")
 	}
 
 	ctx.String(200, "")

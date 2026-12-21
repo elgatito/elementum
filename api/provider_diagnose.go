@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -38,28 +40,33 @@ func diagnoseProviders(xbmcHost *xbmc.XBMCHost, cbHost string) {
 	// Movie, Episode, Season, Anime episode, Text query
 	kinds := []int{30825, 30826, 30827, 30828, 30829}
 	defaults := []string{"The Matrix", "Breaking Bad", "Breaking Bad", "Attack on Titan", "The Matrix 1999"}
+	host := ui.For(xbmcHost)
+	bg := context.Background()
+	lang := ui.LanguageOf(xbmcHost)
 	labels := make([]string, len(kinds))
 	for i, id := range kinds {
-		labels[i] = xbmcHost.GetLocalizedString(id)
+		labels[i] = ui.Translate(lang, fmt.Sprintf("LOCALIZE[%d]", id))
 	}
-	kind := xbmcHost.ListDialog("LOCALIZE[30824]", labels...)
-	if kind < 0 {
+	picked, ok := host.Select(bg, ui.Question{Title: "LOCALIZE[30824]", Options: labels})
+	if !ok {
 		return
 	}
-	query := strings.TrimSpace(xbmcHost.Keyboard(defaults[kind], "LOCALIZE[30772]"))
+	kind := picked[0]
+	input, _ := host.Input(bg, ui.Question{Title: "LOCALIZE[30772]", Default: defaults[kind]})
+	query := strings.TrimSpace(input)
 	if query == "" {
 		return
 	}
 
 	method, subject, build := diagnoseSubject(xbmcHost, kind, query)
 	if build == nil {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30831]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30831]")
 		return
 	}
 
 	addons := getProviders(xbmcHost)
 	if len(addons) == 0 {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30204]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30204]")
 		return
 	}
 
@@ -78,17 +85,14 @@ func diagnoseProviders(xbmcHost *xbmc.XBMCHost, cbHost string) {
 	}
 
 	if running > 0 {
-		dialog := xbmcHost.NewDialogProgress("LOCALIZE[30824]", subject, "", "")
-		if dialog == nil {
-			return
-		}
+		dialog := host.Progress(ui.Progress{Title: "LOCALIZE[30824]", Message: subject})
 		finished := map[int]bool{}
 		for len(finished) < running {
 			select {
 			case i := <-done:
 				finished[i] = true
 			case <-time.After(time.Second):
-				if dialog.IsCanceled() {
+				if dialog.Canceled() {
 					dialog.Close()
 					return
 				}
@@ -100,7 +104,7 @@ func diagnoseProviders(xbmcHost *xbmc.XBMCHost, cbHost string) {
 					waiting = append(waiting, addon.Name)
 				}
 			}
-			dialog.Update(len(finished)*100/running, subject, fmt.Sprintf("%d / %d", len(finished), running), strings.Join(waiting, ", "))
+			dialog.Update(len(finished)*100/running, subject, fmt.Sprintf("%d / %d\n%s", len(finished), running, strings.Join(waiting, ", ")))
 		}
 		dialog.Close()
 	}
@@ -114,11 +118,11 @@ func diagnoseProviders(xbmcHost *xbmc.XBMCHost, cbHost string) {
 	}
 
 	for {
-		choice := xbmcHost.ListDialogLarge("LOCALIZE[30824]", subject, items...)
-		if choice < 0 || choice >= len(details) {
+		idx, ok := host.Select(bg, ui.Question{Title: "LOCALIZE[30824]", Message: subject, Options: items, Large: true})
+		if !ok || idx[0] >= len(details) {
 			return
 		}
-		xbmcHost.DialogTextModal("LOCALIZE[30824]", details[choice])
+		host.Text(bg, "LOCALIZE[30824]", details[idx[0]])
 	}
 }
 
@@ -160,7 +164,8 @@ func diagnoseSubject(xbmcHost *xbmc.XBMCHost, kind int, query string) (method, s
 		defaultNumber = "S01"
 	}
 	seasonNumber, episodeNumber := 1, 1
-	fmt.Sscanf(strings.ToUpper(xbmcHost.Keyboard(defaultNumber, "LOCALIZE[30830]")), "S%dE%d", &seasonNumber, &episodeNumber)
+	number, _ := ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30830]", Default: defaultNumber})
+	fmt.Sscanf(strings.ToUpper(number), "S%dE%d", &seasonNumber, &episodeNumber)
 
 	season := tmdb.GetSeason(show.ID, seasonNumber, language, len(show.Seasons), true)
 	if season == nil {

@@ -2,6 +2,7 @@ package trakt
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,9 +16,9 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tracker"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util/ident"
 	"github.com/elgatito/elementum/util/reqapi"
-	"github.com/elgatito/elementum/xbmc"
 
 	"github.com/goccy/go-json"
 	"github.com/jmcvetta/napping"
@@ -856,9 +857,7 @@ func NotifyLocked() {
 
 	cacheStore.Set(cache.TraktLockedAccountKey, checked, cache.TraktLockedAccountExpire)
 
-	if xbmcHost, _ := xbmc.GetLocalXBMCHost(); xbmcHost != nil {
-		xbmcHost.Dialog("LOCALIZE[30616]", "LOCALIZE[30617]")
-	}
+	ui.Background().Confirm(context.Background(), ui.Question{Title: "LOCALIZE[30616]", Message: "LOCALIZE[30617]", Style: ui.ConfirmPlain})
 }
 
 func (id *IDs) ToUniqueIDs() *uid.UniqueIDs {

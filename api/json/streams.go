@@ -28,7 +28,11 @@ func (Server) ListMovieStreams(c *gin.Context, id TmdbIdParam) {
 		fail(c, bad("tmdb_id must be 1 or more"))
 		return
 	}
-	streams(c, strconv.Itoa(id), func(host *xbmc.XBMCHost, callback string) ([]*bittorrent.TorrentFile, *failure) {
+	streams(c, strconv.Itoa(id), movieSearch(c, id))
+}
+
+func movieSearch(c *gin.Context, id int) searchFunc {
+	return func(host *xbmc.XBMCHost, callback string) ([]*bittorrent.TorrentFile, *failure) {
 		// nil also when TMDB can't be reached; the fetcher doesn't tell the two apart.
 		movie := tmdb.GetMovie(id, config.Get().Language)
 		if movie == nil {
@@ -42,7 +46,7 @@ func (Server) ListMovieStreams(c *gin.Context, id TmdbIdParam) {
 			return nil, nil // client is gone, don't start the search
 		}
 		return providers.SearchMovieSilent(host, searchers, movie, true), nil
-	})
+	}
 }
 
 // ListEpisodeStreams searches the providers for an episode.
@@ -51,7 +55,11 @@ func (Server) ListEpisodeStreams(c *gin.Context, id TmdbIdParam, seasonNumber Se
 		fail(c, bad("tmdb_id and episode must be 1 or more, season 0 or more"))
 		return
 	}
-	streams(c, providers.EpisodeCacheKey(id, seasonNumber, episodeNumber), func(host *xbmc.XBMCHost, callback string) ([]*bittorrent.TorrentFile, *failure) {
+	streams(c, providers.EpisodeCacheKey(id, seasonNumber, episodeNumber), episodeSearch(c, id, seasonNumber, episodeNumber))
+}
+
+func episodeSearch(c *gin.Context, id, seasonNumber, episodeNumber int) searchFunc {
+	return func(host *xbmc.XBMCHost, callback string) ([]*bittorrent.TorrentFile, *failure) {
 		show, season, episode, err := tmdb.GetShowSeasonEpisode(id, seasonNumber, episodeNumber, config.Get().Language)
 		if err != nil {
 			return nil, failed(http.StatusNotFound, ErrorCodeNotFound, "episode not found")
@@ -64,33 +72,42 @@ func (Server) ListEpisodeStreams(c *gin.Context, id TmdbIdParam, seasonNumber Se
 			return nil, nil // client is gone, don't start the search
 		}
 		return providers.SearchEpisodeSilent(host, searchers, show, season, episode, true), nil
-	})
+	}
 }
 
-// streams answers the cached results for key, else what search finds (host is the request's Kodi, or nil). Results
-// are cached like the Kodi routes do (empty ones too); a nil result without a failure is not.
-func streams(c *gin.Context, key string, search func(host *xbmc.XBMCHost, callback string) ([]*bittorrent.TorrentFile, *failure)) {
-	if torrents, err := providers.GetCachedTorrents(key); err == nil && len(torrents) > 0 {
-		c.JSON(http.StatusOK, toStreams(torrents))
+// streams answers the cached results for key, else what search finds.
+func streams(c *gin.Context, key string, search searchFunc) {
+	torrents, f := findStreams(c, key, search)
+	if f != nil {
+		fail(c, f)
 		return
+	}
+	c.JSON(http.StatusOK, toStreams(torrents))
+}
+
+type searchFunc func(host *xbmc.XBMCHost, callback string) ([]*bittorrent.TorrentFile, *failure)
+
+// findStreams returns the cached results for key, else what search finds (host is the request's Kodi, or nil).
+// Results are cached like the Kodi routes do (empty ones too); a nil result without a failure is not.
+func findStreams(c *gin.Context, key string, search searchFunc) ([]*bittorrent.TorrentFile, *failure) {
+	if torrents, err := providers.GetCachedTorrents(key); err == nil && len(torrents) > 0 {
+		return torrents, nil
 	}
 	// Without Kodi the built-in search still answers, unless providers_source turns it off.
 	host, _ := xbmc.GetXBMCHostWithContext(c)
 	if !providers.Available(host) {
-		fail(c, providersUnavailable)
-		return
+		return nil, providersUnavailable
 	}
 	torrents, f := search(host, providers.CallbackHost(c, host))
 	if f != nil {
-		fail(c, f)
-		return
+		return nil, f
 	}
 	if torrents != nil {
 		if err := providers.SetCachedTorrents(key, torrents); err != nil {
 			log.Warningf("Caching stream search for %s: %v", key, err)
 		}
 	}
-	c.JSON(http.StatusOK, toStreams(torrents))
+	return torrents, nil
 }
 
 func toStreams(torrents []*bittorrent.TorrentFile) []Stream {

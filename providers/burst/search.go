@@ -60,7 +60,7 @@ func Search(ctx context.Context, dir string, q Query, progress func(done, total 
 	log.Infof("Searching %s with %s", q.Method, strings.Join(ids, ", "))
 	defer func() {
 		// Not with ctx: the search may have used up its time, and the cookies still have to go back.
-		syncState.push(context.Background(), LoadGeneral(dir))
+		syncState.push(context.Background(), dir)
 		jar.save()
 	}()
 	waiting := map[string]bool{}

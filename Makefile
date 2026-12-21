@@ -239,7 +239,7 @@ $(BUILD_PATH):
 
 $(BUILD_PATH)/$(OUTPUT_NAME): $(BUILD_PATH) force
 	LDFLAGS='$(LDFLAGS)' \
-	CFLAGS='$(CFLAGS) -std=c++11' \
+	CFLAGS='$(CFLAGS) -std=c++14' \
 	CC='$(CC)' CXX='$(CXX)' \
 	GOOS='$(GOOS)' GOARCH='$(GOARCH)' GOARM='$(GOARM)' \
 	CGO_ENABLED='$(CGO_ENABLED)' \

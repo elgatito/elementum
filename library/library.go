@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,6 +141,9 @@ func Init() {
 
 	// Started before the Kodi check, so RemoveEpisode never blocks on the unbuffered channel.
 	go removedEpisodesDebouncer()
+
+	RequestJellyfinSync()
+	go jellyfinWatchedLoop()
 
 	InitKodi()
 }
@@ -784,6 +788,7 @@ func updateDBItem(tmdbID int, state int, mediaType int, showID int) error {
 	}
 
 	defer perf.ScopeTimer()()
+	defer RequestJellyfinSync()
 
 	li := database.LibraryItem{
 		Key:       database.LibraryItemKey(mediaType, tmdbID),
@@ -801,6 +806,7 @@ func updateDBItem(tmdbID int, state int, mediaType int, showID int) error {
 
 func updateBatchDBItem(tmdbIds []int, state int, mediaType int, showID int) error {
 	defer perf.ScopeTimer()()
+	defer RequestJellyfinSync()
 
 	tx, err := database.GetStormDB().Begin(true)
 	if err != nil {
@@ -831,6 +837,7 @@ func updateBatchDBItem(tmdbIds []int, state int, mediaType int, showID int) erro
 
 func deleteDBItem(tmdbID int, mediaType int, removal bool, purge bool) error {
 	defer perf.ScopeTimer()()
+	defer RequestJellyfinSync()
 
 	var li database.LibraryItem
 	if err := database.GetStormDB().One("Key", database.LibraryItemKey(mediaType, tmdbID), &li); err != nil {
@@ -1813,7 +1820,7 @@ func removedEpisodesDebouncer() {
 				}
 				if len(labels) > 0 {
 					label = strings.Join(labels, ", ")
-					if xbmcHost != nil && xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30278];;%s", label)) {
+					if xbmcHost != nil && confirmClean(xbmcHost, label) {
 						xbmcHost.VideoLibraryClean()
 					}
 				}
@@ -1824,7 +1831,7 @@ func removedEpisodesDebouncer() {
 						log.Error(err)
 					}
 				}
-				if xbmcHost != nil && xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30278];;%s", label)) {
+				if xbmcHost != nil && confirmClean(xbmcHost, label) {
 					xbmcHost.VideoLibraryClean()
 				}
 			}
@@ -1838,4 +1845,10 @@ func removedEpisodesDebouncer() {
 			episodes = append(episodes, episode)
 		}
 	}
+}
+
+// confirmClean asks Kodi whether to clean its library after items were removed: a question about Kodi's own library.
+func confirmClean(xbmcHost *xbmc.XBMCHost, label string) bool {
+	yes, _ := ui.Kodi(xbmcHost).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30278];;%s", label), Style: ui.ConfirmFocused, Default: true})
+	return yes
 }

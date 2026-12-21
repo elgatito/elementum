@@ -82,6 +82,11 @@ type Configuration struct {
 	DownloadPath                string
 	TorrentsPath                string
 	LibraryPath                 string
+	JellyfinLibraryPath         string // mirror of the library with .strm files Jellyfin plays, empty: off
+	JellyfinURL                 string // Jellyfin server, told to rescan the mirror, empty: not told
+	JellyfinAPIKey              string
+	JellyfinUser                string // Jellyfin user whose watched state is synced, empty: the first administrator
+	JellyfinElementumURL        string // Elementum's address as Jellyfin's clients reach it, empty: the LAN address
 	Info                        *xbmc.AddonInfo
 	Platform                    *xbmc.Platform
 	Language                    string
@@ -148,6 +153,7 @@ type Configuration struct {
 	AutoAdjustMemorySize        bool
 	AutoMemorySizeStrategy      int
 	MemorySize                  int
+	MemoryPlayedBuffer          int
 	AutoAdjustBufferSize        bool
 	MinCandidateSize            int64
 	MinCandidateShowSize        int64
@@ -571,6 +577,10 @@ func Reload() (ret *Configuration, err error) {
 	downloadPath := WindowsToWSLPath(TranslatePath(pathHost, settings.ToString("download_path")))
 	torrentsPath := WindowsToWSLPath(TranslatePath(pathHost, settings.ToString("torrents_path")))
 	libraryKodiPath, libraryPath := translatePath(pathHost, settings.ToString("library_path"))
+	jellyfinLibraryPath := settings.ToString("jellyfin_library_path")
+	if jellyfinLibraryPath != "" {
+		_, jellyfinLibraryPath = translatePath(pathHost, jellyfinLibraryPath)
+	}
 	libraryPath = WindowsToWSLPath(libraryPath)
 	// Kodi still needs Windows path to scan the library, so map it back unless user defined own substitution
 	if _, exists := LibrarySubstitutions[libraryKodiPath]; !exists && libraryPath != libraryKodiPath && Args.LibraryPath == "" {
@@ -669,6 +679,11 @@ func Reload() (ret *Configuration, err error) {
 	newConfig := Configuration{
 		DownloadPath:                downloadPath,
 		LibraryPath:                 libraryPath,
+		JellyfinLibraryPath:         jellyfinLibraryPath,
+		JellyfinURL:                 strings.TrimRight(strings.TrimSpace(settings.ToString("jellyfin_url")), "/"),
+		JellyfinAPIKey:              strings.TrimSpace(settings.ToString("jellyfin_api_key")),
+		JellyfinUser:                strings.TrimSpace(settings.ToString("jellyfin_user")),
+		JellyfinElementumURL:        strings.TrimRight(strings.TrimSpace(settings.ToString("jellyfin_elementum_url")), "/"),
 		TorrentsPath:                torrentsPath,
 		Info:                        info,
 		Platform:                    platform,
@@ -687,6 +702,7 @@ func Reload() (ret *Configuration, err error) {
 		AutoAdjustMemorySize:        settings.ToBool("auto_adjust_memory_size"),
 		AutoMemorySizeStrategy:      settings.ToInt("auto_memory_size_strategy"),
 		MemorySize:                  settings.ToInt("memory_size") * 1024 * 1024,
+		MemoryPlayedBuffer:          settings.ToInt("memory_played_buffer"),
 		AutoKodiBufferSize:          settings.ToBool("auto_kodi_buffer_size"),
 		AutoAdjustBufferSize:        settings.ToBool("auto_adjust_buffer_size"),
 		MinCandidateSize:            int64(settings.ToInt("min_candidate_size") * 1024 * 1024),

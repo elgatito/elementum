@@ -15,6 +15,7 @@ import (
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -166,13 +167,13 @@ func processLinks(xbmcHost *xbmc.XBMCHost, torrentsChan chan *bittorrent.Torrent
 		}(torrent)
 	}
 
-	var dialogProgressBG *xbmc.DialogProgressBG
+	var dialogProgressBG ui.ProgressHandle
 	if !isSilent && xbmcHost != nil {
-		dialogProgressBG = xbmcHost.NewDialogProgressBG("Elementum", "LOCALIZE[30117]", "LOCALIZE[30117]", "LOCALIZE[30118]")
+		dialogProgressBG = ui.For(xbmcHost).Progress(ui.Progress{Title: "Elementum", Message: "LOCALIZE[30117]", Background: true})
 	}
 	// Drain until closed so resolvers never block on send; the dialog is optional.
 	readerDone := make(chan struct{})
-	go func(dialog *xbmc.DialogProgressBG) {
+	go func(dialog ui.ProgressHandle) {
 		defer close(readerDone)
 		for msg := range progressUpdate {
 			if dialog != nil && msg != "skip" {

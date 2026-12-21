@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/providers"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/util/ident"
 	"github.com/elgatito/elementum/xbmc"
@@ -103,7 +105,7 @@ func AssignTorrent(s *bittorrent.Service) gin.HandlerFunc {
 			torrent, err := GetTorrentFromParam(s, torrentID)
 			if err != nil {
 				log.Error(err.Error())
-				xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+				ui.ToastOn(ui.For(xbmcHost), err.Error())
 				ctx.Error(err)
 				return
 			}
@@ -166,8 +168,14 @@ func InTorrentsMap(xbmcHost *xbmc.XBMCHost, tmdbID, cacheKey string) *bittorrent
 		torrent.LoadFromBytes(tm.Metadata)
 	}
 
-	if len(torrent.URI) > 0 && (config.Get().SilentStreamStart || xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30260];;[B]%s[/B]", torrent.Title))) {
-		return torrent
+	if len(torrent.URI) > 0 {
+		if config.Get().SilentStreamStart {
+			return torrent
+		}
+		// Unanswered counts as declined.
+		if yes, _ := ui.For(xbmcHost).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30260];;[B]%s[/B]", torrent.Title), Style: ui.ConfirmFocused, Default: true}); yes {
+			return torrent
+		}
 	}
 
 	database.GetStormDB().DeleteStruct(&ti)
@@ -240,7 +248,7 @@ func ListTorrents(s *bittorrent.Service) gin.HandlerFunc {
 			statusCode := t.GetSmartState()
 			status, ok := translated[statusCode]
 			if !ok {
-				status = xbmcHost.Translate(bittorrent.StatusStrings[statusCode])
+				status = ui.Translate(ui.LanguageOf(xbmcHost), bittorrent.StatusStrings[statusCode])
 				translated[statusCode] = status
 			}
 
@@ -352,7 +360,7 @@ func ListTorrentsWeb(s *bittorrent.Service) gin.HandlerFunc {
 				if tr, ok := translated[statusCode]; ok {
 					status = tr
 				} else {
-					status = xbmcHost.Translate(status)
+					status = ui.Translate(ui.LanguageOf(xbmcHost), status)
 					translated[statusCode] = status
 				}
 			}
@@ -499,7 +507,7 @@ func AddTorrent(s *bittorrent.Service) gin.HandlerFunc {
 			t.DownloadAllFiles()
 			t.SaveDBFiles()
 		} else {
-			file, _, err := t.ChooseFile(nil, xbmcHost)
+			file, _, err := t.ChooseFile(nil, ui.For(xbmcHost))
 			if err == nil && file != nil {
 				t.DownloadFile(file)
 				t.SaveDBFiles()
@@ -614,7 +622,7 @@ func RemoveTorrent(s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 
-		s.RemoveTorrent(xbmcHost, torrent, bittorrent.RemoveOptions{
+		s.RemoveTorrent(ui.For(xbmcHost), torrent, bittorrent.RemoveOptions{
 			ForceConfirmation: confirmation == "true",
 			ForceDrop:         deleteTorrent == "true",
 			ForceDelete:       deleteFiles == "true",
@@ -683,7 +691,7 @@ func SelectFileTorrent(s *bittorrent.Service, isPlay bool) gin.HandlerFunc {
 			return
 		}
 
-		file, choice, err := torrent.ChooseFile(nil, xbmcHost)
+		file, choice, err := torrent.ChooseFile(nil, ui.For(xbmcHost))
 		if err == nil && file != nil {
 			if isPlay {
 				url := torrent.GetPlayURL(strconv.Itoa(choice))

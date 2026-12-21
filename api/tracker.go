@@ -48,7 +48,7 @@ func trackerListView(kind tracker.ListKind, t tracker.MediaType, bucket tracker.
 
 		p := tracker.Active()
 		if p == nil {
-			xbmcHost.Notify("Elementum", "LOCALIZE[30795]", config.AddonIcon())
+			ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30795]")
 			return
 		}
 
@@ -125,7 +125,7 @@ func trackerProgressView(ctx *gin.Context) {
 	p := tracker.Active()
 	pr, ok := p.(tracker.ProgressReader)
 	if !ok {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30795]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30795]")
 		return
 	}
 
@@ -150,7 +150,7 @@ func trackerProgressView(ctx *gin.Context) {
 func notifyTrackerError(xbmcHost *xbmc.XBMCHost, p tracker.Provider, err error) {
 	msg := err.Error()
 	if errors.Is(err, tracker.ErrPaidAccount) && xbmcHost != nil {
-		msg = fmt.Sprintf(xbmcHost.GetLocalizedString(30806), p.Name())
+		msg = fmt.Sprintf(ui.Translate(ui.LanguageOf(xbmcHost), "LOCALIZE[30806]"), p.Name())
 	} else if errors.Is(err, tracker.ErrNotAuthorized) || errors.Is(err, util.ErrUnauthorized) {
 		msg = "LOCALIZE[30149]"
 	}
@@ -158,7 +158,7 @@ func notifyTrackerError(xbmcHost *xbmc.XBMCHost, p tracker.Provider, err error) 
 		ui.Toast(msg)
 		return
 	}
-	xbmcHost.Notify("Elementum", msg, config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), msg)
 }
 
 // traktListsView lists the Trakt user and liked lists of movies or shows. media is the /movies/ or /shows/

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -51,7 +53,7 @@ func ContextPlaySelector(s *bittorrent.Service) gin.HandlerFunc {
 					query = id
 				}
 				if isCustom {
-					if query = xbmcHost.Keyboard(query, "LOCALIZE[30209]"); len(query) == 0 {
+					if query, _ = ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30209]", Default: query}); query == "" {
 						return
 					}
 				}
@@ -87,7 +89,7 @@ func ContextPlaySelector(s *bittorrent.Service) gin.HandlerFunc {
 
 		err := fmt.Errorf("Could not find TMDB entry for requested Kodi item %d of type %s", kodiID, media)
 		log.Error(err.Error())
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 		ctx.Error(errors.New("Cannot find TMDB entry for selected Kodi item"))
 	}
 }
@@ -128,7 +130,7 @@ func ContextAssignKodiSelector(s *bittorrent.Service) gin.HandlerFunc {
 
 		err := fmt.Errorf("Could not find TMDB entry for requested Kodi item %d of type %s", kodiID, media)
 		log.Error(err.Error())
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 		ctx.Error(errors.New("Cannot find TMDB entry for selected Kodi item"))
 	}
 }
@@ -191,7 +193,7 @@ func ContextAssignTMDBSelector(s *bittorrent.Service, media string) gin.HandlerF
 			return
 		} else {
 			log.Error(err.Error())
-			xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+			ui.ToastOn(ui.For(xbmcHost), err.Error())
 			ctx.Error(errors.New("Cannot find TMDB for selected Kodi item"))
 		}
 	}
@@ -221,7 +223,7 @@ func ContextActionFromKodiLibrarySelector(s *bittorrent.Service) gin.HandlerFunc
 				media = "show"
 			} else {
 				err := fmt.Errorf("Unsupported media type: %s", media)
-				xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+				ui.ToastOn(ui.For(xbmcHost), err.Error())
 				ctx.Error(err)
 				return
 			}
@@ -233,7 +235,7 @@ func ContextActionFromKodiLibrarySelector(s *bittorrent.Service) gin.HandlerFunc
 
 		err := fmt.Errorf("Could not find TMDB entry for requested Kodi item %d of type %s", kodiID, media)
 		log.Error(err.Error())
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 		ctx.Error(errors.New("Cannot find TMDB entry for selected Kodi item"))
 	}
 }

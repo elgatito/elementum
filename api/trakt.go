@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/trakt"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
@@ -70,9 +72,9 @@ func trackerAuthAction(ctx *gin.Context, action func(tracker.Provider) error) {
 		p = settingsTracker(xbmcHost)
 	}
 	if p == nil {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30795]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30795]")
 	} else if err := action(p); err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	ctx.String(200, "")
 }
@@ -97,7 +99,7 @@ func WatchlistMovies(ctx *gin.Context) {
 
 	movies, err := trakt.WatchlistMovies(err != nil || activities.MoviesWatchlisted())
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, -1, 0)
 }
@@ -118,7 +120,7 @@ func WatchlistShows(ctx *gin.Context) {
 
 	shows, err := trakt.WatchlistShows(err != nil || activities.ShowsWatchlisted())
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktShows(ctx, shows, -1, 0)
 }
@@ -139,7 +141,7 @@ func CollectionMovies(ctx *gin.Context) {
 
 	movies, err := trakt.CollectionMovies(err != nil || activities.MoviesCollected())
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, -1, 0)
 }
@@ -160,7 +162,7 @@ func CollectionShows(ctx *gin.Context) {
 
 	shows, err := trakt.CollectionShows(err != nil || activities.EpisodesCollected())
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktShows(ctx, shows, -1, 0)
 }
@@ -181,7 +183,7 @@ func UserlistMovies(ctx *gin.Context) {
 
 	movies, err := trakt.ListItemsMovies(user, listID)
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, -1, page)
 }
@@ -202,7 +204,7 @@ func UserlistShows(ctx *gin.Context) {
 
 	shows, err := trakt.ListItemsShows(user, listID)
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktShows(ctx, shows, -1, page)
 }
@@ -248,7 +250,7 @@ func TrackerListAction(media string, loc tracker.Location, add bool) gin.Handler
 			err = p.Remove(loc, "", items)
 		}
 		if err != nil {
-			xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+			ui.ToastOn(ui.For(xbmcHost), err.Error())
 			return
 		}
 
@@ -256,7 +258,7 @@ func TrackerListAction(media string, loc tracker.Location, add bool) gin.Handler
 		if add {
 			verb = "added to"
 		}
-		xbmcHost.Notify("Elementum", fmt.Sprintf("%s %s %s", noun, verb, list), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), fmt.Sprintf("%s %s %s", noun, verb, list))
 		database.GetCache().DeleteWithPrefix(database.CommonBucket, []byte(fmt.Sprintf("com.trakt.%s.%ss", list, media)))
 		database.GetCache().DeleteWithPrefix(database.CommonBucket, []byte(fmt.Sprintf("com.trakt.%ss.%s", media, list)))
 		if ctx != nil {
@@ -415,7 +417,7 @@ func TraktPopularMovies(ctx *gin.Context) {
 	movies, total, err := trakt.TopMovies("popular", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, total, page)
 }
@@ -434,7 +436,7 @@ func TraktRecommendationsMovies(ctx *gin.Context) {
 	movies, total, err := trakt.TopMovies("recommendations", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, total, page)
 }
@@ -453,7 +455,7 @@ func TraktTrendingMovies(ctx *gin.Context) {
 	movies, total, err := trakt.TopMovies("trending", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, total, page)
 }
@@ -472,7 +474,7 @@ func TraktMostPlayedMovies(ctx *gin.Context) {
 	movies, total, err := trakt.TopMovies("played", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, total, page)
 }
@@ -491,7 +493,7 @@ func TraktMostWatchedMovies(ctx *gin.Context) {
 	movies, total, err := trakt.TopMovies("watched", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, total, page)
 }
@@ -510,7 +512,7 @@ func TraktMostCollectedMovies(ctx *gin.Context) {
 	movies, total, err := trakt.TopMovies("collected", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, total, page)
 }
@@ -529,7 +531,7 @@ func TraktMostAnticipatedMovies(ctx *gin.Context) {
 	movies, total, err := trakt.TopMovies("anticipated", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, total, page)
 }
@@ -545,7 +547,7 @@ func TraktBoxOffice(ctx *gin.Context) {
 
 	movies, _, err := trakt.TopMovies("boxoffice", "1", config.Get().ResultsPerPage)
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktMovies(ctx, movies, -1, 0)
 }
@@ -569,7 +571,7 @@ func TraktHistoryMovies(ctx *gin.Context) {
 
 	watchedMovies, err := trakt.WatchedMovies(err != nil || activities.MoviesWatched())
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	movies := make([]*trakt.Movies, 0)
 	for _, movie := range watchedMovies {
@@ -601,7 +603,7 @@ func TraktHistoryShows(ctx *gin.Context) {
 
 	watchedShows, err := trakt.WatchedShows(err != nil || activities.EpisodesWatched())
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	shows := make([]*trakt.Shows, 0)
 	for _, show := range watchedShows {
@@ -625,7 +627,7 @@ func TraktProgressShows(ctx *gin.Context) {
 
 	shows, err := trakt.WatchedShowsProgress()
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 
 	renderProgressShows(ctx, shows, -1, 0)
@@ -756,7 +758,7 @@ func TraktPopularShows(ctx *gin.Context) {
 	shows, total, err := trakt.TopShows("popular", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktShows(ctx, shows, total, page)
 }
@@ -775,7 +777,7 @@ func TraktRecommendationsShows(ctx *gin.Context) {
 	shows, total, err := trakt.TopShows("recommendations", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktShows(ctx, shows, total, page)
 }
@@ -794,7 +796,7 @@ func TraktTrendingShows(ctx *gin.Context) {
 	shows, total, err := trakt.TopShows("trending", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktShows(ctx, shows, total, page)
 }
@@ -813,7 +815,7 @@ func TraktMostPlayedShows(ctx *gin.Context) {
 	shows, total, err := trakt.TopShows("played", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktShows(ctx, shows, total, page)
 }
@@ -832,7 +834,7 @@ func TraktMostWatchedShows(ctx *gin.Context) {
 	shows, total, err := trakt.TopShows("watched", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktShows(ctx, shows, total, page)
 }
@@ -851,7 +853,7 @@ func TraktMostCollectedShows(ctx *gin.Context) {
 	shows, total, err := trakt.TopShows("collected", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktShows(ctx, shows, total, page)
 }
@@ -870,7 +872,7 @@ func TraktMostAnticipatedShows(ctx *gin.Context) {
 	shows, total, err := trakt.TopShows("anticipated", pageParam, config.Get().ResultsPerPage)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderTraktShows(ctx, shows, total, page)
 }
@@ -905,7 +907,7 @@ func TraktMyShows(ctx *gin.Context) {
 	shows, total, err := trakt.CalendarShows("my/shows", pageParam, cache.TraktShowsCalendarMyExpire, isUpdateNeeded)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderCalendarShows(ctx, shows, total, page)
 }
@@ -936,7 +938,7 @@ func TraktMyNewShows(ctx *gin.Context) {
 	shows, total, err := trakt.CalendarShows("my/shows/new", pageParam, cache.TraktShowsCalendarMyExpire, isUpdateNeeded)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderCalendarShows(ctx, shows, total, page)
 }
@@ -967,7 +969,7 @@ func TraktMyPremieres(ctx *gin.Context) {
 	shows, total, err := trakt.CalendarShows("my/shows/premieres", pageParam, cache.TraktShowsCalendarMyExpire, isUpdateNeeded)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderCalendarShows(ctx, shows, total, page)
 }
@@ -996,7 +998,7 @@ func TraktMyMovies(ctx *gin.Context) {
 	movies, total, err := trakt.CalendarMovies("my/movies", pageParam, cache.TraktMoviesCalendarMyExpire, isUpdateNeeded)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderCalendarMovies(ctx, movies, total, page, false)
 }
@@ -1025,7 +1027,7 @@ func TraktMyReleases(ctx *gin.Context) {
 	movies, total, err := trakt.CalendarMovies("my/dvd", pageParam, cache.TraktMoviesCalendarMyExpire, isUpdateNeeded)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderCalendarMovies(ctx, movies, total, page, true)
 }
@@ -1044,7 +1046,7 @@ func TraktAllShows(ctx *gin.Context) {
 	shows, total, err := trakt.CalendarShows("all/shows", pageParam, cache.TraktShowsCalendarAllExpire, false)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderCalendarShows(ctx, shows, total, page)
 }
@@ -1063,7 +1065,7 @@ func TraktAllNewShows(ctx *gin.Context) {
 	shows, total, err := trakt.CalendarShows("all/shows/new", pageParam, cache.TraktShowsCalendarAllExpire, false)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderCalendarShows(ctx, shows, total, page)
 }
@@ -1082,7 +1084,7 @@ func TraktAllPremieres(ctx *gin.Context) {
 	shows, total, err := trakt.CalendarShows("all/shows/premieres", pageParam, cache.TraktShowsCalendarAllExpire, false)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderCalendarShows(ctx, shows, total, page)
 }
@@ -1101,7 +1103,7 @@ func TraktAllMovies(ctx *gin.Context) {
 	movies, total, err := trakt.CalendarMovies("all/movies", pageParam, cache.TraktMoviesCalendarAllExpire, false)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderCalendarMovies(ctx, movies, total, page, false)
 }
@@ -1120,7 +1122,7 @@ func TraktAllReleases(ctx *gin.Context) {
 	movies, total, err := trakt.CalendarMovies("all/dvd", pageParam, cache.TraktMoviesCalendarAllExpire, false)
 
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	renderCalendarMovies(ctx, movies, total, page, true)
 }
@@ -1672,21 +1674,23 @@ func SelectTrackerUserList(ctx *gin.Context) {
 	p := settingsTracker(xbmcHost)
 	lr, ok := p.(tracker.ListReader)
 	if !ok || !p.Authorized() {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30795]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30795]")
 		ctx.String(200, "")
 		return
 	}
 
 	lists, err := lr.Lists()
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	}
 	items := make([]string, 0, len(lists))
 	for _, l := range lists {
 		items = append(items, l.Name)
 	}
-	choice := xbmcHost.ListDialog("LOCALIZE[30438]", items...)
-	if choice >= 0 && choice < len(lists) {
+	// The choice is stored in Kodi's settings, so only that Kodi is asked.
+	idx, answered := ui.Kodi(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30438]", Options: items})
+	if answered && idx[0] < len(lists) {
+		choice := idx[0]
 		xbmcHost.SetSetting(fmt.Sprintf("trakt_sync_%s_%s_location", action, media), "2")
 		xbmcHost.SetSetting(fmt.Sprintf("trakt_sync_%s_%s_list_name", action, media), lists[choice].Name)
 		xbmcHost.SetSetting(fmt.Sprintf("trakt_sync_%s_%s_list", action, media), lists[choice].ID)
@@ -1708,13 +1712,13 @@ func SelectTrackerSyncLists(ctx *gin.Context) {
 	p := settingsTracker(xbmcHost)
 	lr, ok := p.(tracker.ListReader)
 	if !ok || !p.Authorized() {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30795]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30795]")
 		return
 	}
 
 	lists, err := lr.Lists()
 	if err != nil {
-		xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), err.Error())
 		return
 	}
 	lists = slices.DeleteFunc(lists, func(l *tracker.List) bool { return l == nil })
@@ -1729,8 +1733,8 @@ func SelectTrackerSyncLists(ctx *gin.Context) {
 		}
 	}
 
-	chosen := xbmcHost.DialogMultiSelect("LOCALIZE[30808]", items, preselect)
-	if chosen == nil {
+	chosen, answered := ui.Kodi(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30808]", Options: items, Preselect: preselect, Multi: true})
+	if !answered {
 		return
 	}
 	ids := make([]string, 0, len(chosen))

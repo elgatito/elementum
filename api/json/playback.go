@@ -1,6 +1,7 @@
 package jsonapi
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,6 +24,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/ui"
 )
 
 // Playback sessions drive a bittorrent.Player in External mode: no Kodi dialogs or player callbacks.
@@ -43,6 +45,9 @@ var (
 
 type session struct {
 	id     string
+	item   string          // what it plays, to reuse it for the same item (see item and playSession)
+	req    PlaybackRequest // what started it, to restart it with a file chosen
+	idle   time.Duration   // reaped after this long unseen; 0 means idleTimeout
 	player *bittorrent.Player
 	hash   string // info hash, to find the torrent while the player still adds it; "" when unknown
 	state  PlaybackState
@@ -96,26 +101,47 @@ func (Server) CreatePlayback(c *gin.Context) {
 		fail(c, f)
 		return
 	}
+	sess, f := startPlayback(b)
+	if f != nil {
+		fail(c, f)
+		return
+	}
+	sessions.Lock()
+	view := sess.view(c.Request.Host)
+	sessions.Unlock()
+	c.JSON(http.StatusCreated, view)
+}
 
+// item identifies what a request plays, to reuse the session for the same item.
+func item(b *PlaybackRequest) string { return string(b.Type) + "/" + cacheKey(b) }
+
+// cacheKey is the key of the stream search results of the request's movie or episode.
+func cacheKey(b *PlaybackRequest) string {
+	if b.Type == PlaybackTypeEpisode {
+		return providers.EpisodeCacheKey(b.TmdbId, *b.Season, *b.Episode)
+	}
+	return strconv.Itoa(b.TmdbId)
+}
+
+// startPlayback starts a session for a validated request, stopping the active one, and buffers in the background.
+func startPlayback(b *PlaybackRequest) (*session, *failure) {
 	// Same params as the Kodi /play route; for an episode TMDBId is the episode's id and ShowID the show's.
 	params := bittorrent.PlayerParams{
 		External: true, ContentType: string(b.Type), TMDBId: b.TmdbId,
 		OriginalIndex: -1, FileIndex: -1, NextOriginalIndex: -1, NextFileIndex: -1, MinSize: -1, KodiPosition: -1,
 	}
-	cacheKey := strconv.Itoa(b.TmdbId)
+	key := cacheKey(b)
 	if b.Type == PlaybackTypeEpisode {
-		cacheKey = providers.EpisodeCacheKey(b.TmdbId, *b.Season, *b.Episode)
 		params.ShowID, params.Season, params.Episode = b.TmdbId, *b.Season, *b.Episode
 	}
 	if b.FileIndex != nil {
 		params.OriginalIndex = *b.FileIndex
 	}
 
-	cached, _ := providers.GetCachedTorrents(cacheKey)
+	cached, _ := providers.GetCachedTorrents(key)
 	uri, hash, ok := playableURI(b.Uri, cached, config.Get().TemporaryPath)
 	if !ok {
-		fail(c, bad("uri is not a playable stream"))
-		return
+		return nil, bad("uri is not a playable stream")
 	}
 	params.URI = uri
 
@@ -139,22 +165,21 @@ func (Server) CreatePlayback(c *gin.Context) {
 		player.SetTorrent(t) // before the old session stops, so it doesn't remove the shared torrent
 	}
 
-	sess := &session{id: rand.Text(), player: player, hash: hash, state: PlaybackStateResolving, seen: time.Now()}
+	sess := &session{id: rand.Text(), item: item(b), req: *b, player: player, hash: hash, state: PlaybackStateResolving, seen: time.Now()}
 	sessions.Lock()
 	sess.activate()
-	view := sess.view(c.Request.Host)
 	sessions.Unlock()
 
 	reaper.Do(func() { go reapLoop() })
 	go run(sess, t)
-	c.JSON(http.StatusCreated, view)
+	return sess, nil
 }
 
 // run buffers the session's file and records the outcome.
 func run(sess *session, reused *bittorrent.Torrent) {
 	p := sess.player
 	if reused != nil && !reused.HasMetadata() {
-		reused.WaitForMetadata(nil, reused.InfoHash())
+		reused.WaitForMetadata(ui.For(nil), reused.InfoHash())
 	}
 	err := p.Buffer()
 	var files []PlaybackFile
@@ -251,7 +276,7 @@ func reap(now time.Time) {
 	sessions.Lock()
 	defer sessions.Unlock()
 	for id, sess := range sessions.byID {
-		if now.Sub(sess.seen) > idleTimeout {
+		if now.Sub(sess.seen) > max(sess.idle, idleTimeout) {
 			sess.stop()
 			delete(sessions.byID, id)
 		} else if sess.state == PlaybackStateResolving {
@@ -401,6 +426,24 @@ func streamURL(host, id string, fileIndex int, exp int64) string {
 	return fmt.Sprintf("http://%s/api/stream/%s/%d?exp=%d&sig=%s", host, id, fileIndex, exp, sign(id, fileIndex, exp))
 }
 
+// keepAlive marks the session seen while ctx (an open stream request) lives, and once more when it ends.
+func keepAlive(ctx context.Context, sess *session) {
+	t := time.NewTicker(10 * time.Second)
+	defer t.Stop()
+	for {
+		sessions.Lock()
+		if sess.state != PlaybackStateStopped {
+			sess.seen = time.Now()
+		}
+		sessions.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // streamFS is the file system GetStream serves from: the torrents, as for /files/.
 var streamFS = func(r *http.Request) http.FileSystem { return bittorrent.NewTorrentFS(sessions.bts, r) }
 
@@ -415,10 +458,11 @@ var videoTypes = map[string]string{
 // /files/ (GET and HEAD). Every rejection is the same 403.
 func (Server) GetStream(c *gin.Context, id SessionIdParam, fileIndex int, p GetStreamParams) {
 	var path string
+	var seen *session
 	if hmac.Equal([]byte(p.Sig), []byte(sign(id, fileIndex, p.Exp))) && time.Now().Unix() <= p.Exp {
 		sessions.Lock()
 		if sess := sessions.byID[id]; sess != nil && sess.state == PlaybackStateReady && sess.file.Index == fileIndex {
-			path = sess.file.Path
+			path, seen = sess.file.Path, sess
 		}
 		sessions.Unlock()
 	}
@@ -426,6 +470,10 @@ func (Server) GetStream(c *gin.Context, id SessionIdParam, fileIndex int, p GetS
 		fail(c, forbidden)
 		return
 	}
+	// Players of play URLs never poll the session, so reading the stream is what keeps it alive.
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	go keepAlive(ctx, seen)
 	if ct := videoTypes[strings.ToLower(filepath.Ext(path))]; ct != "" {
 		c.Header("Content-Type", ct) // else FileServer picks one by extension or content
 	}

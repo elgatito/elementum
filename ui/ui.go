@@ -16,7 +16,7 @@ var log = logging.MustGetLogger("ui")
 type Host interface {
 	Notify(n Notice)
 	Confirm(ctx context.Context, q Question) (yes, answered bool)
-	// Select returns the chosen indexes: one for a single choice.
+	// Select returns the chosen indexes, all within Options: exactly one for an answered single choice.
 	Select(ctx context.Context, q Question) (idx []int, answered bool)
 	Input(ctx context.Context, q Question) (s string, answered bool)
 	// Text shows a modal text and returns when it is dismissed.

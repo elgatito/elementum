@@ -78,6 +78,9 @@ func ImportBurst(dir, burstSettings string) (enabled int, imported bool) {
 			}
 		}
 	}
+	if values["cookie_sync_token"] != "" { // the refresh token goes with its token, "" for one that does not expire
+		general[refreshToken] = values[refreshToken]
+	}
 	for id := range Load(dir) {
 		use, ok := values["use_"+id]
 		if !ok {

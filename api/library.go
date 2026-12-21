@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 
@@ -11,9 +12,22 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/library/uid"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
+
+// confirmOn asks the request's host; Kodi's timeout answer is true only for the focused dialog.
+func confirmOn(h *xbmc.XBMCHost, style ui.ConfirmStyle, msg string) bool {
+	yes, _ := ui.For(h).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: msg, Style: style, Default: style == ui.ConfirmFocused})
+	return yes
+}
+
+// confirmKodi is confirmOn for a question about Kodi's own library (rescan, clean, its duplicates): only that Kodi is asked.
+func confirmKodi(h *xbmc.XBMCHost, style ui.ConfirmStyle, msg string) bool {
+	yes, _ := ui.Kodi(h).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: msg, Style: style, Default: style == ui.ConfirmFocused})
+	return yes
+}
 
 const (
 	playLabel  = "LOCALIZE[30023]"
@@ -56,7 +70,7 @@ func AddMovie(ctx *gin.Context) {
 	if err != nil || movie == nil {
 		isErrored := true
 		if err == library.ErrVideoRemoved && movie != nil {
-			if xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30279];;%s", movie.GetTitle())) {
+			if confirmOn(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("LOCALIZE[30279];;%s", movie.GetTitle())) {
 				movie, err = library.AddMovie(tmdbID, true)
 				if err == nil && movie != nil {
 					isErrored = false
@@ -83,7 +97,7 @@ func AddMovie(ctx *gin.Context) {
 	}
 
 	log.Noticef(logMsg, movieTitle, tmdbID)
-	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("%s;;%s", label, movieTitle))) {
+	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && confirmKodi(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("%s;;%s", label, movieTitle))) {
 		lh := libraryHost(xbmcHost)
 		lh.VideoLibraryScanDirectory(util.GetKodiPath(library.MoviesLibraryPath(), &config.LibrarySubstitutions, lh.GetPlatform()), true)
 	} else {
@@ -127,7 +141,7 @@ func RemoveMovie(ctx *gin.Context) {
 	go library.SyncTracker(library.MovieType, util.StrInterfaceToInt(tmdbStr), false)
 
 	if ctx != nil {
-		if movie != nil && xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30278];;%s", movie.GetTitle())) {
+		if movie != nil && confirmKodi(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("LOCALIZE[30278];;%s", movie.GetTitle())) {
 			lh := libraryHost(xbmcHost)
 			for _, path := range paths {
 				lh.VideoLibraryCleanDirectory(path, "movies", false)
@@ -163,7 +177,7 @@ func AddShow(ctx *gin.Context) {
 	if err != nil || show == nil {
 		isErrored := true
 		if err == library.ErrVideoRemoved && show != nil {
-			if xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30279];;%s", show.GetName())) {
+			if confirmOn(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("LOCALIZE[30279];;%s", show.GetName())) {
 				show, err = library.AddShow(tmdbID, true)
 				if err == nil && show != nil {
 					isErrored = false
@@ -190,7 +204,7 @@ func AddShow(ctx *gin.Context) {
 	}
 
 	log.Noticef(logMsg, showTitle, tmdbID)
-	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("%s;;%s", label, showTitle))) {
+	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && confirmKodi(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("%s;;%s", label, showTitle))) {
 		lh := libraryHost(xbmcHost)
 		lh.VideoLibraryScanDirectory(util.GetKodiPath(library.ShowsLibraryPath(), &config.LibrarySubstitutions, lh.GetPlatform()), true)
 	} else {
@@ -230,7 +244,7 @@ func RemoveShow(ctx *gin.Context) {
 	go library.SyncTracker(library.ShowType, util.StrInterfaceToInt(tmdbID), false)
 
 	if ctx != nil {
-		if show != nil && paths != nil && xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30278];;%s", show.GetName())) {
+		if show != nil && paths != nil && confirmKodi(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("LOCALIZE[30278];;%s", show.GetName())) {
 			lh := libraryHost(xbmcHost)
 			for _, path := range paths {
 				lh.VideoLibraryCleanDirectory(path, "tvshows", false)
@@ -255,7 +269,7 @@ func UpdateLibrary(ctx *gin.Context) {
 	if err := library.Refresh(); err != nil {
 		ctx.String(200, err.Error())
 	}
-	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && xbmcHost.DialogConfirmFocused("Elementum", "LOCALIZE[30288]")) {
+	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && confirmKodi(xbmcHost, ui.ConfirmFocused, "LOCALIZE[30288]")) {
 		libraryHost(xbmcHost).VideoLibraryScan()
 	}
 }
@@ -267,11 +281,11 @@ func UpdateTracker(ctx *gin.Context) {
 		return
 	}
 
-	xbmcHost.Notify("Elementum", "LOCALIZE[30358]", config.AddonIcon())
+	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30358]")
 	ctx.String(200, "")
 	go func() {
 		library.ResyncTracker()
-		if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && xbmcHost.DialogConfirmFocused("Elementum", "LOCALIZE[30288]")) {
+		if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && confirmKodi(xbmcHost, ui.ConfirmFocused, "LOCALIZE[30288]")) {
 			libraryHost(xbmcHost).VideoLibraryScan()
 		}
 	}()
@@ -306,9 +320,9 @@ func UnduplicateLibrary(ctx *gin.Context) {
 		return
 	}
 
-	answer := xbmcHost.DialogConfirmNonTimed("Elementum", fmt.Sprintf("LOCALIZE[30681];;%d;;%d;;%d", movies, shows, episodes))
+	answer := confirmKodi(xbmcHost, ui.ConfirmNonTimed, fmt.Sprintf("LOCALIZE[30681];;%d;;%d;;%d", movies, shows, episodes))
 	if answer {
-		xbmcHost.Notify("Elementum", "LOCALIZE[30683]", config.AddonIcon())
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30683]")
 
 		go library.RemoveDuplicates()
 	}

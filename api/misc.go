@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/proxy"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util/ident"
 	iputil "github.com/elgatito/elementum/util/ip"
 	"github.com/elgatito/elementum/xbmc"
@@ -45,7 +47,7 @@ func Changelog(ctx *gin.Context) {
 		return
 	}
 
-	xbmcHost.DialogText(title, string(text))
+	xbmcHost.DialogText(title, string(text)) // Kodi's viewer filled from outside: unlike ui.Host.Text it does not block the plugin call
 	ctx.String(200, "")
 }
 
@@ -56,7 +58,7 @@ func Donate(ctx *gin.Context) {
 		return
 	}
 
-	xbmcHost.Dialog("Elementum", "LOCALIZE[30141]")
+	confirmOn(xbmcHost, ui.ConfirmPlain, "LOCALIZE[30141]")
 	ctx.String(200, "")
 }
 
@@ -154,7 +156,7 @@ func Status(s *bittorrent.Service) gin.HandlerFunc {
 			deletedShowsCount,
 		)
 
-		xbmcHost.DialogText(title, string(text))
+		xbmcHost.DialogText(title, string(text)) // Kodi's viewer filled from outside: unlike ui.Host.Text it does not block the plugin call
 		ctx.String(200, "")
 	}
 }
@@ -218,7 +220,10 @@ func SelectNetworkInterface(ctx *gin.Context) {
 		items = append(items, name)
 	}
 
-	choice := xbmcHost.ListDialog("LOCALIZE[30474]", items...)
+	choice := -1
+	if idx, answered := ui.Kodi(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30474]", Options: items}); answered {
+		choice = idx[0]
+	}
 	if choice >= 0 && choice < len(ifaces) {
 		xbmcHost.SetSetting("listen_autodetect_ip", "false")
 		if typeName == "listen" {
@@ -238,7 +243,8 @@ func SelectLanguage(ctx *gin.Context) {
 		return
 	}
 
-	languageSelector(xbmcHost, "language", "", []string{xbmcHost.GetLocalizedString(30698)})
+	lang := ui.LanguageOf(xbmcHost)
+	languageSelector(xbmcHost, "language", "", []string{ui.Translate(lang, "LOCALIZE[30698]")})
 
 	ctx.String(200, "")
 }
@@ -250,7 +256,8 @@ func SelectSecondLanguage(ctx *gin.Context) {
 		return
 	}
 
-	languageSelector(xbmcHost, "second_language", xbmcHost.GetLocalizedString(30701), []string{xbmcHost.GetLocalizedString(30701)})
+	lang := ui.LanguageOf(xbmcHost)
+	languageSelector(xbmcHost, "second_language", ui.Translate(lang, "LOCALIZE[30701]"), []string{ui.Translate(lang, "LOCALIZE[30701]")})
 
 	ctx.String(200, "")
 }
@@ -262,7 +269,8 @@ func SelectStrmLanguage(ctx *gin.Context) {
 		return
 	}
 
-	languageSelector(xbmcHost, "strm_language", xbmcHost.GetLocalizedString(30698), []string{xbmcHost.GetLocalizedString(30698), xbmcHost.GetLocalizedString(30477) + " | Original"})
+	lang := ui.LanguageOf(xbmcHost)
+	languageSelector(xbmcHost, "strm_language", ui.Translate(lang, "LOCALIZE[30698]"), []string{ui.Translate(lang, "LOCALIZE[30698]"), ui.Translate(lang, "LOCALIZE[30477]") + " | Original"})
 
 	ctx.String(200, "")
 }
@@ -287,7 +295,10 @@ func languageSelector(xbmcHost *xbmc.XBMCHost, nameSetting, defaultSetting strin
 		counter++
 	}
 
-	choice := xbmcHost.ListDialogWithOptions(0, selected, "LOCALIZE[30373]", items...)
+	choice := -1
+	if idx, answered := ui.Kodi(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30373]", Options: items, Preselect: []int{selected}}); answered {
+		choice = idx[0]
+	}
 	if choice >= 1 {
 		xbmcHost.SetSetting(nameSetting, items[choice])
 	} else if choice == 0 {
@@ -301,6 +312,7 @@ func Reload(s *bittorrent.Service) gin.HandlerFunc {
 
 		if !config.WriteBackOnlyChange() {
 			s.Reconfigure()
+			library.RequestJellyfinSync()
 		}
 		ctx.String(200, "")
 	}

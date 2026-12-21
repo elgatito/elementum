@@ -276,8 +276,6 @@ func (tf *TorrentFSEntry) Seek(offset int64, whence int) (int64, error) {
 		if toUpdate {
 			tf.t.ResetReaders()
 		}
-
-		tf.t.PrioritizePieces()
 	case io.SeekCurrent:
 		currentOffset, err := tf.File.Seek(0, io.SeekCurrent)
 		if err != nil {
@@ -289,7 +287,14 @@ func (tf *TorrentFSEntry) Seek(offset int64, whence int) (int64, error) {
 	}
 
 	log.Infof("Seeking at %d... with %d", seekingOffset, whence)
-	return tf.File.Seek(offset, whence)
+	ret, err := tf.File.Seek(offset, whence)
+
+	// Reader ranges come from the readers' positions, so pieces are prioritized once this one has moved
+	if whence == io.SeekStart && err == nil {
+		tf.t.PrioritizePieces()
+	}
+
+	return ret, err
 }
 
 func (tf *TorrentFSEntry) waitForPiece(piece int) error {
@@ -307,7 +312,7 @@ func (tf *TorrentFSEntry) waitForPiece(piece int) error {
 		tf.t.muAwaitingPieces.Unlock()
 	}()
 
-	tf.t.PrioritizePiece(piece)
+	tf.t.PrioritizePiece(piece, 0)
 
 	pieceRefreshTicker := time.NewTicker(piecesRefreshDuration)
 	defer pieceRefreshTicker.Stop()
@@ -329,7 +334,7 @@ func (tf *TorrentFSEntry) waitForPiece(piece int) error {
 			log.Warningf("Unable to wait for piece %d as the client closed the connection", piece)
 			return tf.tfs.ctx.Err()
 		case <-pieceRefreshTicker.C:
-			continue
+			tf.t.PrioritizePiece(piece, time.Since(now))
 		}
 	}
 

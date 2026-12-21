@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -362,24 +364,39 @@ func AdvancedSearchEdit(mediaType string) gin.HandlerFunc {
 			return
 		}
 
+		host := ui.For(xbmcHost)
+		lang := ui.LanguageOf(xbmcHost)
+		bg := context.Background()
+		ask := func(def, title string) string {
+			s, _ := host.Input(bg, ui.Question{Title: title, Default: def})
+			return s
+		}
+		pick := func(title string, options ...string) int {
+			idx, ok := host.Select(bg, ui.Question{Title: title, Options: options})
+			if !ok {
+				return -1
+			}
+			return idx[0]
+		}
+
 		filters := ctx.Request.URL.Query()
 		switch field := ctx.Params.ByName("field"); field {
 		case "title":
 			// As with year, cancel and cleared input both drop the filter.
-			if title := strings.TrimSpace(xbmcHost.Keyboard(filters.Get("title"), "LOCALIZE[30772]")); title != "" {
+			if title := strings.TrimSpace(ask(filters.Get("title"), "LOCALIZE[30772]")); title != "" {
 				filters.Set("title", title)
 			} else {
 				filters.Del("title")
 			}
 		case "year":
 			// Keyboard returns "" both on cancel and on cleared input, either way we drop the filter.
-			year := strings.TrimSpace(xbmcHost.Keyboard(filters.Get("year"), "LOCALIZE[30767] (2010, 2000-2010, 2010-, -2010)"))
+			year := strings.TrimSpace(ask(filters.Get("year"), "LOCALIZE[30767] (2010, 2000-2010, 2010-, -2010)"))
 			if year == "" {
 				filters.Del("year")
 			} else if _, _, ok := parseYearRange(year); ok {
 				filters.Set("year", year)
 			} else {
-				xbmcHost.Notify("Elementum", "LOCALIZE[30771]", config.AddonIcon())
+				ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30771]")
 				return
 			}
 		case "genre", "country", "language":
@@ -391,8 +408,8 @@ func AdvancedSearchEdit(mediaType string) gin.HandlerFunc {
 				}
 			}
 			titles := map[string]string{"genre": "LOCALIZE[30289]", "country": "LOCALIZE[30374]", "language": "LOCALIZE[30373]"}
-			chosen := xbmcHost.DialogMultiSelect(titles[field], names, preselect)
-			if chosen == nil {
+			chosen, ok := host.Select(bg, ui.Question{Title: titles[field], Options: names, Preselect: preselect, Multi: true})
+			if !ok {
 				return
 			}
 			filters.Del(field)
@@ -403,34 +420,34 @@ func AdvancedSearchEdit(mediaType string) gin.HandlerFunc {
 			}
 		case "cast":
 			cast := filters["cast"]
-			options := []string{xbmcHost.GetLocalizedString(30769)}
+			options := []string{ui.Translate(lang, "LOCALIZE[30769]")}
 			for _, c := range cast {
 				options = append(options, "- "+entryName(c))
 			}
-			choice := xbmcHost.ListDialog("LOCALIZE[30768]", options...)
+			choice := pick("LOCALIZE[30768]", options...)
 			if choice < 0 {
 				return
 			} else if choice > 0 {
 				cast = slices.Delete(cast, choice-1, choice)
 			} else {
-				name := xbmcHost.Keyboard("", "LOCALIZE[30769]")
+				name := ask("", "LOCALIZE[30769]")
 				if name == "" {
 					return
 				}
 				people := tmdb.SearchPeople(name, config.Get().Language)
 				if len(people) == 0 {
-					xbmcHost.Notify("Elementum", "LOCALIZE[30754]", config.AddonIcon())
+					ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30754]")
 					return
 				}
 				names := make([]string, 0, len(people))
 				for _, p := range people {
 					names = append(names, p.Name)
 				}
-				pick := xbmcHost.ListDialog("LOCALIZE[30769]", names...)
-				if pick < 0 {
+				picked := pick("LOCALIZE[30769]", names...)
+				if picked < 0 {
 					return
 				}
-				cast = append(cast, fmt.Sprintf("%d:%s", people[pick].ID, people[pick].Name))
+				cast = append(cast, fmt.Sprintf("%d:%s", people[picked].ID, people[picked].Name))
 			}
 			filters.Del("cast")
 			for _, c := range cast {
@@ -440,12 +457,15 @@ func AdvancedSearchEdit(mediaType string) gin.HandlerFunc {
 			options := make([]string, 0, len(advancedSearchSorts))
 			preselect := 0
 			for i, s := range advancedSearchSorts {
-				options = append(options, xbmcHost.GetLocalizedString(s.label))
+				options = append(options, ui.Translate(lang, fmt.Sprintf("LOCALIZE[%d]", s.label)))
 				if s.key == filters.Get("sort") {
 					preselect = i
 				}
 			}
-			choice := xbmcHost.ListDialogWithOptions(0, preselect, "LOCALIZE[30774]", options...)
+			choice := -1
+			if idx, ok := host.Select(bg, ui.Question{Title: "LOCALIZE[30774]", Options: options, Preselect: []int{preselect}}); ok {
+				choice = idx[0]
+			}
 			if choice < 0 || choice >= len(advancedSearchSorts) {
 				return
 			} else if choice == 0 {

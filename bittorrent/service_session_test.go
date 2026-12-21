@@ -1,9 +1,14 @@
 package bittorrent
 
 import (
+	"net"
+	"slices"
 	"testing"
+	"time"
 
 	lt "github.com/ElementumOrg/libtorrent-go"
+
+	"github.com/elgatito/elementum/config"
 )
 
 func testSettings(downloadLimit int) lt.SettingsPack {
@@ -59,5 +64,84 @@ func TestSessionReloadAndClose(t *testing.T) {
 	s.Pause()
 	if s.IsPaused() {
 		t.Fatal("closed session reported as paused")
+	}
+}
+
+func TestCloseSessionDoesNotWaitForStuckLoop(t *testing.T) {
+	defer func(d time.Duration) { goroutinesCloseTimeout = d }(goroutinesCloseTimeout)
+	goroutinesCloseTimeout = 50 * time.Millisecond
+
+	s := &Service{}
+	s.q = NewQueue(s)
+	if !s.setSessionSettings(testSettings(0)) {
+		t.Fatal("session was not created")
+	}
+	// A loop that never calls Done, like one blocked in a call to Kodi
+	s.wg.Add(1)
+
+	closed := make(chan struct{})
+	go func() {
+		s.CloseSession()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("CloseSession hangs on a stuck loop")
+	}
+	if s.SessionGlobal != nil {
+		t.Fatal("session was not closed")
+	}
+}
+
+func TestListenAddrs(t *testing.T) {
+	ips := func(in ...string) (ret []net.IP) {
+		for _, i := range in {
+			ret = append(ret, net.ParseIP(i))
+		}
+		return
+	}
+
+	for _, c := range []struct {
+		name   string
+		listen []net.IP
+		mapped map[string][]int
+		want   []string
+	}{
+		{"no mapping uses the fallback port", ips("0.0.0.0"), nil, []string{"0.0.0.0:6891"}},
+		{"wildcard listens on all mapped ports", ips("0.0.0.0"), map[string][]int{"0.0.0.0": {40000, 50000, 40000}},
+			[]string{"0.0.0.0:40000", "0.0.0.0:50000"}},
+		{"wildcard leaves other IPs out", ips("192.168.1.2", "0.0.0.0"), nil, []string{"0.0.0.0:6891"}},
+		{"each IP its own ports", ips("192.168.1.2", "10.2.0.2", "::1"), map[string][]int{"10.2.0.2": {40000}},
+			[]string{"10.2.0.2:40000", "192.168.1.2:6891", "[::1]:6891"}},
+	} {
+		if got := listenAddrs(c.listen, c.mapped, 6891); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestInterfaceSettingsKeepPort(t *testing.T) {
+	s := &Service{config: &config.Configuration{ListenAutoDetectPort: true, ListenPortMin: 6871, ListenPortMax: 6879}}
+	first, _, err := s.interfaceSettings(false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.listenPort < 6891 || s.listenPort > 6899 {
+		t.Errorf("auto-detected port %d is not in 6891-6899", s.listenPort)
+	}
+
+	// A reload with the same listen settings keeps the port
+	s.config = &config.Configuration{ListenAutoDetectPort: true, ListenPortMin: 6871, ListenPortMax: 6879}
+	for range 10 {
+		if again, _, _ := s.interfaceSettings(false, false); !slices.Equal(again, first) {
+			t.Fatalf("listen interfaces changed from %v to %v", first, again)
+		}
+	}
+
+	// Other listen settings take a port from their range
+	s.config = &config.Configuration{ListenPortMin: 7000, ListenPortMax: 7000}
+	if got, _, _ := s.interfaceSettings(false, false); !slices.Equal(got, []string{"0.0.0.0:7000"}) {
+		t.Errorf("got %v, want 0.0.0.0:7000", got)
 	}
 }

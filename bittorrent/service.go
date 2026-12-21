@@ -3,7 +3,7 @@ package bittorrent
 import (
 	"bufio"
 	"bytes"
-	"cmp"
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	stdsync "sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
@@ -47,6 +46,9 @@ import (
 	"github.com/elgatito/elementum/xbmc"
 )
 
+// goroutinesCloseTimeout is how long CloseSession waits for the service loops, a var so tests can shorten it
+var goroutinesCloseTimeout = 15 * time.Second
+
 type PortMapping struct {
 	Gateway net.IP
 	Client  *natpmp.Client
@@ -70,10 +72,17 @@ type Service struct {
 	// muSettings serializes PackSettings changes, settings_pack is not thread-safe, use applySettings()
 	muSettings sync.Mutex
 
-	listenInterfaces   []net.IP
-	outgoingInterfaces []net.IP
-	mappedPorts        sync.Map
+	// updatingInterfaces guards the listen state below
 	updatingInterfaces sync.Mutex
+	// listen_interfaces / outgoing_interfaces set last
+	listenSettings   []string
+	outgoingSettings []string
+	// listenKey of the settings listenPort and the mappings are for
+	listenKey string
+	// listenPort is used where NAT-PMP maps no port, and asked from gateways first
+	listenPort int
+	// mappedPorts holds NAT-PMP mappings by local IP
+	mappedPorts sync.Map
 
 	Players      map[string]*Player
 	SpaceChecked map[string]bool
@@ -85,7 +94,7 @@ type Service struct {
 	ListenPort  int
 	DisableIPv6 bool
 
-	dialogProgressBG *xbmc.DialogProgressBG
+	dialogProgressBG ui.ProgressHandle
 
 	alertsBroadcaster *broadcast.Broadcaster
 	Closer            event.Event
@@ -162,6 +171,8 @@ func (s *Service) Close(isShutdown bool) {
 
 	log.Info("Stopping Libtorrent Services...")
 	s.stopServices()
+	// Gracefully clean all the port mappings
+	s.deletePortMappings()
 
 	log.Info("Stopping Libtorrent session...")
 	s.CloseSession()
@@ -173,7 +184,17 @@ func (s *Service) Close(isShutdown bool) {
 // because it takes too much to close and Kodi hangs.
 func (s *Service) CloseSession() {
 	log.Infof("Waiting for completion of all goroutines")
-	s.wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(goroutinesCloseTimeout):
+		// A loop stuck in a call to Kodi that never answers must not keep the daemon from exiting and being restarted
+		log.Warningf("Not all goroutines finished in %s, closing session anyway", goroutinesCloseTimeout)
+	}
 
 	now := time.Now()
 	defer func() {
@@ -289,8 +310,8 @@ func (s *Service) Reconfigure() {
 
 	s.config = config.Get()
 	s.configure()
-	// configure uses a port without NAT-PMP, so rescan for a mapped one
-	go s.updateInterfaces()
+	// Maps ports for changed settings or new local IPs, the mapped ones stay
+	go s.updateInterfaces(true)
 
 	s.startServices()
 
@@ -300,6 +321,7 @@ func (s *Service) Reconfigure() {
 	}
 }
 
+// configure builds the settings and applies them, creating the session on the first call
 func (s *Service) configure() {
 	// configure replaces session and settings, so it must not overlap with interface updates
 	s.updatingInterfaces.Lock()
@@ -329,7 +351,6 @@ func (s *Service) configure() {
 	settings.SetBool("announce_to_all_tiers", true)
 	settings.SetBool("announce_to_all_trackers", true)
 	settings.SetBool("apply_ip_filter_to_trackers", false)
-	settings.SetBool("lazy_bitfields", true)
 	settings.SetBool("no_atime_storage", true)
 	settings.SetBool("no_connect_privileged_ports", false)
 	settings.SetBool("prioritize_partial_pieces", false)
@@ -357,8 +378,6 @@ func (s *Service) configure() {
 	// settings.SetInt("torrent_connect_boost", 100)
 	// settings.SetInt("torrent_connect_boost", 0)
 	settings.SetInt("aio_threads", runtime.NumCPU()*4)
-	// Don't drop resume data (and re-hash everything) on file mtime mismatch, sizes are still verified; libtorrent >= 1.2 does the same
-	settings.SetBool("ignore_resume_timestamps", true)
 	settings.SetInt("cache_size", -1)
 	settings.SetInt("mixed_mode_algorithm", int(lt.SettingsPackPreferTcp))
 
@@ -429,9 +448,9 @@ func (s *Service) configure() {
 		}
 		if s.config.UploadRateLimit > 0 {
 			log.Infof("Rate limiting upload to %s", humanize.Bytes(uint64(s.config.UploadRateLimit)))
-			// If we have an upload rate, use the nicer bittyrant choker
+			// With an upload limit, unchoke only as many peers as the upload rate serves well (libtorrent 1.2 dropped bittyrant)
 			settings.SetInt("upload_rate_limit", s.config.UploadRateLimit)
-			settings.SetInt("choking_algorithm", int(lt.SettingsPackBittyrantChoker))
+			settings.SetInt("choking_algorithm", int(lt.SettingsPackRateBasedChoker))
 		}
 	}
 
@@ -492,7 +511,7 @@ func (s *Service) configure() {
 			settings.SetInt("proxy_type", ProxyTypeI2PSAM)
 			settings.SetInt("i2p_port", s.config.ProxyPort)
 			settings.SetStr("i2p_hostname", s.config.ProxyHost)
-			settings.SetBool("allows_i2p_mixed", true)
+			settings.SetBool("allow_i2p_mixed", true)
 		}
 
 		settings.SetInt("proxy_port", s.config.ProxyPort)
@@ -507,8 +526,13 @@ func (s *Service) configure() {
 		// Proxy Tracker connections
 		settings.SetBool("proxy_tracker_connections", config.Get().ProxyUseTracker)
 
-		// ensure no leakage, this may break download
-		settings.SetBool("force_proxy", config.Get().ProxyForce)
+		// ensure no leakage, this may break download: libtorrent 1.2 always uses the proxy (force_proxy is gone),
+		// what is left of force_proxy is to not announce us outside of it (startServices does not start them either)
+		if s.proxyForced() {
+			settings.SetBool("enable_lsd", false)
+			settings.SetBool("enable_upnp", false)
+			settings.SetBool("enable_natpmp", false)
+		}
 	}
 
 	// Set alert_mask here so it also applies on reconfigure...
@@ -573,27 +597,27 @@ func (s *Service) configure() {
 		settings.SetInt("min_reconnect_time", 20)
 	}
 
-	listenInterfaces, outgoingInterfaces, errInterface := s.getInterfaceSettings(false)
+	// Known ports and mappings, without NAT-PMP requests: the same values as before do not reopen the sockets
+	listenInterfaces, outgoingInterfaces, errInterface := s.interfaceSettings(false, false)
 	if errInterface != nil {
 		log.Errorf("Could not create configure libtorrent session due to wrong interfaces configuration: %s", errInterface)
 		lt.DeleteSettingsPack(settings)
 		return
 	}
+	s.listenSettings, s.outgoingSettings = listenInterfaces, outgoingInterfaces
+	setInterfaceSettings(settings, listenInterfaces, outgoingInterfaces)
 
-	settings.SetStr("listen_interfaces", strings.Join(listenInterfaces, ","))
-	log.Infof("Libtorrent listen_interfaces set to: %s", strings.Join(listenInterfaces, ","))
-
-	if len(outgoingInterfaces) > 0 {
-		settings.SetStr("outgoing_interfaces", strings.Join(outgoingInterfaces, ","))
-		log.Infof("Libtorrent outgoing_interfaces set to: %s", strings.Join(outgoingInterfaces, ","))
-	}
-
+	// Profile settings go on top of the ones above
 	if config.Get().LibtorrentProfile == profileMinMemory {
 		log.Info("Setting Libtorrent profile settings to MinimalMemory")
-		lt.MinMemoryUsage(settings)
+		profile := lt.MinMemoryUsage()
+		settings.Merge(profile)
+		lt.DeleteSettingsPack(profile)
 	} else if config.Get().LibtorrentProfile == profileHighSpeed {
 		log.Info("Setting Libtorrent profile settings to HighSpeed")
-		lt.HighPerformanceSeed(settings)
+		profile := lt.HighPerformanceSeed()
+		settings.Merge(profile)
+		lt.DeleteSettingsPack(profile)
 	}
 
 	if !s.setSessionSettings(settings) {
@@ -632,7 +656,7 @@ func (s *Service) setSessionSettings(settings lt.SettingsPack) bool {
 	}
 
 	var err error
-	s.SessionGlobal, err = lt.NewSession(settings, int(lt.WrappedSessionHandleAddDefaultPlugins))
+	s.SessionGlobal, err = lt.NewSession(settings, lt.WrappedSessionHandleAddDefaultPlugins)
 	if err != nil {
 		log.Errorf("Could not create libtorrent session: %s", err)
 		return false
@@ -660,7 +684,7 @@ func (s *Service) startServices() {
 			settings.SetBool("enable_incoming_utp", false)
 		}
 
-		if !s.config.DisableLSD {
+		if !s.config.DisableLSD && !s.proxyForced() {
 			log.Info("Starting LSD...")
 			settings.SetBool("enable_lsd", true)
 		}
@@ -671,11 +695,16 @@ func (s *Service) startServices() {
 			settings.SetBool("enable_dht", true)
 		}
 
-		if !s.config.DisableUPNP {
+		if !s.config.DisableUPNP && !s.proxyForced() {
 			log.Info("Starting UPNP...")
 			settings.SetBool("enable_upnp", true)
 		}
 	})
+}
+
+// proxyForced is true when all the traffic has to go through the proxy
+func (s *Service) proxyForced() bool {
+	return s.config.ProxyEnabled && s.config.ProxyHost != "" && config.Get().ProxyForce
 }
 
 func (s *Service) stopServices() {
@@ -702,9 +731,6 @@ func (s *Service) stopServices() {
 			xbmcHost.ResetRPC()
 		}()
 	}
-
-	// Gracefully clean all the port mappings
-	s.deletePortMappings()
 
 	s.applySettings(func(settings lt.SettingsPack) {
 		if !s.config.DisableLSD {
@@ -777,27 +803,28 @@ func (s *Service) getSpaceStatus(t *Torrent) (sizeLeft, availableSpace int64, er
 	return sizeLeft, availableSpace, nil
 }
 
-func (s *Service) updateInterfaces() {
-	// Listen alerts for the old port keep arriving during a NAT scan, so skip triggers while one is running
-	if !s.updatingInterfaces.TryLock() {
+// updateInterfaces renews the NAT-PMP mappings (scanAll: also searches gateways for local IPs without one)
+// and gives libtorrent the listen and outgoing interfaces when they changed
+func (s *Service) updateInterfaces(scanAll bool) {
+	s.updatingInterfaces.Lock()
+	defer s.updatingInterfaces.Unlock()
+	// A refresh racing Close() would map ports again after Close() deleted them
+	if s.Closer.IsSet() {
 		return
 	}
-	defer s.updatingInterfaces.Unlock()
 
-	listenInterfaces, outgoingInterfaces, errInterface := s.getInterfaceSettings(true)
+	listenInterfaces, outgoingInterfaces, errInterface := s.interfaceSettings(true, scanAll)
 	if errInterface != nil {
 		log.Errorf("Could not create configure libtorrent session due to wrong interfaces configuration: %s", errInterface)
 		return
 	}
+	if slices.Equal(listenInterfaces, s.listenSettings) && slices.Equal(outgoingInterfaces, s.outgoingSettings) {
+		return
+	}
 
+	s.listenSettings, s.outgoingSettings = listenInterfaces, outgoingInterfaces
 	s.applySettings(func(settings lt.SettingsPack) {
-		settings.SetStr("listen_interfaces", strings.Join(listenInterfaces, ","))
-		log.Infof("Libtorrent listen_interfaces set to: %s", strings.Join(listenInterfaces, ","))
-
-		if len(outgoingInterfaces) > 0 {
-			settings.SetStr("outgoing_interfaces", strings.Join(outgoingInterfaces, ","))
-			log.Infof("Libtorrent outgoing_interfaces set to: %s", strings.Join(outgoingInterfaces, ","))
-		}
+		setInterfaceSettings(settings, listenInterfaces, outgoingInterfaces)
 	})
 }
 
@@ -828,7 +855,7 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	defer lt.DeleteAddTorrentParams(torrentParams)
 
 	if options.DownloadStorage == config.StorageMemory {
-		torrentParams.SetMemoryStorage(s.GetMemorySize())
+		torrentParams.SetMemoryStorage(withPlayedBuffer(s.GetMemorySize()))
 	}
 
 	torrentParams.SetMaxConnections(getPlatformSpecificConnectionLimit())
@@ -939,8 +966,8 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 
 	if !skipPriorities {
 		// Setting default priorities to 0 to avoid downloading non-wanted files
-		filesPriorities := lt.NewStdVectorInt()
-		defer lt.DeleteStdVectorInt(filesPriorities)
+		filesPriorities := lt.NewStdVectorDownloadPriority()
+		defer lt.DeleteStdVectorDownloadPriority(filesPriorities)
 		for i := 0; i <= 500; i++ {
 			filesPriorities.Add(0)
 		}
@@ -967,7 +994,7 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	}
 
 	// modify trackers
-	log.Debugf("Loaded torrent has %d trackers", th.Trackers().Size()) // from *.fastresume
+	log.Debugf("Loaded torrent has %d trackers", trackersCount(th)) // from *.fastresume
 	if ((config.Get().ModifyTrackersStrategy == modifyTrackersFirstTime && options.FirstTime) || config.Get().ModifyTrackersStrategy == modifyTrackersEveryTime) && !private {
 		if config.Get().RemoveOriginalTrackers {
 			log.Debug("Remove original trackers from torrent")
@@ -1000,14 +1027,18 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 				th.AddTracker(announceEntry)
 			}
 
-			newTrackersSize := int(th.Trackers().Size())
+			newTrackersSize := trackersCount(th)
 			log.Debugf("Added %d extra trackers", newTrackersSize-originalTrackersSize)
 		}
-		log.Debugf("After modifications loaded torrent has %d trackers", th.Trackers().Size())
+		log.Debugf("After modifications loaded torrent has %d trackers", trackersCount(th))
 	}
 
 	log.Infof("Setting sequential download to: %v", options.DownloadStorage != config.StorageMemory)
-	th.SetSequentialDownload(options.DownloadStorage != config.StorageMemory)
+	if options.DownloadStorage != config.StorageMemory {
+		th.SetFlags(lt.GetTorrentFlagsSequentialDownload())
+	} else {
+		th.UnsetFlags(lt.GetTorrentFlagsSequentialDownload())
+	}
 
 	log.Infof("Adding new torrent item with url: %s", options.URI)
 	t := NewTorrent(s, th, th.TorrentFile(), options.URI, options.DownloadStorage)
@@ -1020,9 +1051,9 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	s.q.Add(t)
 
 	if !t.HasMetadata() {
-		if err := t.WaitForMetadata(xbmcHost, infoHash); err != nil {
+		if err := t.WaitForMetadata(ui.For(xbmcHost), infoHash); err != nil {
 			log.Infof("Auto removing torrent %s after not getting metadata", infoHash)
-			s.RemoveTorrent(xbmcHost, t, RemoveOptions{})
+			s.RemoveTorrent(ui.For(xbmcHost), t, RemoveOptions{})
 			return nil, err
 		}
 	}
@@ -1037,7 +1068,7 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 }
 
 // RemoveTorrent ...
-func (s *Service) RemoveTorrent(xbmcHost *xbmc.XBMCHost, t *Torrent, flags RemoveOptions) bool {
+func (s *Service) RemoveTorrent(host ui.Host, t *Torrent, flags RemoveOptions) bool {
 	if t == nil {
 		return false
 	}
@@ -1058,17 +1089,22 @@ func (s *Service) RemoveTorrent(xbmcHost *xbmc.XBMCHost, t *Torrent, flags Remov
 		configKeepFilesFinished = 2
 	}
 
+	ctx := context.Background()
 	keepDownloading := false
 	if flags.ForceConfirmation { // action came from menu
 		// if user said no - we do not delete torrent file
-		if xbmcHost != nil && !xbmcHost.DialogConfirmNonTimed("Elementum", fmt.Sprintf("LOCALIZE[30711];;%s", t.Name())) {
+		if yes, answered := host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30711];;%s", t.Name()), Style: ui.ConfirmNonTimed}); answered && !yes {
 			keepDownloading = true
 		}
 	} else { // action came from playback
 		if flags.ForceDrop || configKeepDownloading == 2 || len(t.ChosenFiles) == 0 {
 			keepDownloading = false
-		} else if configKeepDownloading == 0 || (xbmcHost == nil && configKeepDownloading == 1) || (xbmcHost != nil && xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30146];;%s", t.Name()))) {
+		} else if configKeepDownloading == 0 {
 			keepDownloading = true
+		} else if yes, answered := host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30146];;%s", t.Name()), Style: ui.ConfirmFocused, Default: true}); answered {
+			keepDownloading = yes
+		} else {
+			keepDownloading = configKeepDownloading == 1
 		}
 	}
 
@@ -1083,7 +1119,7 @@ func (s *Service) RemoveTorrent(xbmcHost *xbmc.XBMCHost, t *Torrent, flags Remov
 	if !keepDownloading {
 		if flags.ForceConfirmation { // action came from menu
 			// if user said yes - we delete torrent data
-			if xbmcHost != nil && xbmcHost.DialogConfirmNonTimed("Elementum", fmt.Sprintf("LOCALIZE[30269];;%s", t.Name())) {
+			if yes, answered := host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30269];;%s", t.Name()), Style: ui.ConfirmNonTimed}); answered && yes {
 				deleteTorrentData = true
 			}
 		} else { // action came from playback
@@ -1093,7 +1129,9 @@ func (s *Service) RemoveTorrent(xbmcHost *xbmc.XBMCHost, t *Torrent, flags Remov
 				deleteTorrentData = true
 			} else if keepSetting == 0 {
 				deleteTorrentData = false
-			} else if keepSetting == 2 || (xbmcHost != nil && xbmcHost.DialogConfirm("Elementum", fmt.Sprintf("LOCALIZE[30269];;%s", t.Name()))) {
+			} else if keepSetting == 2 {
+				deleteTorrentData = true
+			} else if yes, answered := host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30269];;%s", t.Name()), Style: ui.ConfirmTimed}); answered && yes {
 				deleteTorrentData = true
 			}
 		}
@@ -1182,7 +1220,7 @@ func (s *Service) onSaveResumeDataWriter() {
 				}
 
 				t.withHandle(func(th lt.TorrentHandle) {
-					th.SaveResumeData(1)
+					th.SaveResumeData(lt.WrappedTorrentHandleFlushDiskCache)
 				})
 			}
 		}
@@ -1316,7 +1354,7 @@ func (s *Service) onAlertsConsumer() {
 
 				alert := &Alert{
 					Type:     alertType,
-					Category: ltAlert.Category(),
+					Category: int(ltAlert.Category()),
 					What:     ltAlert.What(),
 					Message:  alertMessage,
 					Name:     name,
@@ -1334,11 +1372,12 @@ func (s *Service) onAlertsConsumer() {
 func (s *Service) networkRefresh() {
 	defer s.wg.Done()
 
-	// Initial refresh to make sure we have correct interfaces before starting the session
-	go s.updateInterfaces()
+	// Map ports with NAT-PMP, the session started with the plain port
+	go s.updateInterfaces(true)
 
-	netTicker := time.NewTicker(time.Duration(5) * time.Minute)
-	portTicker := time.NewTicker(time.Duration(45) * time.Second)
+	// Mappings live 60s, so renew them before. Every 5 minutes also pick up new local IPs and gateways.
+	netTicker := time.NewTicker(5 * time.Minute)
+	portTicker := time.NewTicker(45 * time.Second)
 	closing := s.Closer.C()
 	defer func() {
 		netTicker.Stop()
@@ -1351,53 +1390,9 @@ func (s *Service) networkRefresh() {
 			log.Info("Closing port refresh loop...")
 			return
 		case <-netTicker.C:
-			needUpdate := false
-			if listenInterfaces, outgoingInterfaces, err := s.calcInterfaces(); err == nil {
-				if slices.CompareFunc(s.listenInterfaces, listenInterfaces, func(a, b net.IP) int {
-					return cmp.Compare(a.String(), b.String())
-				}) != 0 {
-					needUpdate = true
-				}
-				if slices.CompareFunc(s.outgoingInterfaces, outgoingInterfaces, func(a, b net.IP) int {
-					return cmp.Compare(a.String(), b.String())
-				}) != 0 {
-					needUpdate = true
-				}
-			}
-
-			if needUpdate {
-				log.Infof("Updating listen interfaces due to network changes")
-				go s.updateInterfaces()
-			}
+			s.updateInterfaces(true)
 		case <-portTicker.C:
-			var needUpdate atomic.Bool
-			var wg sync.WaitGroup
-			s.mappedPorts.Range(func(key, value any) bool {
-				wg.Add(1)
-				go func(mapping PortMapping) {
-					defer wg.Done()
-					if mapping.Client == nil {
-						return
-					}
-
-					port, err := tryNatPort(mapping.Client, mapping.Port)
-					if err != nil {
-						log.Warningf("NAT-PMP refresh of port %d for %s failed: %v", mapping.Port, mapping.Gateway, err)
-						needUpdate.Store(true)
-					} else if port != mapping.Port {
-						log.Warningf("NAT-PMP gateway changed port %d to %d for %s", mapping.Port, port, mapping.Gateway)
-						needUpdate.Store(true)
-					}
-				}(value.(PortMapping))
-				return true
-			})
-			wg.Wait()
-
-			if needUpdate.Load() {
-				log.Infof("Updating listen interfaces due to port changes in 5s")
-				time.Sleep(5 * time.Second)
-				go s.updateInterfaces()
-			}
+			s.updateInterfaces(false)
 		}
 	}
 }
@@ -1445,15 +1440,10 @@ func (s *Service) logAlerts() {
 				continue
 			} else if alert.Category&int(lt.AlertErrorNotification) != 0 {
 				log.Errorf("%s: %s", alert.What, alert.Message)
-			} else if alert.Category&int(lt.AlertDebugNotification) != 0 {
-				log.Debugf("%s: %s", alert.What, alert.Message)
 			} else if alert.Category&int(lt.AlertPerformanceWarning) != 0 {
 				log.Warningf("%s: %s", alert.What, alert.Message)
 			} else if alert.Type == int(lt.ListenSucceededAlertAlertType) {
 				log.Warningf("%s: %s", alert.What, alert.Message)
-				if port, err := ip.ParseListenPort(alert.Message); err == nil {
-					s.verifyListenPort(port)
-				}
 			} else {
 				log.Noticef("%s: %s", alert.What, alert.Message)
 			}
@@ -1598,8 +1588,8 @@ func (s *Service) onDownloadProgress() {
 					if !ts.Paused {
 						log.Warningf("%s, pausing %s", reason, ts.Name)
 						t.withHandle(func(th lt.TorrentHandle) {
-							th.AutoManaged(false)
-							th.Pause(1)
+							th.UnsetFlags(lt.GetTorrentFlagsAutoManaged())
+							th.Pause(lt.WrappedTorrentHandleGracefulPause)
 						})
 					}
 				}
@@ -1620,7 +1610,7 @@ func (s *Service) onDownloadProgress() {
 				go s.moveCompleted(xbmcHost, t, ts.Name, &pathChecked, &warnedMissing)
 			}
 
-			showNext = s.updateProgressDialog(xbmcHost, activeTorrents, totalDownloadRate, totalUploadRate, showNext)
+			showNext = s.updateProgressDialog(ui.Background(), activeTorrents, totalDownloadRate, totalUploadRate, showNext)
 		}
 	}
 }
@@ -1662,7 +1652,7 @@ func (s *Service) seedLimitReached(t *Torrent, ts *TorrentStatus, progress int) 
 }
 
 // updateProgressDialog shows total progress and each active torrent in turn, returns the next torrent to show
-func (s *Service) updateProgressDialog(xbmcHost *xbmc.XBMCHost, activeTorrents []*activeTorrent, totalDownloadRate, totalUploadRate float64, showNext int) int {
+func (s *Service) updateProgressDialog(host ui.Host, activeTorrents []*activeTorrent, totalDownloadRate, totalUploadRate float64, showNext int) int {
 	totalActive := len(activeTorrents)
 	if totalActive == 0 {
 		if (!s.config.DisableBgProgress || (s.config.DisableBgProgressPlayback && s.anyPlayerIsPlaying())) && s.dialogProgressBG != nil {
@@ -1693,8 +1683,9 @@ func (s *Service) updateProgressDialog(xbmcHost *xbmc.XBMCHost, activeTorrents [
 	}
 
 	if !s.config.DisableBgProgress && (!s.config.DisableBgProgressPlayback || !s.anyPlayerIsPlaying()) {
-		if s.dialogProgressBG == nil {
-			s.dialogProgressBG = xbmcHost.NewDialogProgressBG("Elementum", "")
+		// Created only with somebody to show it to, so a Kodi or client that connects later still gets it
+		if c, ok := host.(ui.Connector); s.dialogProgressBG == nil && (!ok || c.Connected()) {
+			s.dialogProgressBG = host.Progress(ui.Progress{Title: "Elementum", Background: true})
 		}
 		if s.dialogProgressBG != nil {
 			s.dialogProgressBG.Update(showProgress, "Elementum", showTorrent)
@@ -2062,7 +2053,7 @@ func (s *Service) watchConfig() {
 				log.Infof("Watcher notify: %v", event)
 				s.configure()
 				s.applyCustomSettings()
-				go s.updateInterfaces()
+				go s.updateInterfaces(true)
 			case err := <-w.Error:
 				log.Errorf("Watcher error: %s", err)
 			case <-w.Closed:
@@ -2146,14 +2137,13 @@ func (s *Service) readCustomSettings() map[string]string {
 
 // StopNextFiles stops all torrents that wait for "next" playback
 func (s *Service) StopNextFiles() {
-	xbmcHost, _ := xbmc.GetLocalXBMCHost()
 
 	for _, t := range s.q.All() {
 		if t.IsNextFile.Load() && t.PlayerAttached.Load() <= 0 {
 			log.Infof("Stopping torrent '%s' as a not-needed next episode", t.Name())
 
 			t.stopNextTimer()
-			s.RemoveTorrent(xbmcHost, t, RemoveOptions{})
+			s.RemoveTorrent(ui.Background(), t, RemoveOptions{})
 		}
 	}
 
@@ -2174,53 +2164,140 @@ func SetWatchedFile(path string, size int64, watched bool) {
 	database.GetCache().SetCachedBool(database.CommonBucket, storedWatchedFileExpiration, key, watched)
 }
 
-// getInterfaceSettings is parsing configuration settings and forming list of IPs with ports for libtorrent
-func (s *Service) getInterfaceSettings(enableNatScan bool) ([]string, []string, error) {
-	// Clear existing mappings
-	s.deletePortMappings()
-
-	// Collect interface strings
-	listenInterfaces, outgoingInterfaces, err := s.calcInterfaces()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	s.listenInterfaces = listenInterfaces
-	s.outgoingInterfaces = outgoingInterfaces
-
-	// Search for available port to use
-	listenInterfacesStrings := s.calcInterfacePorts(enableNatScan, listenInterfaces)
-	outgoingInterfacesStrings := []string{}
-	for _, i := range outgoingInterfaces {
-		outgoingInterfacesStrings = append(outgoingInterfacesStrings, i.String())
-	}
-
-	return listenInterfacesStrings, outgoingInterfacesStrings, nil
+// trackersCount gives the number of trackers, freeing the copy of them Trackers() makes
+func trackersCount(th lt.TorrentHandle) int {
+	trackers := th.Trackers()
+	defer lt.DeleteStdVectorAnnounceEntry(trackers)
+	return int(trackers.Size())
 }
 
-// calcInterfaces is parsing configuration values and returns list of IPs
-func (s *Service) calcInterfaces() ([]net.IP, []net.IP, error) {
-	listenInterfacesInput := "0.0.0.0"
+// listenKey is the configuration the listen port and its mappings are made for
+func listenKey(c *config.Configuration) string {
+	return fmt.Sprint(c.ListenAutoDetectIP, "|", c.ListenInterfaces, "|", c.ListenAutoDetectPort, "|",
+		c.ListenPortMin, "|", c.ListenPortMax, "|", c.DisableNATPMP)
+}
+
+// interfaceSettings gives the listen_interfaces and outgoing_interfaces values. With natPMP it renews the NAT-PMP
+// mappings (scanAll: also searches gateways for local IPs without one), otherwise it uses the mappings there are.
+// Must be called with updatingInterfaces locked.
+func (s *Service) interfaceSettings(natPMP, scanAll bool) ([]string, []string, error) {
+	listenInput := "0.0.0.0"
 	if !s.config.ListenAutoDetectIP && strings.TrimSpace(s.config.ListenInterfaces) != "" {
-		listenInterfacesInput = s.config.ListenInterfaces
+		listenInput = s.config.ListenInterfaces
 	}
-
-	listenInterfaces, err := parseInterfaces(listenInterfacesInput)
-	log.Debugf("Parsed listen interfaces %s: %s", listenInterfacesInput, listenInterfaces)
+	listenIPs, err := parseInterfaces(listenInput)
+	if err != nil {
+		return nil, nil, err
+	}
+	outgoingIPs, err := parseInterfaces(s.config.OutgoingInterfaces)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	outgoingInterfaces, err := parseInterfaces(s.config.OutgoingInterfaces)
-	log.Debugf("Parsed outgoing interfaces %s: %s", s.config.OutgoingInterfaces, outgoingInterfaces)
-	if err != nil {
-		return nil, nil, err
+	if key := listenKey(s.config); key != s.listenKey {
+		// New listen settings: a new port, and the mappings for the old one go
+		s.deletePortMappings()
+		s.listenKey = key
+		portMin, portMax := s.config.ListenPortMin, s.config.ListenPortMax
+		if s.config.ListenAutoDetectPort {
+			portMin, portMax = 6891, 6899
+		}
+		s.listenPort = portMin + rand.IntN(max(portMax-portMin, 0)+1)
 	}
 
-	return listenInterfaces, outgoingInterfaces, nil
+	// Local IPs to map ports for, with the listen IP each belongs to
+	localIPs := localListenIPs(listenIPs)
+	if natPMP && s.config.ListenAutoDetectPort && !s.config.DisableNATPMP {
+		s.mapPorts(localIPs, scanAll)
+	}
+
+	mapped := map[string][]int{}
+	s.mappedPorts.Range(func(key, value any) bool {
+		if listenIP, ok := localIPs[key.(string)]; ok {
+			mapped[listenIP.String()] = append(mapped[listenIP.String()], value.(PortMapping).Port)
+		}
+		return true
+	})
+
+	outgoing := []string{}
+	for _, i := range outgoingIPs {
+		outgoing = append(outgoing, i.String())
+	}
+	return listenAddrs(listenIPs, mapped, s.listenPort), outgoing, nil
 }
 
-func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client) {
+// listenAddrs makes listen_interfaces entries: each listen IP with its NAT-PMP mapped ports, or with the fallback port.
+// A wildcard IP listens on all of them, so with one there the other IPs are left out (some routers fail with both).
+func listenAddrs(listenIPs []net.IP, mapped map[string][]int, fallback int) []string {
+	if slices.ContainsFunc(listenIPs, net.IP.IsUnspecified) {
+		listenIPs = slices.DeleteFunc(slices.Clone(listenIPs), func(i net.IP) bool { return !i.IsUnspecified() })
+	}
+
+	ret := []string{}
+	for _, listenIP := range listenIPs {
+		ports := mapped[listenIP.String()]
+		if len(ports) == 0 {
+			ports = []int{fallback}
+		}
+		for _, port := range ports {
+			ret = append(ret, net.JoinHostPort(listenIP.String(), strconv.Itoa(port)))
+		}
+	}
+
+	slices.Sort(ret)
+	return slices.Compact(ret)
+}
+
+func setInterfaceSettings(settings lt.SettingsPack, listenInterfaces, outgoingInterfaces []string) {
+	settings.SetStr("listen_interfaces", strings.Join(listenInterfaces, ","))
+	settings.SetStr("outgoing_interfaces", strings.Join(outgoingInterfaces, ","))
+	log.Infof("Libtorrent listen_interfaces set to: %s, outgoing_interfaces: %s", strings.Join(listenInterfaces, ","), strings.Join(outgoingInterfaces, ","))
+}
+
+// mapPorts renews the NAT-PMP mapping of each local IP, keeping its port. Local IPs without a working mapping get
+// one from the gateways when scanAll is set or their mapping just failed: asking for their old port or listenPort.
+func (s *Service) mapPorts(localIPs map[string]net.IP, scanAll bool) {
+	// Mappings of local IPs we do not listen on anymore
+	s.mappedPorts.Range(func(key, value any) bool {
+		if _, ok := localIPs[key.(string)]; !ok {
+			s.mappedPorts.Delete(key)
+			mapping := value.(PortMapping)
+			deleteNatPort(mapping.Client, mapping.Port)
+		}
+		return true
+	})
+
+	var wg sync.WaitGroup
+	for local := range localIPs {
+		wg.Go(func() {
+			want := s.listenPort
+			if value, ok := s.mappedPorts.Load(local); ok {
+				mapping := value.(PortMapping)
+				port, err := tryNatPort(mapping.Client, mapping.Port)
+				if err == nil {
+					if port != mapping.Port {
+						log.Warningf("NAT-PMP gateway %s changed port %d to %d for %s", mapping.Gateway, mapping.Port, port, local)
+						mapping.Port = port
+						s.mappedPorts.Store(local, mapping)
+					}
+					return
+				}
+				log.Warningf("NAT-PMP renewal of port %d via %s for %s failed: %v", mapping.Port, mapping.Gateway, local, err)
+				s.mappedPorts.Delete(local)
+				want = mapping.Port
+			} else if !scanAll {
+				return
+			}
+
+			if port, client, gw := s.getNatPort(net.ParseIP(local), want); port > 0 {
+				s.mappedPorts.Store(local, PortMapping{Gateway: gw, Client: client, Port: port})
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client, net.IP) {
 	gateways := ip.GetPossibleGateways(local)
 	var wg sync.WaitGroup
 	wg.Add(len(gateways))
@@ -2237,7 +2314,7 @@ func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client) {
 			nat := natpmp.NewClientWithTimeout(gw, 1500*time.Millisecond)
 
 			tryPort, err := tryNatPort(nat, port)
-			if err != nil {
+			if err != nil && gatewayAnswered(err) {
 				// Some gateways do not let us pick the port, ask for any
 				tryPort, err = tryNatPort(nat, 0)
 			}
@@ -2260,7 +2337,15 @@ func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client) {
 		log.Debugf("NAT-PMP not available for %s: %s", local, strings.Join(errs, "; "))
 	}
 
-	return retPort, retNat
+	return retPort, retNat, retGw
+}
+
+// gatewayAnswered tells a gateway that refused the port from one that is not there (most probed ones are guesses):
+// asking that one again for any port would only wait for the timeout again
+func gatewayAnswered(err error) bool {
+	var opErr *net.OpError
+	// shortcut: go-nat-pmp has no timeout error type, matches its message; use the type if it gets one
+	return !errors.As(err, &opErr) && !strings.Contains(err.Error(), "Timed out")
 }
 
 // deletePortMappings is deleting all existing port mappings from NAT gateways
@@ -2325,111 +2410,21 @@ func tryNatPort(nat *natpmp.Client, port int) (int, error) {
 	return int(tcp.MappedExternalPort), nil
 }
 
-// calcInterfacePorts is searching for a proper port to use for each interface and returns an IP:port list
-func (s *Service) calcInterfacePorts(enableNatScan bool, queryAddrs []net.IP) []string {
-	// Set port range for automatic port detect
-	if s.config.ListenAutoDetectPort {
-		s.config.ListenPortMin = 6891
-		s.config.ListenPortMax = 6899
-	}
-
-	var listenPorts []int
-	for p := s.config.ListenPortMin; p <= s.config.ListenPortMax; p++ {
-		listenPorts = append(listenPorts, p)
-	}
-
-	// Transform logical addresses into physical addresses
-	addrs := transformInterfaceAddrs(queryAddrs)
-
-	var wg sync.WaitGroup
-	wg.Add(len(addrs))
-
-	var retMu sync.Mutex
-	ret := []string{}
-
-	for queryAddr, addr := range addrs {
-		go func(queryAddr, addr net.IP) {
-			defer wg.Done()
-
-			// Get random port from a range
-			port := listenPorts[rand.IntN(len(listenPorts))]
-			mapping := PortMapping{}
-
-			// Use NAT-PMP to get available port to use from gateway
-			if s.config.ListenAutoDetectPort && !s.config.DisableNATPMP && enableNatScan {
-				// Try to get NAT port for each local IP
-				if natPort, natClient := s.getNatPort(queryAddr, port); natPort > 0 {
-					port = natPort
-					mapping.Client = natClient
-					mapping.Gateway = queryAddr
-
-					// Store port mapping
-					mapping.Port = port
-					s.mappedPorts.Store(queryAddr.String(), mapping)
-
-					// Construct libtorrent-compatible settings
-					retMu.Lock()
-					if addr.To4() != nil {
-						ret = append(ret, fmt.Sprintf("%s:%d", addr.To4().String(), port))
-					} else {
-						ret = append(ret, fmt.Sprintf("[%s]:%d", addr.To16().String(), port))
-					}
-					if addr.String() != queryAddr.String() {
-						if queryAddr.To4() != nil {
-							ret = append(ret, fmt.Sprintf("%s:%d", queryAddr.To4().String(), port))
-						} else {
-							ret = append(ret, fmt.Sprintf("[%s]:%d", queryAddr.To16().String(), port))
-						}
-					}
-					retMu.Unlock()
-				}
-			} else {
-				// Use the selected port without NAT-PMP
-				retMu.Lock()
-				if addr.To4() != nil {
-					ret = append(ret, fmt.Sprintf("%s:%d", addr.To4().String(), port))
-				} else {
-					ret = append(ret, fmt.Sprintf("[%s]:%d", addr.To16().String(), port))
-				}
-				retMu.Unlock()
-			}
-		}(net.IP(queryAddr), addr)
-	}
-
-	wg.Wait()
-
-	// If we have wildcard address, use only it, otherwise we can have issues with some routers
-	isWildcard := func(item string) bool {
-		return strings.HasPrefix(item, "0.0.0.0") || strings.HasPrefix(item, "[::]")
-	}
-	if slices.ContainsFunc(ret, isWildcard) {
-		ret = slices.DeleteFunc(ret, func(item string) bool { return !isWildcard(item) })
-	}
-
-	// Return only unique listen interfaces; Compact only drops adjacent duplicates
-	slices.Sort(ret)
-	return slices.Compact(ret)
-}
-
-// transformInterfaceAddrs is converting logical addresses into physical ones
-func transformInterfaceAddrs(addrs []net.IP) map[string]net.IP {
+// localListenIPs gives the local IPs to map ports for, with the listen IP each belongs to:
+// a wildcard listen IP stands for all local VPN/LAN IPs
+func localListenIPs(listenIPs []net.IP) map[string]net.IP {
 	ret := map[string]net.IP{}
-
-	for _, addr := range addrs {
-		queryAddrs := []net.IP{addr}
-
-		// Try all local IPs if we don't have a specific interface to be used
-		if addr.String() == "0.0.0.0" {
+	for _, listenIP := range listenIPs {
+		localIPs := []net.IP{listenIP}
+		if listenIP.Equal(net.IPv4zero) {
 			if ips, err := ip.VPNIPs(); err == nil && len(ips) > 0 {
-				queryAddrs = ips
+				localIPs = ips
 			}
 		}
-
-		for _, queryAddr := range queryAddrs {
-			ret[string(queryAddr.To16())] = addr
+		for _, localIP := range localIPs {
+			ret[localIP.String()] = listenIP
 		}
 	}
-
 	return ret
 }
 
@@ -2458,28 +2453,4 @@ func parseInterfaces(input string) ([]net.IP, error) {
 	}
 
 	return ret, nil
-}
-
-func (s *Service) verifyListenPort(port int) {
-	if util.SyncMapLen(&s.mappedPorts) == 0 {
-		return
-	}
-	if port <= 0 || port > 65535 {
-		log.Errorf("Invalid listen port in listen verification: %d", port)
-		return
-	}
-
-	matched := false
-	s.mappedPorts.Range(func(key, value any) bool {
-		mapping := value.(PortMapping)
-		if mapping.Port == port {
-			matched = true
-		}
-		return true
-	})
-
-	if !matched {
-		log.Infof("Verified listen port %d needs an update", port)
-		go s.updateInterfaces()
-	}
 }

@@ -26,6 +26,21 @@ type builtinDialog struct {
 	lang string
 }
 
+// ask is Kodi's keyboard: "" on cancel.
+func (d builtinDialog) ask(def, title string, hidden bool) string {
+	s, _ := ui.Kodi(d.h).Input(context.Background(), ui.Question{Title: title, Default: def, Hidden: hidden})
+	return s
+}
+
+// choose is Kodi's list dialog: the chosen index, -1 on cancel.
+func (d builtinDialog) choose(title string, options ...string) int {
+	idx, ok := ui.Kodi(d.h).Select(context.Background(), ui.Question{Title: title, Options: options})
+	if !ok {
+		return -1
+	}
+	return idx[0]
+}
+
 // t translates an English text of the built-in search into Kodi's language.
 func (d builtinDialog) t(english string) string { return ui.Text(d.lang, english) }
 
@@ -43,12 +58,12 @@ func BuiltinSettings(ctx *gin.Context) {
 	if xbmcHost == nil || dir == "" {
 		return
 	}
-	providers.OfferBurstImport(xbmcHost)
+	providers.OfferBurstImport(ui.For(xbmcHost))
 	d := builtinDialog{h: xbmcHost, dir: dir, lang: ui.LanguageOf(xbmcHost)}
 	failed := func(err error) {
 		if err != nil {
 			log.Errorf("Built-in search settings: %s", err)
-			xbmcHost.Notify("Elementum", err.Error(), config.AddonIcon())
+			ui.ToastOn(ui.For(xbmcHost), err.Error())
 		}
 	}
 	groups := []string{}
@@ -198,14 +213,14 @@ func (d builtinDialog) cookieSync() error {
 		}
 		menu = append(menu,
 			menuEntry{d.t("Encryption password (optional)"), mark, func() error {
-				password := d.h.Keyboard("", d.t("Encryption password (optional)"), true)
+				password := d.ask("", d.t("Encryption password (optional)"), true)
 				if password == "" {
 					return nil // cancelled: the stored one stays
 				}
 				return burst.SaveOption(d.dir, "cookie_sync_password", password)
 			}},
 			menuEntry{d.t("File name (optional)"), text("cookie_sync_filename"), func() error {
-				name := d.h.Keyboard(text("cookie_sync_filename"), d.t("File name (optional)"), false)
+				name := d.ask(text("cookie_sync_filename"), d.t("File name (optional)"), false)
 				if name == "" {
 					return nil // cancelled; the name is needed
 				}
@@ -227,8 +242,8 @@ func (d builtinDialog) icon(id string) string { return config.KodiPath(burst.Ico
 
 // importBurst takes over the Burst add-on's settings, after asking.
 func (d builtinDialog) importBurst() error {
-	if d.h.DialogConfirmNonTimed("Elementum", d.t("Import settings of the Burst add-on into the built-in search?")) {
-		providers.ImportBurstSettings(d.h)
+	if yes, _ := ui.Kodi(d.h).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: d.t("Import settings of the Burst add-on into the built-in search?"), Style: ui.ConfirmNonTimed}); yes {
+		providers.ImportBurstSettings(ui.Kodi(d.h))
 	}
 	return nil
 }
@@ -241,7 +256,7 @@ func (d builtinDialog) selectGist() error {
 	}
 	general := burst.LoadGeneral(d.dir)
 	if len(gists) == 0 {
-		d.h.Notify("Elementum", fmt.Sprintf(d.t("No Gists with %s file found"), general.Get("cookie_sync_filename")), config.AddonIcon())
+		ui.ToastOn(ui.Kodi(d.h), fmt.Sprintf(d.t("No Gists with %s file found"), general.Get("cookie_sync_filename")))
 		return nil
 	}
 	items := make([]xbmc.DetailItem, len(gists))
@@ -344,21 +359,21 @@ func (d builtinDialog) editLogins() error {
 		}
 		switch d.h.ListDialogDetails(list[i].Name, fields, -1) {
 		case 0:
-			set.Username = d.h.Keyboard(set.Username, d.t("Username"), false)
+			set.Username = d.ask(set.Username, d.t("Username"), false)
 		case 1:
-			set.Password = d.h.Keyboard("", d.t("Password"), true)
+			set.Password = d.ask("", d.t("Password"), true)
 		case 2:
-			set.Passkey = d.h.Keyboard("", d.t("Passkey"), true)
+			set.Passkey = d.ask("", d.t("Passkey"), true)
 		case 3:
-			set.Alias = d.h.Keyboard(set.Alias, d.t("Domain Alias [Optional]"), false)
+			set.Alias = d.ask(set.Alias, d.t("Domain Alias [Optional]"), false)
 		case 4:
-			if kind := d.h.ListDialog(list[i].Name, d.t("All"), d.t("Movies"), d.t("Shows")); kind >= 0 {
+			if kind := d.choose(list[i].Name, d.t("All"), d.t("Movies"), d.t("Shows")); kind >= 0 {
 				set.Contains = []string{"", "movies", "shows"}[kind]
 			}
 		case 5:
-			set.Cookies = d.h.Keyboard("", d.t("Browser cookies")+" (name=value; ...)", false)
+			set.Cookies = d.ask("", d.t("Browser cookies")+" (name=value; ...)", false)
 		case 6:
-			set.UserAgent = d.h.Keyboard(set.UserAgent, d.t("User Agent"), false)
+			set.UserAgent = d.ask(set.UserAgent, d.t("User Agent"), false)
 		default:
 			continue
 		}
@@ -400,7 +415,7 @@ func (d builtinDialog) editOptions(group string) error {
 				on = append(on, i)
 			}
 		}
-		if chosen := d.h.DialogMultiSelect(d.title(d.t(group)), labels, on); chosen != nil {
+		if chosen, ok := ui.Kodi(d.h).Select(context.Background(), ui.Question{Title: d.title(d.t(group)), Options: labels, Preselect: on, Multi: true}); ok {
 			want := map[int]bool{}
 			for _, i := range chosen {
 				want[i] = true
@@ -439,7 +454,7 @@ func (d builtinDialog) editOptions(group string) error {
 			for n, c := range o.Choices {
 				names[n] = d.t(c)
 			}
-			picked := d.h.ListDialog(d.label(o), names...)
+			picked := d.choose(d.label(o), names...)
 			if picked < 0 {
 				continue
 			}
@@ -449,7 +464,7 @@ func (d builtinDialog) editOptions(group string) error {
 			if o.Secret() {
 				current = ""
 			}
-			answer := d.h.Keyboard(current, d.label(o), o.Secret())
+			answer := d.ask(current, d.label(o), o.Secret())
 			value = answer
 			if _, isNumber := o.Default.(float64); isNumber {
 				n, err := strconv.ParseFloat(answer, 64)
@@ -472,7 +487,7 @@ func (d builtinDialog) connectGitHub() error {
 	if err != nil || !connected {
 		return err
 	}
-	d.h.Notify("Elementum", d.t("GitHub is connected"), config.AddonIcon())
+	ui.ToastOn(ui.Kodi(d.h), d.t("GitHub is connected"))
 	return d.selectGist()
 }
 
@@ -485,10 +500,7 @@ func (d builtinDialog) waitForGitHub() (bool, error) {
 	}
 	// the text has Kodi's [B] and [CR], which the dialog shows as bold and a line break
 	message := fmt.Sprintf(d.t("Open [B]%s[/B] on any device and enter the code:[CR][B]%s[/B]"), code.VerificationURL, code.UserCode)
-	dialog := d.h.NewDialogProgress(d.title(d.t("Cookie sync")), message, "", "")
-	if dialog == nil {
-		return false, nil
-	}
+	dialog := ui.Kodi(d.h).Progress(ui.Progress{Title: d.title(d.t("Cookie sync")), Message: message})
 	defer dialog.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -500,11 +512,11 @@ func (d builtinDialog) waitForGitHub() (bool, error) {
 		case err := <-done:
 			return err == nil, err
 		case <-time.After(500 * time.Millisecond):
-			if dialog.IsCanceled() {
+			if dialog.Canceled() {
 				return false, nil // the deferred cancel stops the waiting
 			}
 			left := 100 - int(time.Since(started).Seconds()*100/float64(max(code.ExpiresIn, 1)))
-			dialog.Update(max(left, 0), message, "", "")
+			dialog.Update(max(left, 0), message, "")
 		}
 	}
 }

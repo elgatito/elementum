@@ -3,6 +3,7 @@ package jsonapi
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -137,6 +138,10 @@ func (Server) ListCookieSyncGists(c *gin.Context) {
 		return
 	}
 	gists, err := burst.ListGists(c.Request.Context(), dir)
+	if errors.Is(err, burst.ErrSignIn) {
+		fail(c, failed(http.StatusConflict, ErrorCodeTrackerNotAuthorized, err.Error()))
+		return
+	}
 	if err != nil {
 		log.Warningf("Listing gists: %v", err)
 		fail(c, failed(http.StatusBadGateway, ErrorCodeInternalError, "GitHub could not be reached"))

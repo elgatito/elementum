@@ -3,6 +3,7 @@ package bittorrent
 import (
 	"bufio"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -73,7 +74,7 @@ type Player struct {
 	t                    *Torrent
 	p                    *PlayerParams
 	xbmcHost             *xbmc.XBMCHost
-	dialogProgress       *xbmc.DialogProgress
+	dialogProgress       ui.ProgressHandle
 	overlayStatus        *xbmc.OverlayStatus
 	kodiItem             *xbmc.PlayerItemInfo // Kodi's library item while it played our file, see isPlayingOwnFile
 	next                 NextEpisode
@@ -244,7 +245,7 @@ func (btp *Player) addTorrent() error {
 			// Close found no torrent to release, so drop it here unless another player took it meanwhile.
 			// A duplicate add returns a new wrapper of an already queued torrent, which isn't ours to remove.
 			if btp.s.GetTorrentByHash(torrent.InfoHash()) == torrent && torrent.PlayerAttached.Load() == 0 {
-				btp.s.RemoveTorrent(nil, torrent, RemoveOptions{})
+				btp.s.RemoveTorrent(ui.For(nil), torrent, RemoveOptions{})
 			}
 			return errPlayerClosed
 		}
@@ -336,10 +337,8 @@ func (btp *Player) Buffer() error {
 	}
 
 	if !btp.t.IsBufferingFinished.Load() && btp.xbmcHost != nil && !isDownloaded {
-		btp.dialogProgress = btp.xbmcHost.NewDialogProgress("Elementum", "", "", "")
-		if btp.dialogProgress != nil {
-			defer btp.dialogProgress.Close()
-		}
+		btp.dialogProgress = ui.For(btp.xbmcHost).Progress(ui.Progress{Title: "Elementum"})
+		defer btp.dialogProgress.Close()
 	}
 
 	if btp.xbmcHost != nil {
@@ -389,7 +388,7 @@ func (btp *Player) processMetadata() error {
 	defer perf.ScopeTimer()()
 
 	var err error
-	btp.chosenFile, btp.p.FileIndex, err = btp.t.ChooseFile(btp, btp.xbmcHost)
+	btp.chosenFile, btp.p.FileIndex, err = btp.t.ChooseFile(btp, ui.For(btp.xbmcHost))
 	if err != nil {
 		return err
 	}
@@ -418,10 +417,13 @@ func (btp *Player) processMetadata() error {
 		log.Infof("Forcing playback position to %d seconds for: %s", btp.p.KodiPosition, btp.fileName)
 	} else if resume != nil && !btp.p.Background && config.Get().PlayResumeAction != 0 {
 		// Standard Elementum resume dialog
-		if !(config.Get().SilentStreamStart ||
-			btp.p.ResumePlayback == ResumeYes ||
-			config.Get().PlayResumeAction == 2 ||
-			btp.xbmcHost == nil || btp.xbmcHost.DialogConfirmFocused("Elementum", fmt.Sprintf("LOCALIZE[30535];;%s", resume.ToString()))) {
+		resumeIt := config.Get().SilentStreamStart || btp.p.ResumePlayback == ResumeYes || config.Get().PlayResumeAction == 2
+		if !resumeIt {
+			yes, answered := ui.For(btp.xbmcHost).Confirm(context.Background(), ui.Question{
+				Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30535];;%s", resume.ToString()), Style: ui.ConfirmFocused, Default: true})
+			resumeIt = !answered || yes
+		}
+		if !resumeIt {
 
 			log.Infof("Resetting stored resume for: %s", btp.fileName)
 			resume.Reset()
@@ -454,7 +456,7 @@ func (btp *Player) processMetadata() error {
 		// Just disable sequential download for RAR archives
 		log.Info("Disabling sequential download")
 		btp.t.withHandle(func(th lt.TorrentHandle) {
-			th.SetSequentialDownload(false)
+			th.UnsetFlags(lt.GetTorrentFlagsSequentialDownload())
 		})
 		return nil
 	}
@@ -462,8 +464,8 @@ func (btp *Player) processMetadata() error {
 	// For non-memory storage prioritize current files
 	if !btp.t.IsMemoryStorage() {
 		btp.t.withHandle(func(th lt.TorrentHandle) {
-			filePriorities := th.FilePriorities()
-			defer lt.DeleteStdVectorInt(filePriorities)
+			filePriorities := th.GetFilePriorities()
+			defer lt.DeleteStdVectorDownloadPriority(filePriorities)
 
 			if btp.chosenFile != nil {
 				filePriorities.Set(btp.chosenFile.Index, 4)
@@ -662,7 +664,7 @@ func (btp *Player) Close() {
 	// Remove torrent only if this torrent is not needed for background download or other players are using it.
 	if !btp.p.Background && btp.t.PlayerAttached.Load() <= 1 {
 		// If there is no chosen file - we stop the torrent and remove everything
-		btp.s.RemoveTorrent(btp.xbmcHost, btp.t, RemoveOptions{ForceDelete: btp.notEnoughSpace, IsWatched: btp.IsWatched()})
+		btp.s.RemoveTorrent(ui.For(btp.xbmcHost), btp.t, RemoveOptions{ForceDelete: btp.notEnoughSpace, IsWatched: btp.IsWatched()})
 	}
 }
 
@@ -687,7 +689,7 @@ func (btp *Player) bufferDialog() {
 			}
 
 			// External mode has no dialog, so Close is its only way to cancel buffering
-			if btp.closer.IsSet() || (btp.dialogProgress != nil && btp.dialogProgress.IsCanceled()) || btp.notEnoughSpace {
+			if btp.closer.IsSet() || (btp.dialogProgress != nil && btp.dialogProgress.Canceled()) || btp.notEnoughSpace {
 				errMsg := "User cancelled the buffering"
 				log.Info(errMsg)
 				btp.bufferEvents.Broadcast(errors.New(errMsg))
@@ -710,7 +712,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 		return false, nil
 	}
 
-	if (btp.dialogProgress == nil || btp.dialogProgress.IsCanceled()) && !btp.t.IsBufferingFinished.Load() {
+	if (btp.dialogProgress == nil || btp.dialogProgress.Canceled()) && !btp.t.IsBufferingFinished.Load() {
 		log.Debugf("Dialog not yet available")
 		return false, nil
 	}
@@ -722,7 +724,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 		progress := btp.t.GetBufferProgress()
 		line1, line2, line3 := btp.statusStrings(progress, btp.t.GetStatus())
 		if btp.dialogProgress != nil {
-			btp.dialogProgress.Update(int(progress), line1, line2, line3)
+			btp.dialogProgress.Update(int(progress), line1, line2+"\n"+line3)
 		}
 
 		if btp.t.IsRarArchive.Load() && progress >= 100 {
@@ -789,7 +791,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 	} else {
 		line1, line2, line3 := btp.statusStrings(btp.t.BufferProgress, btp.t.GetStatus())
 		if btp.dialogProgress != nil {
-			btp.dialogProgress.Update(int(btp.t.BufferProgress), line1, line2, line3)
+			btp.dialogProgress.Update(int(btp.t.BufferProgress), line1, line2+"\n"+line3)
 		}
 		if !btp.t.IsBuffering.Load() && btp.t.HasMetadata() && btp.t.GetState() != StatusChecking {
 			btp.bufferEvents.Signal()
@@ -1224,7 +1226,6 @@ func (btp *Player) setRateLimiting(enable bool) {
 					settings.SetInt("download_rate_limit", btp.s.config.DownloadRateLimit)
 				}
 				if btp.s.config.UploadRateLimit > 0 {
-					// If we have an upload rate, use the nicer bittyrant choker
 					log.Infof("Buffer filled, rate limiting upload to %s", humanize.Bytes(uint64(btp.s.config.UploadRateLimit)))
 					settings.SetInt("upload_rate_limit", btp.s.config.UploadRateLimit)
 				}
