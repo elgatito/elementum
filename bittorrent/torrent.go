@@ -1666,9 +1666,16 @@ func (t *Torrent) GetPaused() bool {
 func (t *Torrent) GetNextEpisodeFile(season, episode int) *File {
 	re := regexp.MustCompile(fmt.Sprintf(episodeMatchRegex, season, episode))
 	episodeRE := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, episode))
-	for _, choice := range t.files {
-		if re.MatchString(choice.Name) || matchSeasonFolderEpisode(choice.Path, season, episodeRE) {
-			return choice
+	skip := regexp.MustCompile(skipFileRegex)
+	// An SxxEyy name wins over a season folder, as in MatchEpisodeFilename; subtitles and audio tracks are no episode.
+	for _, match := range []func(*File) bool{
+		func(f *File) bool { return re.MatchString(f.Name) },
+		func(f *File) bool { return matchSeasonFolderEpisode(f.Path, season, episodeRE) },
+	} {
+		for _, choice := range t.files {
+			if !skip.MatchString(choice.Name) && match(choice) {
+				return choice
+			}
 		}
 	}
 

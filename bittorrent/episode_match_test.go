@@ -6,15 +6,20 @@ import (
 	"testing"
 )
 
-func TestGetNextEpisodeFileFirstMatch(t *testing.T) {
+func TestGetNextEpisodeFilePreference(t *testing.T) {
 	folder := &File{Name: "17.mkv", Path: "Season_01/17.mkv"}
 	explicit := &File{Name: "Show.S01E17.mkv", Path: "Show.S01E17.mkv"}
+	subtitle := &File{Name: "17.en.srt", Path: "Season_01/17.en.srt"}
+	explicitSubtitle := &File{Name: "Show.S01E17.en.srt", Path: "Show.S01E17.en.srt"}
 	for _, tc := range []struct {
 		files []*File
 		want  *File
 	}{
-		{[]*File{folder, explicit}, folder},
+		{[]*File{folder, explicit}, explicit},
 		{[]*File{explicit, folder}, explicit},
+		{[]*File{subtitle, folder}, folder},
+		{[]*File{explicitSubtitle, folder}, folder},
+		{[]*File{subtitle}, nil},
 		{[]*File{folder}, folder},
 		{[]*File{folder, {Name: "17.alt.mkv", Path: "Season_01/17.alt.mkv"}}, folder},
 		{[]*File{{Name: "18.mkv", Path: "Season_01/18.mkv"}}, nil},
