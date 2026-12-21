@@ -29,6 +29,12 @@ func Index(s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 
+		// Kodi add-on does not ask for HTML, browsers do
+		if strings.Contains(ctx.GetHeader("Accept"), "text/html") {
+			ctx.Redirect(302, "/web/")
+			return
+		}
+
 		defer perf.ScopeTimer()()
 
 		li := xbmc.ListItems{

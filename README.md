@@ -140,6 +140,14 @@ By default Elementum reads its settings from Kodi. With `-configPath=<file>` (or
 - `GET /api/system/info` reports `settings_source` (`file` or `kodi`) and `kodi_connected`.
 - What works without Kodi in file mode is listed under [What still needs Kodi](#what-still-needs-kodi).
 
+## Opening Elementum by name
+
+With "Make Elementum available at elementum.local in the local network" (setting `local_discovery`, off by default, applied on start) Elementum answers mDNS queries for `elementum.local`, so other devices open the Web UI at `http://elementum.local:65220`. The port is always needed: mDNS gives browsers only the address.
+
+- It does nothing when the server listens only on `127.0.0.1` (`-localHost`).
+- The firewall has to allow UDP 5353 and TCP 65220. In WSL2 it needs `networkingMode=mirrored` and Hyper-V firewall rules for these ports.
+- mDNS does not cross routers, VLANs and guest Wi-Fi. Only one Elementum in a network can use the name.
+
 ## Security
 
 - Set a login (`-localLogin` / `-localPassword`) on any network you do not fully trust. Without credentials anyone who can reach the port can use it.

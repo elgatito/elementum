@@ -4,6 +4,7 @@ import (
 	"expvar"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -41,6 +42,7 @@ import (
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/util/ident"
 	"github.com/elgatito/elementum/util/ip"
+	"github.com/elgatito/elementum/util/mdns"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -392,6 +394,15 @@ func main() {
 	exit.Server = &http.Server{
 		Addr:    localAddress,
 		Handler: nil,
+	}
+
+	if config.Get().LocalDiscovery {
+		if host := config.Args.LocalHost; host == "localhost" || net.ParseIP(host).IsLoopback() {
+			log.Warningf("Not available at %s: the server listens only on %s", mdns.Name, host)
+		} else {
+			log.Infof("Web UI for the local network: http://%s:%d", mdns.Name, config.Args.LocalPort)
+			go mdns.Serve(host, s.Closer.C())
+		}
 	}
 
 	if err = exit.Server.ListenAndServe(); err != nil && err != http.ErrServerClosed {

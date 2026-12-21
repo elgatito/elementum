@@ -320,6 +320,7 @@ type Configuration struct {
 	CompletedRename     bool
 
 	LocalOnlyClient bool
+	LocalDiscovery  bool
 	LogLevel        int
 
 	ServerMode bool
@@ -910,6 +911,7 @@ func Reload() (ret *Configuration, err error) {
 		CompletedRename:     settings.ToBool("completed_rename"),
 
 		LocalOnlyClient: settings.ToBool("local_only_client"),
+		LocalDiscovery:  settings.ToBool("local_discovery"),
 		LogLevel:        settings.ToInt("log_level"),
 
 		ServerMode: serverMode,

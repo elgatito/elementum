@@ -28,6 +28,7 @@ require (
 	github.com/ncruces/go-dns v1.3.4
 	github.com/oapi-codegen/runtime v1.9.1
 	github.com/op/go-logging v0.0.0-20160315200505-970db520ece7
+	github.com/pion/mdns/v2 v2.2.2
 	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58
 	github.com/radovskyb/watcher v1.0.7
 	github.com/sanity-io/litter v1.5.8
@@ -93,6 +94,7 @@ require (
 	github.com/oasdiff/yaml3 v0.0.14 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/philhofer/fwd v1.2.1 // indirect
+	github.com/pion/logging v0.2.4 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/power-devops/perfstat v0.0.0-20260916203055-22a1a467d9f0 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
