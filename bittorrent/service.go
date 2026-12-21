@@ -829,8 +829,9 @@ func (s *Service) updateInterfaces(scanAll bool) {
 }
 
 func (s *Service) torrentSavePath(storage int) string {
-	// libtorrent 1.2 requires a non-empty save_path even for memory storage.
-	if storage == config.StorageMemory && s.config.DownloadPath == "" {
+	// libtorrent 1.2 requires a non-empty save_path even for memory storage. An unset folder is "." (see
+	// config.Reload): the daemon's working directory, so memory torrents get the temporary directory instead.
+	if storage == config.StorageMemory && (s.config.DownloadPath == "" || s.config.DownloadPath == ".") {
 		return s.config.TemporaryPath
 	}
 	return s.config.DownloadPath

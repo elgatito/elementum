@@ -604,6 +604,10 @@ func Reload() (ret *Configuration, err error) {
 	if Args.DownloadsPath != "" {
 		downloadPath = Args.DownloadsPath
 	}
+	if downloadPath == "" {
+		// Without Kodi an unset folder stays empty; Kodi's translation gives ".", which the "not set" checks test for.
+		downloadPath = "."
+	}
 
 	if downloadStorage != StorageMemory {
 		if downloadPath == "." {

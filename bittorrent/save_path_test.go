@@ -12,6 +12,13 @@ func TestTorrentSavePath(t *testing.T) {
 	if got := s.torrentSavePath(config.StorageFile); got != "" {
 		t.Fatalf("file storage unexpectedly redirected to %q", got)
 	}
+	s.config.DownloadPath = "." // an unset folder, as config.Reload leaves it
+	if got := s.torrentSavePath(config.StorageMemory); got != s.config.TemporaryPath {
+		t.Fatalf("memory storage with an unset folder: got %q, want the temporary directory", got)
+	}
+	if got := s.torrentSavePath(config.StorageFile); got != "." {
+		t.Fatalf("file storage unexpectedly redirected to %q", got)
+	}
 	s.config.DownloadPath = t.TempDir()
 	for _, storage := range []int{config.StorageFile, config.StorageMemory} {
 		if got := s.torrentSavePath(storage); got != s.config.DownloadPath {
