@@ -27,6 +27,15 @@ import (
 var (
 	movieRegexp = regexp.MustCompile(`^plugin://plugin.video.elementum.*/movie/\w+/(\d+)`)
 	showRegexp  = regexp.MustCompile(`^plugin://plugin.video.elementum.*/show/\w+/(\d+)/(\d+)/(\d+)`)
+
+	kodiScanRetry *time.Timer
+)
+
+const (
+	kodiScanCheckInterval = time.Minute
+	kodiScanRetryDelay    = 5 * time.Minute
+
+	kodiScanning = "Library.IsScanningVideo"
 )
 
 // RefreshOnScan is launched when scan is finished
@@ -48,11 +57,40 @@ func RefreshKodi() error {
 	l.Running.IsKodi = true
 	l.Pending.IsKodi = false
 	if xbmcHost, err := xbmc.GetLocalXBMCHost(); xbmcHost != nil && err == nil {
-		xbmcHost.VideoLibraryScan()
+		scanKodi(xbmcHost)
 	}
 	l.Running.IsKodi = false
 
 	return nil
+}
+
+// scanKodi asks Kodi to scan its library, and plans it again if the request did not reach Kodi,
+// ie. when it is turned off or asleep on another machine.
+func scanKodi(xbmcHost *xbmc.XBMCHost) {
+	if xbmcHost.VideoLibraryScan() != "OK" {
+		log.Warningf("Kodi did not accept a library scan, trying again in %s", kodiScanRetryDelay)
+		if kodiScanRetry != nil {
+			kodiScanRetry.Stop()
+		}
+		kodiScanRetry = time.AfterFunc(kodiScanRetryDelay, PlanKodiUpdate)
+	}
+}
+
+// checkKodiScan ends a Kodi scan which Kodi itself does not run anymore. The notification of its end is lost
+// if Kodi is closed during the scan or the network fails, and all library updates wait for it.
+func checkKodiScan() {
+	if !uid.Get().Running.IsKodi {
+		return
+	}
+	xbmcHost, _ := xbmc.GetLocalXBMCHost()
+	if xbmcHost == nil {
+		return
+	}
+	// No answer does not mean there is no scan
+	if scanning, ok := xbmcHost.InfoBooleans(kodiScanning)[kodiScanning]; ok && !scanning && uid.Get().Running.IsKodi {
+		log.Warning("Kodi is not scanning its library, but did not notify about the end of the scan")
+		RefreshOnScan()
+	}
 }
 
 // Refresh is updating library from Kodi

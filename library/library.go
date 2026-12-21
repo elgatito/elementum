@@ -204,6 +204,21 @@ func InitKodi() {
 		}()
 	}
 
+	// Not in the loop below, as an unreachable Kodi can hold the request up
+	go func() {
+		ticker := time.NewTicker(kodiScanCheckInterval)
+		defer ticker.Stop()
+		closing := closer.C()
+		for {
+			select {
+			case <-ticker.C:
+				checkKodiScan()
+			case <-closing:
+				return
+			}
+		}
+	}()
+
 	updateFrequency := max(1, config.Get().UpdateFrequency)
 	traktFrequency := max(1, config.Get().TraktSyncFrequencyMin)
 
@@ -241,7 +256,8 @@ func InitKodi() {
 				go Refresh()
 			}
 		case <-updateTicker.C:
-			if config.Get().UpdateFrequency > 0 && config.Get().LibraryEnabled && config.Get().LibrarySyncEnabled && config.Get().LibrarySyncPlaybackEnabled {
+			if config.Get().UpdateFrequency > 0 && config.Get().LibraryEnabled && config.Get().LibrarySyncEnabled {
+				// Waits for the end of playback, if synchronization is disabled during it
 				PlanKodiShowsUpdate()
 			}
 		case <-traktSyncTicker.C:
