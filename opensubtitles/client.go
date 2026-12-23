@@ -276,7 +276,7 @@ func DoDownload(id string) (*os.File, string, string, error) {
 	}
 	if _, errStat := os.Stat(subtitlesPath); errors.Is(errStat, os.ErrNotExist) {
 		if errMk := os.Mkdir(subtitlesPath, 0755); errMk != nil {
-			return nil, "", "", fmt.Errorf("Unable to create Subtitles folder")
+			return nil, "", "", fmt.Errorf("Unable to create Subtitles folder %q: %w", subtitlesPath, errMk)
 		}
 	}
 
