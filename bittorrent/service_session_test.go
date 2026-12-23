@@ -22,6 +22,35 @@ func testSettings(downloadLimit int) lt.SettingsPack {
 	return settings
 }
 
+// A session can start paused, or resume without opening any listeners.
+// Use an ephemeral port and the normal address selection, without discovery.
+func TestSessionListens(t *testing.T) {
+	s := &Service{config: &config.Configuration{ListenAutoDetectIP: true}}
+	s.q = NewQueue(s)
+	listen, outgoing, err := s.interfaceSettings(false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := testSettings(0)
+	setInterfaceSettings(settings, listen, outgoing)
+	if !s.setSessionSettings(settings) {
+		t.Fatal("session was not created")
+	}
+	defer s.CloseSession()
+	defer s.Closer.Set()
+
+	for range 100 {
+		if s.IsPaused() {
+			t.Fatal("session started paused")
+		}
+		if s.Session.IsListening() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("no listener for %v", listen)
+}
+
 func TestSessionReloadAndClose(t *testing.T) {
 	s := &Service{}
 	s.q = NewQueue(s)
@@ -140,8 +169,8 @@ func TestInterfaceSettingsKeepPort(t *testing.T) {
 	}
 
 	// Other listen settings take a port from their range
-	s.config = &config.Configuration{ListenPortMin: 7000, ListenPortMax: 7000}
-	if got, _, _ := s.interfaceSettings(false, false); !slices.Equal(got, []string{"0.0.0.0:7000"}) {
-		t.Errorf("got %v, want 0.0.0.0:7000", got)
+	s.config = &config.Configuration{ListenInterfaces: "127.0.0.1", ListenPortMin: 7000, ListenPortMax: 7000}
+	if got, _, _ := s.interfaceSettings(false, false); !slices.Equal(got, []string{"127.0.0.1:7000"}) {
+		t.Errorf("got %v, want 127.0.0.1:7000", got)
 	}
 }
