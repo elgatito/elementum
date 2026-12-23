@@ -605,11 +605,6 @@ func Reload() (ret *Configuration, err error) {
 	if Args.DownloadsPath != "" {
 		downloadPath = Args.DownloadsPath
 	}
-	if downloadPath == "" {
-		// Without Kodi an unset folder stays empty; Kodi's translation gives ".", which the "not set" checks test for.
-		downloadPath = "."
-	}
-
 	if downloadStorage != StorageMemory {
 		if downloadPath == "." {
 			err = fmt.Errorf("Can't continue because download path is empty")
@@ -1091,6 +1086,8 @@ func TranslatePath(xbmcHost *xbmc.XBMCHost, path string) string {
 // They differ only under WSL, where Kodi reports a Windows path.
 func translatePath(xbmcHost *xbmc.XBMCHost, path string) (kodi, local string) {
 	if xbmcHost == nil {
+		// Kodi translates an unset folder to ".", which the "not set" checks test for
+		path = filepath.Clean(path)
 		return path, path
 	}
 

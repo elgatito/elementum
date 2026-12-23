@@ -51,3 +51,12 @@ func TestWSLToWindowsPath(t *testing.T) {
 		}
 	}
 }
+
+// Without Kodi an unset folder must be ".", like Kodi gives it, or the "not set" checks miss it.
+func TestTranslatePathWithoutKodi(t *testing.T) {
+	for in, want := range map[string]string{"": ".", "/data/dl/": "/data/dl", "/data/dl": "/data/dl"} {
+		if kodi, local := translatePath(nil, in); kodi != want || local != want {
+			t.Errorf("translatePath(nil, %q) = %q, %q; want %q", in, kodi, local, want)
+		}
+	}
+}
