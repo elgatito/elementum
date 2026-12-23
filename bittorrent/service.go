@@ -648,6 +648,11 @@ func (s *Service) setSessionSettings(settings lt.SettingsPack) bool {
 	if old := s.PackSettings; old != nil {
 		defer lt.DeleteSettingsPack(old)
 	}
+	// Android 11+ denies the netlink bind used by libtorrent 1.2's IP
+	// notifier. The exception pauses the session before it starts listening.
+	if runtime.GOOS == "android" {
+		settings.SetBool("enable_ip_notifier", false)
+	}
 	s.PackSettings = settings
 
 	if s.SessionGlobal != nil {
@@ -2093,6 +2098,10 @@ func (s *Service) applyCustomSettings() {
 	customSettings := s.readCustomSettings()
 	s.applySettings(func(settings lt.SettingsPack) {
 		for k, v := range customSettings {
+			if runtime.GOOS == "android" && k == "enable_ip_notifier" && v == "true" {
+				log.Warningf("Ignoring enable_ip_notifier=true on Android")
+				continue
+			}
 			if v == "true" {
 				settings.SetBool(k, true)
 				log.Infof("Applying bool setting: %s=true", k)
@@ -2216,7 +2225,15 @@ func (s *Service) interfaceSettings(natPMP, scanAll bool) ([]string, []string, e
 	}
 
 	// Local IPs to map ports for, with the listen IP each belongs to
-	localIPs := localListenIPs(listenIPs)
+	localIPs, lookupErr := localListenIPs(listenIPs)
+	if runtime.GOOS == "android" && len(listenIPs) == 1 && listenIPs[0].Equal(net.IPv4zero) && errors.Is(lookupErr, os.ErrPermission) {
+		// libtorrent cannot expand 0.0.0.0 without the interface list.
+		// Ask the kernel for the source address without sending a packet.
+		if addr, err := ip.LocalIPFor("192.0.2.1"); err == nil && addr.To4().IsGlobalUnicast() {
+			listenIPs[0] = addr
+			localIPs = map[string]net.IP{addr.String(): addr}
+		}
+	}
 	if natPMP && s.config.ListenAutoDetectPort && !s.config.DisableNATPMP {
 		s.mapPorts(localIPs, scanAll)
 	}
@@ -2421,21 +2438,25 @@ func tryNatPort(nat *natpmp.Client, port int) (int, error) {
 }
 
 // localListenIPs gives the local IPs to map ports for, with the listen IP each belongs to:
-// a wildcard listen IP stands for all local VPN/LAN IPs
-func localListenIPs(listenIPs []net.IP) map[string]net.IP {
+// a wildcard listen IP stands for all local VPN/LAN IPs. Return its lookup error so
+// callers can distinguish denied enumeration from an empty list.
+func localListenIPs(listenIPs []net.IP) (map[string]net.IP, error) {
+	var lookupErr error
 	ret := map[string]net.IP{}
 	for _, listenIP := range listenIPs {
 		localIPs := []net.IP{listenIP}
 		if listenIP.Equal(net.IPv4zero) {
 			if ips, err := ip.VPNIPs(); err == nil && len(ips) > 0 {
 				localIPs = ips
+			} else {
+				lookupErr = err
 			}
 		}
 		for _, localIP := range localIPs {
 			ret[localIP.String()] = listenIP
 		}
 	}
-	return ret
+	return ret, lookupErr
 }
 
 func parseInterfaces(input string) ([]net.IP, error) {
