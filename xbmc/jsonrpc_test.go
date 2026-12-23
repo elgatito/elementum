@@ -1,8 +1,10 @@
 package xbmc
 
 import (
+	"net"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -59,5 +61,29 @@ func TestXBMCHostIgnoresIPFamily(t *testing.T) {
 	}
 	if len(XBMCHosts) != 2 {
 		t.Errorf("got %d hosts, want 2", len(XBMCHosts))
+	}
+}
+
+func TestJSONRPCHungKodi(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0") // accepts connections, never answers
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	oldPort, oldTimeout := XBMCJSONRPCPort, jsonRPCTimeout
+	defer func() { XBMCJSONRPCPort, jsonRPCTimeout = oldPort, oldTimeout }()
+	_, XBMCJSONRPCPort, _ = net.SplitHostPort(l.Addr().String())
+	jsonRPCTimeout = 50 * time.Millisecond
+
+	done := make(chan error, 1)
+	go func() { done <- XBMCHost{Host: "127.0.0.1"}.executeJSONRPC("JSONRPC.Ping", nil, nil) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("want an error from Kodi that does not answer")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("call to Kodi that does not answer never returns")
 	}
 }
