@@ -283,6 +283,7 @@ func TrackerListAction(media string, loc tracker.Location, add bool) gin.Handler
 func renderTraktMovies(ctx *gin.Context, movies []*trakt.Movies, total int, page int) {
 	defer perf.ScopeTimer()()
 
+	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 	hasNextPage := 0
 	if page > 0 {
 		resultsPerPage := config.Get().ResultsPerPage
@@ -339,7 +340,7 @@ func renderTraktMovies(ctx *gin.Context, movies []*trakt.Movies, total int, page
 			}
 
 			item.Path = contextPlayURL(thisURL, contextTitle, false)
-			setMovieItemProgress(item.Path, movieListing.Movie.IDs.TMDB)
+			setMovieItemProgress(xbmcHost, item.Path, movieListing.Movie.IDs.TMDB)
 
 			libraryActions := [][]string{
 				{contextLabel, fmt.Sprintf("PlayMedia(%s)", contextURL)},
@@ -1128,6 +1129,7 @@ func TraktAllReleases(ctx *gin.Context) {
 }
 
 func renderCalendarMovies(ctx *gin.Context, movies []*trakt.CalendarMovie, total int, page int, isDVD bool) {
+	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 	hasNextPage := 0
 	if page > 0 {
 		resultsPerPage := config.Get().ResultsPerPage
@@ -1213,7 +1215,7 @@ func renderCalendarMovies(ctx *gin.Context, movies []*trakt.CalendarMovie, total
 			}
 
 			item.Path = contextPlayURL(thisURL, contextTitle, false)
-			setMovieItemProgress(item.Path, movieListing.Movie.IDs.TMDB)
+			setMovieItemProgress(xbmcHost, item.Path, movieListing.Movie.IDs.TMDB)
 
 			libraryActions := [][]string{
 				{contextLabel, fmt.Sprintf("PlayMedia(%s)", contextURL)},
@@ -1283,6 +1285,7 @@ func renderCalendarMovies(ctx *gin.Context, movies []*trakt.CalendarMovie, total
 }
 
 func renderCalendarShows(ctx *gin.Context, shows []*trakt.CalendarShow, total int, page int) {
+	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 	hasNextPage := 0
 	if page > 0 {
 		resultsPerPage := config.Get().ResultsPerPage
@@ -1418,7 +1421,7 @@ func renderCalendarShows(ctx *gin.Context, shows []*trakt.CalendarShow, total in
 				itemPath = URLQuery(URLForXBMC("/search"), "q", fmt.Sprintf("%s %d %d", showOriginalName, epi.Number, epi.Season))
 			}
 			item.Path = itemPath
-			setEpisodeItemProgress(item.Path, showListing.Show.IDs.TMDB, seasonNumber, episodeNumber)
+			setEpisodeItemProgress(xbmcHost, item.Path, showListing.Show.IDs.TMDB, seasonNumber, episodeNumber)
 
 			// TODO: calendar show episodes, but libraryActions/watchlistAction/collectionAction are for shows, which might be confusing
 			libraryActions := [][]string{}
@@ -1491,6 +1494,7 @@ func renderCalendarShows(ctx *gin.Context, shows []*trakt.CalendarShow, total in
 }
 
 func renderProgressShows(ctx *gin.Context, shows []*trakt.ProgressShow, total int, page int) {
+	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 	language := config.Get().Language
 
 	colorDate := config.Get().TraktProgressColorDate
@@ -1601,7 +1605,7 @@ func renderProgressShows(ctx *gin.Context, shows []*trakt.ProgressShow, total in
 			}
 
 			item.Path = contextPlayURL(thisURL, contextTitle, false)
-			setEpisodeItemProgress(item.Path, showListing.Show.IDs.TMDB, seasonNumber, episodeNumber)
+			setEpisodeItemProgress(xbmcHost, item.Path, showListing.Show.IDs.TMDB, seasonNumber, episodeNumber)
 
 			libraryActions := [][]string{
 				{contextLabel, fmt.Sprintf("PlayMedia(%s)", contextURL)},

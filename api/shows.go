@@ -511,6 +511,7 @@ func ShowSeasons(ctx *gin.Context) {
 func ShowEpisodes(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
+	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 	showID, _ := strconv.Atoi(ctx.Params.ByName("showId"))
 	seasonParam := ctx.Params.ByName("season")
 	seasonNumber, _ := strconv.Atoi(seasonParam)
@@ -595,7 +596,7 @@ func ShowEpisodes(ctx *gin.Context) {
 				}
 
 				item.Path = contextPlayURL(thisURL, contextTitle, false)
-				setEpisodeItemProgress(item.Path, show.ID, seasonNumber, item.Info.Episode)
+				setEpisodeItemProgress(xbmcHost, item.Path, show.ID, seasonNumber, item.Info.Episode)
 
 				libraryActions := [][]string{
 					{contextLabel, fmt.Sprintf("PlayMedia(%s)", contextURL)},
@@ -633,10 +634,10 @@ func ShowEpisodes(ctx *gin.Context) {
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "episodes", filterListItems(episodes)))
 }
 
-func setEpisodeItemProgress(path string, showID, seasonNumber, episodeNumber int) {
+// setEpisodeItemProgress is setMovieItemProgress for an episode.
+func setEpisodeItemProgress(xbmcHost *xbmc.XBMCHost, path string, showID, seasonNumber, episodeNumber int) {
 	if ls, err := uid.GetShowByTMDB(showID); ls != nil && err == nil {
 		if le := ls.GetEpisode(seasonNumber, episodeNumber); le != nil && le.Resume != nil && le.Resume.Position > 0 {
-			xbmcHost, _ := xbmc.GetLocalXBMCHost()
 			if xbmcHost != nil {
 				log.Debugf("SetFileProgress: %s %d %d", path, int(le.Resume.Position), int(le.Resume.Total))
 				xbmcHost.SetFileProgress(path, int(le.Resume.Position), int(le.Resume.Total))

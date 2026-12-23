@@ -292,6 +292,8 @@ func CalendarMovies(ctx *gin.Context) {
 func renderMovies(ctx *gin.Context, movies tmdb.Movies, page int, total int, nameSort bool) {
 	defer perf.ScopeTimer()()
 
+	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
+
 	hasNextPage := 0
 	if page > 0 {
 		if page*config.Get().ResultsPerPage < total {
@@ -332,7 +334,7 @@ func renderMovies(ctx *gin.Context, movies tmdb.Movies, page int, total int, nam
 			}
 
 			item.Path = contextPlayURL(thisURL, contextTitle, false)
-			setMovieItemProgress(item.Path, movie.ID)
+			setMovieItemProgress(xbmcHost, item.Path, movie.ID)
 
 			tmdbID := strconv.Itoa(movie.ID)
 
@@ -407,14 +409,12 @@ func renderMovies(ctx *gin.Context, movies tmdb.Movies, page int, total int, nam
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "movies", filterListItems(items)))
 }
 
-func setMovieItemProgress(path string, movieID int) {
+// setMovieItemProgress saves the resume point in the Kodi that shows the item, it can be a remote one.
+func setMovieItemProgress(xbmcHost *xbmc.XBMCHost, path string, movieID int) {
 	if lm, err := uid.GetMovieByTMDB(movieID); lm != nil && lm.Resume != nil && lm.Resume.Position > 0 && err == nil {
-		if lm.Resume != nil {
-			xbmcHost, _ := xbmc.GetLocalXBMCHost()
-			if xbmcHost != nil {
-				log.Debugf("SetFileProgress: %s %d %d", path, int(lm.Resume.Position), int(lm.Resume.Total))
-				xbmcHost.SetFileProgress(path, int(lm.Resume.Position), int(lm.Resume.Total))
-			}
+		if xbmcHost != nil {
+			log.Debugf("SetFileProgress: %s %d %d", path, int(lm.Resume.Position), int(lm.Resume.Total))
+			xbmcHost.SetFileProgress(path, int(lm.Resume.Position), int(lm.Resume.Total))
 		}
 	}
 }

@@ -36,6 +36,10 @@ var (
 	// KodiCookie is a cookie (or query parameter), set by Web UI, with the connected Kodi host to use for its requests
 	KodiCookie = "kodi"
 
+	// jsonRPCTimeout limits a whole call to Kodi's JSON-RPC: a hung Kodi still accepts connections, but never
+	// answers. It is long, because reading a big library takes a while on slow devices.
+	jsonRPCTimeout = 2 * time.Minute
+
 	mu sync.RWMutex
 )
 
@@ -234,9 +238,14 @@ func GetXBMCHost(host string) (*XBMCHost, error) {
 }
 
 func (h XBMCHost) getJSONConnection() (net.Conn, error) {
-	return net.DialTimeout("tcp", net.JoinHostPort(h.Host, XBMCJSONRPCPort), time.Second*5)
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(h.Host, XBMCJSONRPCPort), time.Second*5)
+	if err != nil {
+		return nil, err
+	}
+	return conn, conn.SetDeadline(time.Now().Add(jsonRPCTimeout))
 }
 
+// getExJSONConnection sets no deadline: calls to the add-on include dialogs, which wait for the user.
 func (h XBMCHost) getExJSONConnection() (net.Conn, error) {
 	return net.DialTimeout("tcp", net.JoinHostPort(h.Host, XBMCExJSONRPCPort), time.Second*5)
 }
