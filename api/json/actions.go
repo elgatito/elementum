@@ -169,3 +169,46 @@ func setWatched(kind WatchedKind, b *WatchedRequest, watched bool) *failure {
 	}
 	return nil
 }
+
+func (Server) AddToWatchlist(c *gin.Context, media MediaParam, id TmdbIdParam) {
+	setTrackerListed(c, media, id, tracker.LocationWatchlist, true)
+}
+
+func (Server) RemoveFromWatchlist(c *gin.Context, media MediaParam, id TmdbIdParam) {
+	setTrackerListed(c, media, id, tracker.LocationWatchlist, false)
+}
+
+func (Server) AddToCollection(c *gin.Context, media MediaParam, id TmdbIdParam) {
+	setTrackerListed(c, media, id, tracker.LocationCollection, true)
+}
+
+func (Server) RemoveFromCollection(c *gin.Context, media MediaParam, id TmdbIdParam) {
+	setTrackerListed(c, media, id, tracker.LocationCollection, false)
+}
+
+func setTrackerListed(c *gin.Context, media MediaKind, id int, loc tracker.Location, add bool) {
+	mediaType, f := libraryArgs(media, id)
+	var p tracker.Provider
+	if f == nil {
+		p, f = activeTracker()
+	}
+	if f != nil {
+		fail(c, f)
+		return
+	}
+	item, kind := &tracker.Item{Type: tracker.MovieType, IDs: tracker.IDs{TMDB: id}}, uid.MovieType
+	containers := map[tracker.Location]uid.ContainerType{tracker.LocationWatchlist: uid.WatchlistedMoviesContainer, tracker.LocationCollection: uid.CollectedMoviesContainer}
+	if mediaType == library.ShowType {
+		item.Type, kind = tracker.ShowType, uid.ShowType
+		containers = map[tracker.Location]uid.ContainerType{tracker.LocationWatchlist: uid.WatchlistedShowsContainer, tracker.LocationCollection: uid.CollectedShowsContainer}
+	}
+	if err := library.SetTrackerListed(item, loc, add); err != nil {
+		fail(c, trackerFailure(p, err))
+		return
+	}
+	// Before the first sync the containers are empty and the flags unknown; one item would make the others look unlisted.
+	if syncKnown() {
+		uid.SetInContainer(containers[loc], kind, id, add)
+	}
+	c.Status(http.StatusNoContent)
+}

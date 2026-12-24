@@ -125,8 +125,8 @@ Elementum's dialogs, notifications, confirmations, lists, text prompts and progr
 - `GET /api/ui/events?client_id=...` is a long-poll: it returns as soon as an event is queued, or `204` after `wait` seconds. Pass the last `seq` as `since` on the next call.
 - `POST /api/ui/requests/{id}` answers a question (`yes`, `selected`, `text`) or cancels it / a progress dialog.
 - A question goes to every connected client and the first answer wins (`410` for the others). Elementum asks Kodi only when no client is connected.
-- The Web UI uses the same calls outside `/api`, where its Basic auth login applies: `GET /webui/events` and `POST /webui/requests/{id}`. Every request of a Web UI tab carries `X-Elementum-UI-Client: <client_id>`, so the dialogs of its own actions go to that tab (to Kodi when the tab is gone). Other questions go to an app first, then Kodi, and to the Web UI only when neither is there. Toasts go to everyone.
-- `GET /webui/settings` returns the add-on's settings.xml with the current values (passwords and keys are never sent) and `POST /webui/settings` (`{"values": {"id": "value"}}`) saves them where Elementum reads them: in Kodi with one add-on call (`SetSettings`, no reload per key), or in the settings file. Elementum reloads after saving. Settings buttons run their add-on route, so their dialogs come to the Web UI tab.
+- The Web UI (built from [elementum-tv](https://github.com/ElementumOrg/elementum-tv), the TV app) uses the whole JSON API under `/webui` instead of `/api`: the same calls, but behind the browser's Basic auth login and refused to other web sites. Every request of a Web UI tab carries `X-Elementum-UI-Client: <client_id>`, so the dialogs of its own actions go to that tab (to Kodi when the tab is gone). Other questions go to an app first, then Kodi, and to the Web UI only when neither is there. Toasts go to everyone.
+- `GET /api/settings` returns the add-on's settings.xml with the current values (passwords and keys are never sent) and `PUT /api/settings` (`{"values": {"id": "value"}}`) saves them where Elementum reads them: in Kodi with one add-on call (`SetSettings`, no reload per key), or in the settings file. Elementum reloads after saving. `POST /api/settings/action` runs a settings button; its dialogs come to the client in `client_id`.
 - Texts are translated on the server, into the client's `lang`. The translations are built into the binary (the addon's strings, fetched by `make bundle`), so they are there without the addon; when the addon folder is present its own files are used.
 
 ## Settings from a file
@@ -153,7 +153,7 @@ With "Make Elementum available at elementum.local in the local network" (setting
 ## Security
 
 - Set a login (`-localLogin` / `-localPassword`) on any network you do not fully trust. Without credentials anyone who can reach the port can use it.
-- Browsers may call the JSON API (`/api`) from any origin (CORS), as apps need. The other routes (Kodi's and the Web UI) refuse requests a browser makes for another web site (`Sec-Fetch-Site: cross-site`, or an `Origin` of another host), so a page you visit cannot trigger `/shutdown` or `/playuri` through your browser.
+- Browsers may call the JSON API (`/api`) from any origin (CORS), as apps need, except `/api/settings`, which only TV apps and clients that are not web pages may. The other routes (Kodi's and the Web UI) refuse requests a browser makes for another web site (`Sec-Fetch-Site: cross-site`, or an `Origin` of another host), so a page you visit cannot trigger `/shutdown` or `/playuri` through your browser.
 - `/files/` has no login at all.
 - UI notifications sent to HTTP clients can contain file paths or URLs from error messages.
 - The settings file holds tokens and passwords: keep it private (it is created `0600`), and do not share it.

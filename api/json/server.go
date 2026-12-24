@@ -22,6 +22,9 @@ import (
 
 var log = logging.MustGetLogger("jsonapi")
 
+// routes is the whole engine, for the add-on routes that settings buttons run.
+var routes http.Handler
+
 var (
 	//go:embed openapi.yaml
 	spec []byte
@@ -34,7 +37,7 @@ type Server struct{}
 
 // Register mounts /api, the spec and /api/docs on the engine. Playback runs its torrents on s.
 func Register(r *gin.Engine, s *bittorrent.Service) {
-	sessions.bts = s
+	sessions.bts, routes = s, r
 	r.GET("/api/docs", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", docs) })
 	r.GET("/api/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml", spec) })
 
@@ -53,6 +56,8 @@ func Register(r *gin.Engine, s *bittorrent.Service) {
 		abort(c, status, ErrorCodeBadRequest, err.Error())
 	}
 	RegisterHandlersWithOptions(group, Server{}, GinServerOptions{ErrorHandler: paramError})
+	// The Web UI's copy, outside /api: the login the browser has for /web applies there, and other web sites are refused.
+	RegisterHandlersWithOptions(r.Group("/webui", recovery), webUI{}, GinServerOptions{ErrorHandler: paramError})
 	// OpenAPI 3.0 can't declare HEAD; the stream handler serves it like GET (players probe with it).
 	w := &ServerInterfaceWrapper{Handler: Server{}, ErrorHandler: paramError}
 	group.HEAD("/stream/:id/:file_index", w.GetStream)

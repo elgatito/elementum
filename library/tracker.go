@@ -13,6 +13,7 @@ import (
 
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/tracker"
@@ -982,6 +983,33 @@ func watchedToItems(watched []*tracker.WatchedItem) []*tracker.Item {
 		}
 	}
 	return ret
+}
+
+// SetTrackerListed adds a movie or show to the active tracker's watchlist or collection, or removes it, and drops the
+// cached copies of that list.
+func SetTrackerListed(item *tracker.Item, loc tracker.Location, add bool) error {
+	p := tracker.Active()
+	if p == nil {
+		return tracker.ErrNotAuthorized
+	}
+	change := p.Remove
+	if add {
+		change = p.Add
+	}
+	if err := change(loc, "", []*tracker.Item{item}); err != nil {
+		return err
+	}
+	list, media := "watchlist", "movies"
+	if loc == tracker.LocationCollection {
+		list = "collection"
+	}
+	if item.Type == tracker.ShowType {
+		media = "shows"
+	}
+	for _, prefix := range []string{"com.trakt." + list + "." + media, "com.trakt." + media + "." + list, "page."} {
+		database.GetCache().DeleteWithPrefix(database.CommonBucket, []byte(prefix))
+	}
+	return nil
 }
 
 // SyncTracker mirrors a library add or removal of a movie (MovieType) or a show to the tracker location

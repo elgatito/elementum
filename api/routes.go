@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -81,7 +82,7 @@ func CORS() gin.HandlerFunc {
 // requests are same-origin, and Kodi, players and scripts send no such headers, so they all pass.
 func SameSite() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if isAPI(c.Request.URL.Path) || !crossSite(c.Request) {
+		if openToSites(c.Request) || !crossSite(c.Request) {
 			c.Next()
 			return
 		}
@@ -89,6 +90,19 @@ func SameSite() gin.HandlerFunc {
 		c.AbortWithStatus(http.StatusForbidden)
 	}
 }
+
+// openToSites reports whether pages of other web sites may make the request: the JSON API is for other apps, but its
+// settings only for the TV apps. Their pages are local files, so their Origin names no host, like a sandboxed page's;
+// a page cannot fake the TV's User-Agent.
+func openToSites(r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, "/api/settings") {
+		return isAPI(r.URL.Path)
+	}
+	u, err := url.Parse(r.Header.Get("Origin"))
+	return err == nil && u.Host == "" && tvRe.MatchString(r.UserAgent())
+}
+
+var tvRe = regexp.MustCompile(`Tizen|Web0S|webOS`)
 
 // crossSite reports whether a browser made the request for a page of another site. Browsers tell it with
 // Sec-Fetch-Site; older ones only with an Origin of another host.
@@ -151,9 +165,6 @@ func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer
 	r.GET("/settings/:addon", Settings)
 	r.GET("/status", Status(s))
 	r.GET("/kodis", KodiHosts)
-	jsonapi.RegisterWebUI(r)
-	r.GET("/webui/settings", WebUISettings)
-	r.POST("/webui/settings", SaveWebUISettings(s))
 	r.GET("/providericon/:id", ProviderIcon)
 
 	r.Any("/info", s.ClientInfo)

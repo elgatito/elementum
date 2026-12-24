@@ -16,6 +16,8 @@ func TestSameSiteAndCORS(t *testing.T) {
 	r.GET("/shutdown", ok)
 	r.GET("/web/", ok)
 	r.GET("/api/system/info", ok)
+	r.GET("/api/settings", ok)
+	r.GET("/webui/torrents", ok)
 
 	call := func(method, path string, headers map[string]string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, nil)
@@ -41,6 +43,11 @@ func TestSameSiteAndCORS(t *testing.T) {
 		"an old browser on the same host":          {"/shutdown", map[string]string{"Origin": "http://192.168.1.10:65220"}, http.StatusOK},
 		"a sandboxed page":                         {"/shutdown", map[string]string{"Origin": "null"}, http.StatusForbidden},
 		"the JSON API is for other apps":           {"/api/system/info", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "file://"}, http.StatusOK},
+		"the Web UI's copy of the API is not":      {"/webui/torrents", map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		"settings are not for other web sites":     {"/api/settings", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, http.StatusForbidden},
+		"nor for a sandboxed page":                 {"/api/settings", map[string]string{"Origin": "null", "User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"}, http.StatusForbidden},
+		"nor for a web page on a TV":               {"/api/settings", map[string]string{"Origin": "https://evil.example", "User-Agent": "Mozilla/5.0 (SMART-TV; Tizen 6.0)"}, http.StatusForbidden},
+		"but for the TV app":                       {"/api/settings", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "file://", "User-Agent": "Mozilla/5.0 (SMART-TV; Tizen 6.0)"}, http.StatusOK},
 	} {
 		if w := call(http.MethodGet, c.path, c.headers); w.Code != c.want {
 			t.Errorf("%s: %d, want %d", name, w.Code, c.want)

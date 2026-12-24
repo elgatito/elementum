@@ -35,6 +35,16 @@ func TestToTorrent(t *testing.T) {
 	}
 }
 
+func TestToTorrentRatios(t *testing.T) {
+	got := toTorrent(torrentInfo{percent: 100, stats: torrentStats{downloaded: 100, uploaded: 150, seedsTotal: 9, peersTotal: 8, activeSeconds: 300, finishedSeconds: 200}})
+	if got.Ratio != 1.5 || got.TimeRatio != 2 || got.SeedingTimeS != 200 || got.SeedsTotal != 9 || got.PeersTotal != 8 {
+		t.Fatalf("%+v", got)
+	}
+	if n := toTorrent(torrentInfo{}); n.Ratio != 0 || n.TimeRatio != 0 { // no division by zero
+		t.Fatalf("%+v", n)
+	}
+}
+
 func TestTorrentStatesMatchStatusConstants(t *testing.T) {
 	want := map[int]TorrentState{
 		bittorrent.StatusQueued: TorrentStateQueued, bittorrent.StatusChecking: TorrentStateChecking, bittorrent.StatusFinding: TorrentStateFinding,

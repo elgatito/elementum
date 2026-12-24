@@ -244,6 +244,54 @@ func TestTrackerTokenRevoked(t *testing.T) {
 	}
 }
 
+// listTracker records the changes of its lists.
+type listTracker struct {
+	fakeTracker
+	calls *[]string
+}
+
+func (l listTracker) Add(loc tracker.Location, _ string, i []*tracker.Item) error {
+	*l.calls = append(*l.calls, fmt.Sprint("add ", loc, i[0].Type, i[0].IDs.TMDB))
+	return nil
+}
+
+func (l listTracker) Remove(loc tracker.Location, _ string, i []*tracker.Item) error {
+	if loc == tracker.LocationCollection {
+		return tracker.ErrUnsupported
+	}
+	*l.calls = append(*l.calls, fmt.Sprint("remove ", loc, i[0].Type, i[0].IDs.TMDB))
+	return nil
+}
+
+func TestTrackerListChanges(t *testing.T) {
+	setCreds(t, "", "")
+	calls := []string{}
+	useTracker(t, listTracker{fakeTracker{authorized: true}, &calls})
+	for _, c := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodPost, "/api/tracker/movies/watchlist/11", http.StatusNoContent},
+		{http.MethodDelete, "/api/tracker/shows/watchlist/12", http.StatusNoContent},
+		{http.MethodPost, "/webui/tracker/shows/collection/13", http.StatusNoContent},
+		{http.MethodDelete, "/api/tracker/movies/collection/14", http.StatusConflict},
+		{http.MethodPost, "/api/tracker/movies/watchlist/0", http.StatusBadRequest},
+		{http.MethodPost, "/api/tracker/people/watchlist/1", http.StatusBadRequest},
+	} {
+		if w := do(newEngine(), request{method: c.method, path: c.path}); w.Code != c.want {
+			t.Errorf("%s %s: status %d: %s", c.method, c.path, w.Code, w.Body)
+		}
+	}
+	want := []string{
+		fmt.Sprint("add ", tracker.LocationWatchlist, tracker.MovieType, 11),
+		fmt.Sprint("remove ", tracker.LocationWatchlist, tracker.ShowType, 12),
+		fmt.Sprint("add ", tracker.LocationCollection, tracker.ShowType, 13),
+	}
+	if !reflect.DeepEqual(calls, want) {
+		t.Errorf("calls = %v, want %v", calls, want)
+	}
+}
+
 func TestTrackerNotLinked(t *testing.T) {
 	setCreds(t, "", "")
 	useTracker(t, fakeTracker{authorized: false})

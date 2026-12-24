@@ -29,6 +29,7 @@ tags:
   - name: torrents
   - name: people
   - name: providers
+  - name: settings
   - name: ui
 
 paths:
@@ -401,6 +402,62 @@ paths:
         "409": { $ref: "#/components/responses/TrackerUnavailable" }
         default: { $ref: "#/components/responses/Error" }
 
+  /tracker/{media}/watchlist/{tmdb_id}:
+    post:
+      tags: [tracker]
+      operationId: addToWatchlist
+      summary: Add a movie or show to the linked tracker's watchlist
+      parameters:
+        - $ref: "#/components/parameters/MediaParam"
+        - $ref: "#/components/parameters/TmdbIdParam"
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/TrackerUnavailable" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [tracker]
+      operationId: removeFromWatchlist
+      summary: Remove a movie or show from the linked tracker's watchlist
+      parameters:
+        - $ref: "#/components/parameters/MediaParam"
+        - $ref: "#/components/parameters/TmdbIdParam"
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/TrackerUnavailable" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /tracker/{media}/collection/{tmdb_id}:
+    post:
+      tags: [tracker]
+      operationId: addToCollection
+      summary: Add a movie or show to the linked tracker's collection
+      parameters:
+        - $ref: "#/components/parameters/MediaParam"
+        - $ref: "#/components/parameters/TmdbIdParam"
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/TrackerUnavailable" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [tracker]
+      operationId: removeFromCollection
+      summary: Remove a movie or show from the linked tracker's collection
+      parameters:
+        - $ref: "#/components/parameters/MediaParam"
+        - $ref: "#/components/parameters/TmdbIdParam"
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/TrackerUnavailable" }
+        default: { $ref: "#/components/responses/Error" }
+
   /tracker/shows/progress:
     get:
       tags: [tracker]
@@ -586,6 +643,68 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Torrent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /torrents/pause:
+    post:
+      tags: [torrents]
+      operationId: pauseAllTorrents
+      summary: Pause all torrents
+      responses:
+        "204": { description: Done }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /torrents/resume:
+    post:
+      tags: [torrents]
+      operationId: resumeAllTorrents
+      summary: Resume all torrents, except those paused one by one
+      responses:
+        "204": { description: Done }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /torrents/{info_hash}/files:
+    get:
+      tags: [torrents]
+      operationId: listTorrentFiles
+      summary: Files of a torrent, by path
+      parameters:
+        - $ref: "#/components/parameters/InfoHashParam"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TorrentFiles" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /torrents/{info_hash}/files/{index}:
+    put:
+      tags: [torrents]
+      operationId: setTorrentFile
+      summary: Download a file or not
+      description: libtorrent applies it a moment later; until then the list may still show the previous state.
+      parameters:
+        - $ref: "#/components/parameters/InfoHashParam"
+        - name: index
+          in: path
+          required: true
+          schema: { type: integer, minimum: 0 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TorrentFileChange" }
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         default: { $ref: "#/components/responses/Error" }
 
   /torrents/{info_hash}/pause:
@@ -813,6 +932,67 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /settings:
+    get:
+      tags: [settings]
+      operationId: getSettings
+      summary: Elementum's settings, by category, with their current values
+      description: |
+        The add-on's settings.xml, with labels in `lang`. Passwords and keys are never sent: `secret` settings only say
+        `has_value`. Browsers may call `/settings` only for Elementum's own Web UI and the TV apps, not for other web sites.
+      parameters:
+        - $ref: "#/components/parameters/LangParam"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Settings" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [settings]
+      operationId: saveSettings
+      summary: Change settings
+      description: |
+        Saves them where Elementum reads its settings (`source`), all or none, and reloads Elementum once.
+      parameters:
+        - $ref: "#/components/parameters/LangParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SettingsChange" }
+      responses:
+        "200":
+          description: The settings after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Settings" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /settings/action:
+    post:
+      tags: [settings]
+      operationId: runSettingAction
+      summary: Run a settings button
+      description: |
+        `action` is the one of an `action` setting. The call returns when the action is over, so keep polling
+        `/ui/events`: its questions go to `client_id` only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SettingAction" }
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
 
   /ui/events:
@@ -1666,9 +1846,70 @@ components:
       type: string
       enum: [all, movies, shows]
       description: The searches the provider is used for.
+    Settings:
+      type: object
+      required: [source, categories]
+      properties:
+        source: { type: string, enum: [kodi, file], description: Where they are saved. }
+        categories: { type: array, items: { $ref: "#/components/schemas/SettingsCategory" } }
+    SettingsCategory:
+      type: object
+      required: [label, settings]
+      properties:
+        label: { type: string }
+        settings: { type: array, items: { $ref: "#/components/schemas/Setting" } }
+    Setting:
+      type: object
+      required: [type, label, value]
+      properties:
+        id: { type: string, description: Missing for separators. }
+        type: { type: string, description: "Kodi's: bool, enum, select, number, slider, text, folder, action, sep, lsep." }
+        label: { type: string }
+        value: { type: string, description: "Kodi's text form: true, false, a number, the option's index (`enum`) or the option (`select`)." }
+        default: { type: string }
+        options: { type: array, items: { type: string }, description: "Of an `enum` or a `select`." }
+        option: { type: string, description: "Kodi's `option`, e.g. `percent`." }
+        range: { type: string, description: "Of a `slider`: minimum, step, maximum.", example: "0,1,100" }
+        action: { type: string, description: "Of an `action`: what to send to `/settings/action`." }
+        visible: { type: string, description: "Condition: terms `[!]eq|gt|lt(id,value)`, joined by `+` (and) or `|` (or)." }
+        enable: { type: string, description: "Condition, like `visible`; `false` makes a text a note." }
+        subsetting: { type: boolean }
+        secret: { type: boolean }
+        has_value: { type: boolean, description: A secret is set. }
+    SettingsChange:
+      type: object
+      required: [values]
+      properties:
+        values: { type: object, additionalProperties: { type: string }, description: "Changed values by setting id, in the form of `Setting.value`." }
+    SettingAction:
+      type: object
+      required: [client_id, action]
+      properties:
+        client_id: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }
+        action: { type: string, example: /cmd/clear_page_cache }
+
+    TorrentFiles:
+      type: object
+      required: [switchable, files]
+      properties:
+        switchable: { type: boolean, description: "False with memory storage, which downloads only what is played." }
+        files: { type: array, items: { $ref: "#/components/schemas/TorrentFile" } }
+    TorrentFile:
+      type: object
+      required: [index, path, size_bytes, download]
+      properties:
+        index: { type: integer }
+        path: { type: string, example: "Sintel/Sintel.mp4" }
+        size_bytes: { type: integer, format: int64 }
+        download: { type: boolean }
+    TorrentFileChange:
+      type: object
+      required: [download]
+      properties:
+        download: { type: boolean }
     Torrent:
       type: object
-      required: [info_hash, name, size_bytes, progress, download_rate, upload_rate, seeds, peers, state, paused, added_at, has_player]
+      required: [info_hash, name, size_bytes, progress, download_rate, upload_rate, seeds, peers, state, paused, added_at, has_player, downloaded_bytes, uploaded_bytes, ratio, time_ratio, seeding_time_s, seeds_total, peers_total]
       properties:
         info_hash: { type: string, description: Lower-case., example: "08ada5a7a6183aae1e09d831df6748d566095a10" }
         name: { type: string, example: Sintel }
@@ -1676,8 +1917,15 @@ components:
         progress: { type: number, format: double, minimum: 0, maximum: 1 }
         download_rate: { type: integer, description: Bytes per second. }
         upload_rate: { type: integer, description: Bytes per second. }
-        seeds: { type: integer }
-        peers: { type: integer }
+        seeds: { type: integer, description: Connected. }
+        peers: { type: integer, description: Connected. }
+        seeds_total: { type: integer, description: Known. }
+        peers_total: { type: integer, description: Known. }
+        downloaded_bytes: { type: integer, format: int64, description: Over all sessions. }
+        uploaded_bytes: { type: integer, format: int64, description: Over all sessions. }
+        ratio: { type: number, format: double, description: Uploaded to downloaded. }
+        time_ratio: { type: number, format: double, description: Time finished to time downloading. }
+        seeding_time_s: { type: integer }
         state: { $ref: "#/components/schemas/TorrentState" }
         paused: { type: boolean, description: "True when the torrent is paused, also by Kodi's session-wide pause (then `state` is `paused` too). Resuming a torrent lifts that session pause." }
         added_at: { type: integer, format: int64, description: Unix seconds. }

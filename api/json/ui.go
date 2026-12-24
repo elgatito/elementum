@@ -21,16 +21,6 @@ type webUI struct{ Server }
 
 func (webUI) GetUiEvents(c *gin.Context, p GetUiEventsParams) { getUiEvents(c, p, ui.Default.PollWeb) }
 
-// RegisterWebUI mounts the UI events of the Web UI on r: the same calls as /api/ui, outside /api, so the Basic
-// auth login the browser already has for the Web UI applies.
-func RegisterWebUI(r gin.IRoutes) {
-	w := &ServerInterfaceWrapper{Handler: webUI{}, ErrorHandler: func(c *gin.Context, err error, status int) {
-		abort(c, status, ErrorCodeBadRequest, err.Error())
-	}}
-	r.GET("/webui/events", w.GetUiEvents)
-	r.POST("/webui/requests/:id", w.AnswerUiRequest)
-}
-
 type pollFunc func(ctx context.Context, id string, since *int64, wait time.Duration) []ui.Event
 
 func getUiEvents(c *gin.Context, p GetUiEventsParams, poll pollFunc) {

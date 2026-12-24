@@ -104,3 +104,19 @@ func InContainer(c ContainerType, t MediaItemType, tmdbID int) bool {
 	defer container.Mu.RUnlock()
 	return container.HasWithType(t, TMDBScraper, tmdbID)
 }
+
+// SetInContainer marks a movie or show as listed or not, until the next tracker sync refills the container.
+func SetInContainer(c ContainerType, t MediaItemType, tmdbID int, listed bool) {
+	container := Get().GetContainer(c)
+	if container == nil {
+		return
+	}
+	container.Mu.Lock()
+	defer container.Mu.Unlock()
+	if listed {
+		container.Add(t, &UniqueIDs{TMDB: tmdbID})
+		return
+	}
+	_, key, _ := container.GetKeys(t, 0, tmdbID, "")
+	delete(container.Items, key)
+}

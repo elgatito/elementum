@@ -213,6 +213,24 @@ func (e SearchType) Valid() bool {
 	}
 }
 
+// Defines values for SettingsSource.
+const (
+	SettingsSourceFile SettingsSource = "file"
+	SettingsSourceKodi SettingsSource = "kodi"
+)
+
+// Valid indicates whether the value is a known member of the SettingsSource enum.
+func (e SettingsSource) Valid() bool {
+	switch e {
+	case SettingsSourceFile:
+		return true
+	case SettingsSourceKodi:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ShowListName.
 const (
 	ShowListNameByGenre  ShowListName = "by_genre"
@@ -1113,6 +1131,75 @@ type SeasonSummary struct {
 	WatchedEpisodes *int `json:"watched_episodes,omitempty"`
 }
 
+// Setting defines model for Setting.
+type Setting struct {
+	// Action Of an `action`: what to send to `/settings/action`.
+	Action  *string `json:"action,omitempty"`
+	Default *string `json:"default,omitempty"`
+
+	// Enable Condition, like `visible`; `false` makes a text a note.
+	Enable *string `json:"enable,omitempty"`
+
+	// HasValue A secret is set.
+	HasValue *bool `json:"has_value,omitempty"`
+
+	// Id Missing for separators.
+	Id    *string `json:"id,omitempty"`
+	Label string  `json:"label"`
+
+	// Option Kodi's `option`, e.g. `percent`.
+	Option *string `json:"option,omitempty"`
+
+	// Options Of an `enum` or a `select`.
+	Options *[]string `json:"options,omitempty"`
+
+	// Range Of a `slider`: minimum, step, maximum.
+	//
+	// Example: 0,1,100
+	Range      *string `json:"range,omitempty"`
+	Secret     *bool   `json:"secret,omitempty"`
+	Subsetting *bool   `json:"subsetting,omitempty"`
+
+	// Type Kodi's: bool, enum, select, number, slider, text, folder, action, sep, lsep.
+	Type string `json:"type"`
+
+	// Value Kodi's text form: true, false, a number, the option's index (`enum`) or the option (`select`).
+	Value string `json:"value"`
+
+	// Visible Condition: terms `[!]eq|gt|lt(id,value)`, joined by `+` (and) or `|` (or).
+	Visible *string `json:"visible,omitempty"`
+}
+
+// SettingAction defines model for SettingAction.
+type SettingAction struct {
+	// Action Example: /cmd/clear_page_cache
+	Action   string `json:"action"`
+	ClientId string `json:"client_id"`
+}
+
+// Settings defines model for Settings.
+type Settings struct {
+	Categories []SettingsCategory `json:"categories"`
+
+	// Source Where they are saved.
+	Source SettingsSource `json:"source"`
+}
+
+// SettingsSource Where they are saved.
+type SettingsSource string
+
+// SettingsCategory defines model for SettingsCategory.
+type SettingsCategory struct {
+	Label    string    `json:"label"`
+	Settings []Setting `json:"settings"`
+}
+
+// SettingsChange defines model for SettingsChange.
+type SettingsChange struct {
+	// Values Changed values by setting id, in the form of `Setting.value`.
+	Values map[string]string `json:"values"`
+}
+
 // ShowDetails defines model for ShowDetails.
 type ShowDetails struct {
 	// Backdrop Example: https://image.tmdb.org/t/p/w1280/fNG7i7RqMErkcqhohV2a6cV1Ehy.jpg
@@ -1280,6 +1367,9 @@ type Torrent struct {
 	// DownloadRate Bytes per second.
 	DownloadRate int `json:"download_rate"`
 
+	// DownloadedBytes Over all sessions.
+	DownloadedBytes int64 `json:"downloaded_bytes"`
+
 	// Episode Episodes only, when known.
 	Episode *int `json:"episode,omitempty"`
 
@@ -1298,27 +1388,70 @@ type Torrent struct {
 	Name string `json:"name"`
 
 	// Paused True when the torrent is paused, also by Kodi's session-wide pause (then `state` is `paused` too). Resuming a torrent lifts that session pause.
-	Paused   bool    `json:"paused"`
-	Peers    int     `json:"peers"`
-	Progress float64 `json:"progress"`
+	Paused bool `json:"paused"`
+
+	// Peers Connected.
+	Peers int `json:"peers"`
+
+	// PeersTotal Known.
+	PeersTotal int     `json:"peers_total"`
+	Progress   float64 `json:"progress"`
+
+	// Ratio Uploaded to downloaded.
+	Ratio float64 `json:"ratio"`
 
 	// Season Episodes only; 0 is specials.
-	Season *int `json:"season,omitempty"`
-	Seeds  int  `json:"seeds"`
+	Season       *int `json:"season,omitempty"`
+	SeedingTimeS int  `json:"seeding_time_s"`
+
+	// Seeds Connected.
+	Seeds int `json:"seeds"`
+
+	// SeedsTotal Known.
+	SeedsTotal int `json:"seeds_total"`
 
 	// SizeBytes 0 until the metadata is in.
 	SizeBytes int64        `json:"size_bytes"`
 	State     TorrentState `json:"state"`
+
+	// TimeRatio Time finished to time downloading.
+	TimeRatio float64 `json:"time_ratio"`
 
 	// TmdbId Set when Elementum knows what the torrent is for. For an episode it is the show's id.
 	TmdbId *int `json:"tmdb_id,omitempty"`
 
 	// UploadRate Bytes per second.
 	UploadRate int `json:"upload_rate"`
+
+	// UploadedBytes Over all sessions.
+	UploadedBytes int64 `json:"uploaded_bytes"`
 }
 
 // TorrentMediaType Set together with tmdb_id.
 type TorrentMediaType string
+
+// TorrentFile defines model for TorrentFile.
+type TorrentFile struct {
+	Download bool `json:"download"`
+	Index    int  `json:"index"`
+
+	// Path Example: Sintel/Sintel.mp4
+	Path      string `json:"path"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+// TorrentFileChange defines model for TorrentFileChange.
+type TorrentFileChange struct {
+	Download bool `json:"download"`
+}
+
+// TorrentFiles defines model for TorrentFiles.
+type TorrentFiles struct {
+	Files []TorrentFile `json:"files"`
+
+	// Switchable False with memory storage, which downloads only what is played.
+	Switchable bool `json:"switchable"`
+}
 
 // TorrentState defines model for TorrentState.
 type TorrentState string
@@ -1654,6 +1787,22 @@ type SearchParams struct {
 	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
 }
 
+// GetSettingsParams defines parameters for GetSettings.
+type GetSettingsParams struct {
+	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
+	// Images, logos and videos are also requested in this language first, then Elementum's second
+	// language, English, and no language.
+	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+}
+
+// SaveSettingsParams defines parameters for SaveSettings.
+type SaveSettingsParams struct {
+	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
+	// Images, logos and videos are also requested in this language first, then Elementum's second
+	// language, English, and no language.
+	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+}
+
 // ListShowGenresParams defines parameters for ListShowGenres.
 type ListShowGenresParams struct {
 	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
@@ -1805,6 +1954,15 @@ type UpdateProviderOptionJSONRequestBody UpdateProviderOptionJSONBody
 // UpdateProviderJSONRequestBody defines body for UpdateProvider for application/json ContentType.
 type UpdateProviderJSONRequestBody = ProviderSettings
 
+// SaveSettingsJSONRequestBody defines body for SaveSettings for application/json ContentType.
+type SaveSettingsJSONRequestBody = SettingsChange
+
+// RunSettingActionJSONRequestBody defines body for RunSettingAction for application/json ContentType.
+type RunSettingActionJSONRequestBody = SettingAction
+
+// SetTorrentFileJSONRequestBody defines body for SetTorrentFile for application/json ContentType.
+type SetTorrentFileJSONRequestBody = TorrentFileChange
+
 // AnswerUiRequestJSONRequestBody defines body for AnswerUiRequest for application/json ContentType.
 type AnswerUiRequestJSONRequestBody = UIAnswer
 
@@ -1885,6 +2043,15 @@ type ServerInterface interface {
 	// Search Search TMDB movies or shows
 	// (GET /search)
 	Search(c *gin.Context, params SearchParams)
+	// GetSettings Elementum's settings, by category, with their current values
+	// (GET /settings)
+	GetSettings(c *gin.Context, params GetSettingsParams)
+	// SaveSettings Change settings
+	// (PUT /settings)
+	SaveSettings(c *gin.Context, params SaveSettingsParams)
+	// RunSettingAction Run a settings button
+	// (POST /settings/action)
+	RunSettingAction(c *gin.Context)
 	// ListShowGenres Show genres
 	// (GET /shows/genres)
 	ListShowGenres(c *gin.Context, params ListShowGenresParams)
@@ -1909,9 +2076,21 @@ type ServerInterface interface {
 	// ListTorrents Active torrents (the same ones Kodi's torrent list shows)
 	// (GET /torrents)
 	ListTorrents(c *gin.Context)
+	// PauseAllTorrents Pause all torrents
+	// (POST /torrents/pause)
+	PauseAllTorrents(c *gin.Context)
+	// ResumeAllTorrents Resume all torrents, except those paused one by one
+	// (POST /torrents/resume)
+	ResumeAllTorrents(c *gin.Context)
 	// RemoveTorrent Remove a torrent, optionally with its downloaded files
 	// (DELETE /torrents/{info_hash})
 	RemoveTorrent(c *gin.Context, infoHash InfoHashParam, params RemoveTorrentParams)
+	// ListTorrentFiles Files of a torrent, by path
+	// (GET /torrents/{info_hash}/files)
+	ListTorrentFiles(c *gin.Context, infoHash InfoHashParam)
+	// SetTorrentFile Download a file or not
+	// (PUT /torrents/{info_hash}/files/{index})
+	SetTorrentFile(c *gin.Context, infoHash InfoHashParam, index int)
 	// PauseTorrent Pause a torrent
 	// (POST /torrents/{info_hash}/pause)
 	PauseTorrent(c *gin.Context, infoHash InfoHashParam)
@@ -1933,9 +2112,21 @@ type ServerInterface interface {
 	// ListTrackerCollection Collection of the linked tracker
 	// (GET /tracker/{media}/collection)
 	ListTrackerCollection(c *gin.Context, media MediaParam, params ListTrackerCollectionParams)
+	// RemoveFromCollection Remove a movie or show from the linked tracker's collection
+	// (DELETE /tracker/{media}/collection/{tmdb_id})
+	RemoveFromCollection(c *gin.Context, media MediaParam, tmdbId TmdbIdParam)
+	// AddToCollection Add a movie or show to the linked tracker's collection
+	// (POST /tracker/{media}/collection/{tmdb_id})
+	AddToCollection(c *gin.Context, media MediaParam, tmdbId TmdbIdParam)
 	// ListTrackerWatchlist Watchlist of the linked tracker (Trakt, Simkl, MDBList, ...)
 	// (GET /tracker/{media}/watchlist)
 	ListTrackerWatchlist(c *gin.Context, media MediaParam, params ListTrackerWatchlistParams)
+	// RemoveFromWatchlist Remove a movie or show from the linked tracker's watchlist
+	// (DELETE /tracker/{media}/watchlist/{tmdb_id})
+	RemoveFromWatchlist(c *gin.Context, media MediaParam, tmdbId TmdbIdParam)
+	// AddToWatchlist Add a movie or show to the linked tracker's watchlist
+	// (POST /tracker/{media}/watchlist/{tmdb_id})
+	AddToWatchlist(c *gin.Context, media MediaParam, tmdbId TmdbIdParam)
 	// ListTraktChart Public Trakt chart (no Trakt account needed)
 	// (GET /trakt/{media}/lists/{list})
 	ListTraktChart(c *gin.Context, media MediaParam, list TraktChartName, params ListTraktChartParams)
@@ -2697,6 +2888,73 @@ func (siw *ServerInterfaceWrapper) Search(c *gin.Context) {
 	siw.Handler.Search(c, params)
 }
 
+// GetSettings operation middleware
+func (siw *ServerInterfaceWrapper) GetSettings(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSettingsParams
+
+	// ------------- Optional query parameter "lang" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "lang", c.Request.URL.Query(), &params.Lang, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lang: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetSettings(c, params)
+}
+
+// SaveSettings operation middleware
+func (siw *ServerInterfaceWrapper) SaveSettings(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SaveSettingsParams
+
+	// ------------- Optional query parameter "lang" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "lang", c.Request.URL.Query(), &params.Lang, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lang: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SaveSettings(c, params)
+}
+
+// RunSettingAction operation middleware
+func (siw *ServerInterfaceWrapper) RunSettingAction(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RunSettingAction(c)
+}
+
 // ListShowGenres operation middleware
 func (siw *ServerInterfaceWrapper) ListShowGenres(c *gin.Context) {
 
@@ -3016,6 +3274,32 @@ func (siw *ServerInterfaceWrapper) ListTorrents(c *gin.Context) {
 	siw.Handler.ListTorrents(c)
 }
 
+// PauseAllTorrents operation middleware
+func (siw *ServerInterfaceWrapper) PauseAllTorrents(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.PauseAllTorrents(c)
+}
+
+// ResumeAllTorrents operation middleware
+func (siw *ServerInterfaceWrapper) ResumeAllTorrents(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ResumeAllTorrents(c)
+}
+
 // RemoveTorrent operation middleware
 func (siw *ServerInterfaceWrapper) RemoveTorrent(c *gin.Context) {
 
@@ -3050,6 +3334,65 @@ func (siw *ServerInterfaceWrapper) RemoveTorrent(c *gin.Context) {
 	}
 
 	siw.Handler.RemoveTorrent(c, infoHash, params)
+}
+
+// ListTorrentFiles operation middleware
+func (siw *ServerInterfaceWrapper) ListTorrentFiles(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "info_hash" -------------
+	var infoHash InfoHashParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "info_hash", c.Param("info_hash"), &infoHash, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter info_hash: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListTorrentFiles(c, infoHash)
+}
+
+// SetTorrentFile operation middleware
+func (siw *ServerInterfaceWrapper) SetTorrentFile(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "info_hash" -------------
+	var infoHash InfoHashParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "info_hash", c.Param("info_hash"), &infoHash, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter info_hash: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "index" -------------
+	var index int
+
+	err = runtime.BindStyledParameterWithOptions("simple", "index", c.Param("index"), &index, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter index: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SetTorrentFile(c, infoHash, index)
 }
 
 // PauseTorrent operation middleware
@@ -3283,6 +3626,74 @@ func (siw *ServerInterfaceWrapper) ListTrackerCollection(c *gin.Context) {
 	siw.Handler.ListTrackerCollection(c, media, params)
 }
 
+// RemoveFromCollection operation middleware
+func (siw *ServerInterfaceWrapper) RemoveFromCollection(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "media" -------------
+	var media MediaParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "media", c.Param("media"), &media, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter media: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "tmdb_id" -------------
+	var tmdbId TmdbIdParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "tmdb_id", c.Param("tmdb_id"), &tmdbId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter tmdb_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RemoveFromCollection(c, media, tmdbId)
+}
+
+// AddToCollection operation middleware
+func (siw *ServerInterfaceWrapper) AddToCollection(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "media" -------------
+	var media MediaParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "media", c.Param("media"), &media, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter media: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "tmdb_id" -------------
+	var tmdbId TmdbIdParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "tmdb_id", c.Param("tmdb_id"), &tmdbId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter tmdb_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AddToCollection(c, media, tmdbId)
+}
+
 // ListTrackerWatchlist operation middleware
 func (siw *ServerInterfaceWrapper) ListTrackerWatchlist(c *gin.Context) {
 
@@ -3333,6 +3744,74 @@ func (siw *ServerInterfaceWrapper) ListTrackerWatchlist(c *gin.Context) {
 	}
 
 	siw.Handler.ListTrackerWatchlist(c, media, params)
+}
+
+// RemoveFromWatchlist operation middleware
+func (siw *ServerInterfaceWrapper) RemoveFromWatchlist(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "media" -------------
+	var media MediaParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "media", c.Param("media"), &media, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter media: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "tmdb_id" -------------
+	var tmdbId TmdbIdParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "tmdb_id", c.Param("tmdb_id"), &tmdbId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter tmdb_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RemoveFromWatchlist(c, media, tmdbId)
+}
+
+// AddToWatchlist operation middleware
+func (siw *ServerInterfaceWrapper) AddToWatchlist(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "media" -------------
+	var media MediaParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "media", c.Param("media"), &media, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter media: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "tmdb_id" -------------
+	var tmdbId TmdbIdParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "tmdb_id", c.Param("tmdb_id"), &tmdbId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter tmdb_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AddToWatchlist(c, media, tmdbId)
 }
 
 // ListTraktChart operation middleware
@@ -3577,6 +4056,10 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/trakt/:media/lists/:list", wrapper.ListTraktChart)
 	router.GET(options.BaseURL+"/tracker/:media/watchlist", wrapper.ListTrackerWatchlist)
 	router.GET(options.BaseURL+"/tracker/:media/collection", wrapper.ListTrackerCollection)
+	router.DELETE(options.BaseURL+"/tracker/:media/watchlist/:tmdb_id", wrapper.RemoveFromWatchlist)
+	router.POST(options.BaseURL+"/tracker/:media/watchlist/:tmdb_id", wrapper.AddToWatchlist)
+	router.DELETE(options.BaseURL+"/tracker/:media/collection/:tmdb_id", wrapper.RemoveFromCollection)
+	router.POST(options.BaseURL+"/tracker/:media/collection/:tmdb_id", wrapper.AddToCollection)
 	router.GET(options.BaseURL+"/tracker/shows/progress", wrapper.ListTrackerProgress)
 	router.POST(options.BaseURL+"/tracker/authorize", wrapper.StartTrackerAuth)
 	router.GET(options.BaseURL+"/tracker/lists", wrapper.ListTrackerLists)
@@ -3586,6 +4069,10 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/playback/:id", wrapper.GetPlayback)
 	router.POST(options.BaseURL+"/playback/:id/progress", wrapper.ReportPlaybackProgress)
 	router.GET(options.BaseURL+"/torrents", wrapper.ListTorrents)
+	router.POST(options.BaseURL+"/torrents/pause", wrapper.PauseAllTorrents)
+	router.POST(options.BaseURL+"/torrents/resume", wrapper.ResumeAllTorrents)
+	router.GET(options.BaseURL+"/torrents/:info_hash/files", wrapper.ListTorrentFiles)
+	router.PUT(options.BaseURL+"/torrents/:info_hash/files/:index", wrapper.SetTorrentFile)
 	router.POST(options.BaseURL+"/torrents/:info_hash/pause", wrapper.PauseTorrent)
 	router.POST(options.BaseURL+"/torrents/:info_hash/resume", wrapper.ResumeTorrent)
 	router.DELETE(options.BaseURL+"/torrents/:info_hash", wrapper.RemoveTorrent)
@@ -3597,6 +4084,9 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.PUT(options.BaseURL+"/providers/:id", wrapper.UpdateProvider)
 	router.GET(options.BaseURL+"/people/:tmdb_id", wrapper.GetPerson)
 	router.GET(options.BaseURL+"/people/:tmdb_id/credits", wrapper.GetPersonCredits)
+	router.GET(options.BaseURL+"/settings", wrapper.GetSettings)
+	router.PUT(options.BaseURL+"/settings", wrapper.SaveSettings)
+	router.POST(options.BaseURL+"/settings/action", wrapper.RunSettingAction)
 	router.GET(options.BaseURL+"/ui/events", wrapper.GetUiEvents)
 	router.POST(options.BaseURL+"/ui/requests/:id", wrapper.AnswerUiRequest)
 	router.GET(options.BaseURL+"/stream/:id/:file_index", wrapper.GetStream)

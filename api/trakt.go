@@ -15,7 +15,6 @@ import (
 
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
-	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tmdb"
@@ -239,17 +238,7 @@ func TrackerListAction(media string, loc tracker.Location, add bool) gin.Handler
 		if loc == tracker.LocationCollection {
 			list = "collection"
 		}
-		items := []*tracker.Item{trackerItem(t, ctx.Params.ByName(param))}
-
-		var err error
-		if p := tracker.Active(); p == nil {
-			err = tracker.ErrNotAuthorized
-		} else if add {
-			err = p.Add(loc, "", items)
-		} else {
-			err = p.Remove(loc, "", items)
-		}
-		if err != nil {
+		if err := library.SetTrackerListed(trackerItem(t, ctx.Params.ByName(param)), loc, add); err != nil {
 			ui.ToastOn(ui.For(xbmcHost), err.Error())
 			return
 		}
@@ -259,8 +248,6 @@ func TrackerListAction(media string, loc tracker.Location, add bool) gin.Handler
 			verb = "added to"
 		}
 		ui.ToastOn(ui.For(xbmcHost), fmt.Sprintf("%s %s %s", noun, verb, list))
-		database.GetCache().DeleteWithPrefix(database.CommonBucket, []byte(fmt.Sprintf("com.trakt.%s.%ss", list, media)))
-		database.GetCache().DeleteWithPrefix(database.CommonBucket, []byte(fmt.Sprintf("com.trakt.%ss.%s", media, list)))
 		if ctx != nil {
 			ctx.Abort()
 		}

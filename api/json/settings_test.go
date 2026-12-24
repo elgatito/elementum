@@ -1,12 +1,19 @@
-package api
+package jsonapi
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/xbmc"
 )
 
-func TestWebUISettingsRules(t *testing.T) {
+func TestSettingsRules(t *testing.T) {
 	for in, want := range map[string]string{
 		"RunPlugin(plugin://plugin.video.elementum/cmd/reset_path/download)":         "/cmd/reset_path/download",
 		"RunPlugin(plugin://plugin.video.elementum/tracker/authorize?tracker=trakt)": "/tracker/authorize?tracker=trakt",
@@ -44,5 +51,39 @@ func TestWebUISettingsRules(t *testing.T) {
 	if editable(config.SettingDef{ID: "info_1", Type: "text", Enable: "false"}) || editable(config.SettingDef{ID: "t", Type: "text", Visible: "false"}) ||
 		editable(config.SettingDef{ID: "a", Type: "action"}) || !editable(config.SettingDef{ID: "x", Type: "folder"}) {
 		t.Error("editable")
+	}
+}
+
+func TestSettingsAPI(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	Register(r, nil)
+	ran := ""
+	r.GET("/cmd/reset_path/download", func(c *gin.Context) { ran = c.GetHeader(xbmc.UIClientHeader) })
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return w
+	}
+	var got Settings // the answer matches the spec
+	if w := call(http.MethodGet, "/api/settings?lang=de-DE", ""); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Categories) == 0 {
+		t.Fatalf("%d: %.200s", w.Code, w.Body)
+	}
+	for body, want := range map[string]int{
+		`{"client_id":"tab","action":"/cmd/reset_path/download"}`: http.StatusNoContent,
+		`{"client_id":"tab","action":"/shutdown"}`:                http.StatusBadRequest, // not a button
+		`{"client_id":"a b","action":"/cmd/reset_path/download"}`: http.StatusBadRequest,
+	} {
+		if w := call(http.MethodPost, "/api/settings/action", body); w.Code != want {
+			t.Errorf("%s: %d %s", body, w.Code, w.Body)
+		}
+	}
+	if ran != "tab" {
+		t.Errorf("the action ran for %q", ran)
+	}
+	for _, body := range []string{`{}`, `{"values":{"no_such_setting":"1"}}`, `{"values":{"action_restart":"1"}}`} {
+		if w := call(http.MethodPut, "/api/settings", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", body, w.Code)
+		}
 	}
 }

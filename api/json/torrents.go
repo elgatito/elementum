@@ -3,6 +3,7 @@ package jsonapi
 import (
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,8 +38,16 @@ type torrentInfo struct {
 	paused                 bool
 	down, up, seeds, peers int
 	added                  time.Time
+	stats                  torrentStats
 	db                     *database.BTItem
 	players                int32
+}
+
+// torrentStats are the totals of a torrent, from libtorrent's counters.
+type torrentStats struct {
+	downloaded, uploaded                           int64
+	seedsTotal, peersTotal                         int
+	activeSeconds, finishedSeconds, seedingSeconds int
 }
 
 func toTorrent(i torrentInfo) Torrent {
@@ -46,6 +55,17 @@ func toTorrent(i torrentInfo) Torrent {
 		InfoHash: strings.ToLower(i.hash), Name: i.name, SizeBytes: i.size,
 		Progress: min(max(i.percent/100, 0), 1), DownloadRate: i.down, UploadRate: i.up, Seeds: i.seeds, Peers: i.peers,
 		State: TorrentStateQueued, Paused: i.paused, AddedAt: i.added.Unix(), HasPlayer: i.players > 0,
+	}
+	s := i.stats
+	t.DownloadedBytes, t.UploadedBytes, t.SeedsTotal, t.PeersTotal, t.SeedingTimeS = s.downloaded, s.uploaded, s.seedsTotal, s.peersTotal, s.seedingSeconds
+	if s.downloaded > 0 {
+		t.Ratio = float64(s.uploaded) / float64(s.downloaded)
+	}
+	if active := s.activeSeconds - s.finishedSeconds; active > 1 {
+		t.TimeRatio = float64(s.finishedSeconds) / float64(active)
+	}
+	if t.Progress == 1 && t.SeedingTimeS == 0 {
+		t.SeedingTimeS = s.finishedSeconds
 	}
 	if i.state >= 0 && i.state < len(torrentStates) {
 		t.State = torrentStates[i.state]
@@ -72,11 +92,16 @@ func (Server) ListTorrents(c *gin.Context) {
 			continue
 		}
 		st, state := t.GetStatus(), t.GetSmartState()
+		_, seedsTotal, _, peersTotal := t.GetConnections()
 		out = append(out, toTorrent(torrentInfo{
 			hash: t.InfoHash(), name: t.Name(), size: t.Length(), percent: t.GetProgress(), state: state,
 			// state is paused for the Kodi-wide "pause all" too, so the flag follows it
 			paused: st.Paused || state == bittorrent.StatusPaused, down: st.DownloadRate, up: st.UploadRate, seeds: st.NumSeeds, peers: st.NumPeers,
 			added: t.GetAddedTime(), db: t.GetDBItem(), players: t.PlayerAttached.Load(),
+			stats: torrentStats{
+				downloaded: int64(st.AllTimeDownload), uploaded: int64(st.AllTimeUpload), seedsTotal: seedsTotal, peersTotal: peersTotal,
+				activeSeconds: int(st.ActiveTime), finishedSeconds: int(st.FinishedTime), seedingSeconds: int(st.SeedingTime),
+			},
 		}))
 	}
 	c.JSON(http.StatusOK, out)
@@ -115,6 +140,63 @@ func (Server) ResumeTorrent(c *gin.Context, hash InfoHashParam) {
 		}
 		t.Resume()
 	})
+}
+
+// PauseAllTorrents pauses the whole session, as Kodi's "pause all" does; a torrent's own state is kept.
+func (Server) PauseAllTorrents(c *gin.Context) {
+	sessions.bts.Pause()
+	c.Status(http.StatusNoContent)
+}
+
+func (Server) ResumeAllTorrents(c *gin.Context) {
+	sessions.bts.Resume()
+	c.Status(http.StatusNoContent)
+}
+
+func (Server) ListTorrentFiles(c *gin.Context, hash InfoHashParam) {
+	t, f := findTorrent(hash)
+	if f != nil {
+		fail(c, f)
+		return
+	}
+	downloading := map[int]bool{}
+	for _, file := range t.DownloadingFiles() {
+		downloading[file.Index] = true
+	}
+	out := TorrentFiles{Switchable: !t.IsMemoryStorage(), Files: []TorrentFile{}}
+	for _, file := range t.GetFiles() {
+		out.Files = append(out.Files, TorrentFile{Index: file.Index, Path: file.Path, SizeBytes: file.Size, Download: downloading[file.Index]})
+	}
+	slices.SortFunc(out.Files, func(a, b TorrentFile) int { return strings.Compare(a.Path, b.Path) })
+	c.JSON(http.StatusOK, out)
+}
+
+// SetTorrentFile starts or stops downloading of one file.
+func (Server) SetTorrentFile(c *gin.Context, hash InfoHashParam, index int) {
+	b := body[TorrentFileChange](c)
+	if b == nil {
+		return
+	}
+	t, f := findTorrent(hash)
+	if f != nil {
+		fail(c, f)
+		return
+	}
+	file := t.GetFileByIndex(index)
+	switch {
+	case file == nil:
+		fail(c, failed(http.StatusNotFound, ErrorCodeNotFound, "file not found"))
+		return
+	case t.IsMemoryStorage():
+		fail(c, bad("files of a torrent in memory storage cannot be switched"))
+		return
+	case b.Download:
+		t.DownloadFile(file)
+	default:
+		t.UnDownloadFile(file)
+	}
+	t.SaveDBFiles()
+	c.Status(http.StatusNoContent)
 }
 
 // RemoveTorrent drops the torrent with no Kodi host, so nothing is asked: the data goes only with delete_files.
