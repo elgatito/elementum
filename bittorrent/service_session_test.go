@@ -1,12 +1,14 @@
 package bittorrent
 
 import (
+	"encoding/binary"
 	"net"
 	"slices"
 	"testing"
 	"time"
 
 	lt "github.com/ElementumOrg/libtorrent-go"
+	natpmp "github.com/jackpal/go-nat-pmp"
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/util/ip"
@@ -189,5 +191,49 @@ func TestInterfaceSettingsKeepPort(t *testing.T) {
 	s.config = &config.Configuration{ListenInterfaces: "127.0.0.1", ListenPortMin: 7000, ListenPortMax: 7000}
 	if got, _, _ := s.interfaceSettings(false, false); !slices.Equal(got, []string{"127.0.0.1:7000"}) {
 		t.Errorf("got %v, want 127.0.0.1:7000", got)
+	}
+}
+
+// ProtonVPN's gateway: asking for any port again gives the same one, asking for a port maps another external one
+func TestMapPortsRenewalKeepsPort(t *testing.T) {
+	gw := net.IPv4(127, 0, 0, 77)
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: gw, Port: 5351})
+	if err != nil {
+		t.Skipf("no fake gateway: %v", err)
+	}
+	defer conn.Close()
+	go func() {
+		req := make([]byte, 64)
+		for {
+			n, addr, err := conn.ReadFromUDP(req)
+			if err != nil {
+				return
+			}
+			if n != 12 {
+				continue
+			}
+			internal, external := binary.BigEndian.Uint16(req[4:]), uint16(50288)
+			if internal == 0 {
+				internal, external = 57612, 57612
+			}
+			resp := make([]byte, 16)
+			resp[1] = req[1] | 0x80
+			binary.BigEndian.PutUint16(resp[8:], internal)
+			binary.BigEndian.PutUint16(resp[10:], external)
+			copy(resp[12:], req[8:12])
+			conn.WriteToUDP(resp, addr)
+		}
+	}()
+
+	const local = "127.0.0.78"
+	s := &Service{}
+	client := natpmp.NewClientWithTimeout(gw, time.Second)
+	if _, err := tryNatPort(client, 57612); err == nil {
+		t.Fatal("the fake gateway let us pick the port")
+	}
+	s.mappedPorts.Store(local, PortMapping{Gateway: gw, Client: client, Port: 57612, Request: 0})
+	s.mapPorts(map[string]net.IP{local: net.IPv4zero}, false)
+	if value, ok := s.mappedPorts.Load(local); !ok || value.(PortMapping).Port != 57612 {
+		t.Fatalf("mapping after renewal: %v, want port 57612", value)
 	}
 }

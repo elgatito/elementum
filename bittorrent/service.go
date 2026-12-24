@@ -53,6 +53,8 @@ type PortMapping struct {
 	Gateway net.IP
 	Client  *natpmp.Client
 	Port    int
+	// Request is the port asked for, 0 for any. Renewals repeat it: ProtonVPN takes another one for a new mapping.
+	Request int
 }
 
 // Service ...
@@ -2289,7 +2291,7 @@ func (s *Service) mapPorts(localIPs map[string]net.IP, scanAll bool) {
 			want := s.listenPort
 			if value, ok := s.mappedPorts.Load(local); ok {
 				mapping := value.(PortMapping)
-				port, err := tryNatPort(mapping.Client, mapping.Port)
+				port, err := tryNatPort(mapping.Client, mapping.Request)
 				if err == nil {
 					if port != mapping.Port {
 						log.Warningf("NAT-PMP gateway %s changed port %d to %d for %s", mapping.Gateway, mapping.Port, port, local)
@@ -2305,23 +2307,21 @@ func (s *Service) mapPorts(localIPs map[string]net.IP, scanAll bool) {
 				return
 			}
 
-			if port, client, gw := s.getNatPort(net.ParseIP(local), want); port > 0 {
-				s.mappedPorts.Store(local, PortMapping{Gateway: gw, Client: client, Port: port})
+			if mapping := s.getNatPort(net.ParseIP(local), want); mapping.Port > 0 {
+				s.mappedPorts.Store(local, mapping)
 			}
 		})
 	}
 	wg.Wait()
 }
 
-func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client, net.IP) {
+func (s *Service) getNatPort(local net.IP, port int) PortMapping {
 	gateways := ip.GetPossibleGateways(local)
 	var wg sync.WaitGroup
 	wg.Add(len(gateways))
 
 	var mu sync.Mutex
-	var retNat *natpmp.Client
-	var retPort int
-	var retGw net.IP
+	var ret PortMapping
 	var errs []string
 
 	for _, gw := range gateways {
@@ -2329,10 +2329,12 @@ func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client, net.I
 			defer wg.Done()
 			nat := natpmp.NewClientWithTimeout(gw, 1500*time.Millisecond)
 
-			tryPort, err := tryNatPort(nat, port)
+			request := port
+			tryPort, err := tryNatPort(nat, request)
 			if err != nil && gatewayAnswered(err) {
 				// Some gateways do not let us pick the port, ask for any
-				tryPort, err = tryNatPort(nat, 0)
+				request = 0
+				tryPort, err = tryNatPort(nat, request)
 			}
 
 			mu.Lock()
@@ -2341,19 +2343,19 @@ func (s *Service) getNatPort(local net.IP, port int) (int, *natpmp.Client, net.I
 				errs = append(errs, fmt.Sprintf("%s: %v", gw, err))
 				return
 			}
-			retNat, retPort, retGw = nat, tryPort, gw
+			ret = PortMapping{Gateway: gw, Client: nat, Port: tryPort, Request: request}
 		}(gw)
 	}
 	wg.Wait()
 
 	// Most probed gateways are guesses, so per-gateway failures are expected and only summarized
-	if retPort > 0 {
-		log.Infof("NAT-PMP mapped port %d for %s via gateway %s", retPort, local, retGw)
+	if ret.Port > 0 {
+		log.Infof("NAT-PMP mapped port %d for %s via gateway %s", ret.Port, local, ret.Gateway)
 	} else {
 		log.Debugf("NAT-PMP not available for %s: %s", local, strings.Join(errs, "; "))
 	}
 
-	return retPort, retNat, retGw
+	return ret
 }
 
 // gatewayAnswered tells a gateway that refused the port from one that is not there (most probed ones are guesses):
