@@ -10,7 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/elgatito/elementum/config"
-	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/trakt"
@@ -100,28 +99,6 @@ func mediaItems(refs []ref, movies bool, lang string) []MediaItem {
 		items = showItems(tmdb.GetShows(ids, lang))
 	}
 	return annotate(items)
-}
-
-func (Server) ListLibraryMovies(c *gin.Context, p ListLibraryMoviesParams) {
-	libraryPage(c, library.MovieType, p.Page, p.Limit, p.Lang)
-}
-
-func (Server) ListLibraryShows(c *gin.Context, p ListLibraryShowsParams) {
-	libraryPage(c, library.ShowType, p.Page, p.Limit, p.Lang)
-}
-
-func libraryPage(c *gin.Context, mediaType int, page, limit *int, lang *string) {
-	pg, lim, lng, f := args(page, limit, lang)
-	if f != nil {
-		fail(c, f)
-		return
-	}
-	ids := library.ActiveIDs(mediaType)
-	refs := []ref{}
-	for _, id := range window(ids, pg, lim) {
-		refs = append(refs, ref{tmdb: id})
-	}
-	c.JSON(http.StatusOK, listPage(mediaItems(refs, mediaType == library.MovieType, lng), len(ids), pg, lim))
 }
 
 func (Server) ListTraktChart(c *gin.Context, media MediaParam, list TraktChartName, p ListTraktChartParams) {

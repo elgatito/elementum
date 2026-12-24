@@ -1,0 +1,137 @@
+package jsonapi_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/elgatito/elementum/api/json"
+	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/database"
+	"github.com/elgatito/elementum/library"
+	"github.com/elgatito/elementum/library/playcount"
+	"github.com/elgatito/elementum/tracker"
+	"github.com/elgatito/elementum/util/reqapi"
+)
+
+type datesTracker struct{ fakeTracker }
+
+func (datesTracker) ID() string { return "watched" }
+func (datesTracker) Watched(t tracker.MediaType, _ bool) ([]*tracker.WatchedItem, error) {
+	at := func(id, day int) *tracker.WatchedItem {
+		return &tracker.WatchedItem{Item: tracker.Item{IDs: tracker.IDs{TMDB: id}}, LastWatchedAt: time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC)}
+	}
+	if t == tracker.ShowType {
+		return []*tracker.WatchedItem{at(64, 1), at(65, 2)}, nil
+	}
+	return []*tracker.WatchedItem{at(61, 1), at(62, 2)}, nil
+}
+
+func TestLibraryFilters(t *testing.T) {
+	setCreds(t, "", "")
+	useTracker(t, datesTracker{fakeTracker{authorized: true}})
+	seen := stubAPI(t, reqapi.TMDBAPI, func(w http.ResponseWriter, r *http.Request) {
+		answers := map[string]string{
+			"/movie/61":                `{"id": 61, "title": "b", "release_date": "2001-01-01", "vote_average": 7, "original_language": "en", "genres": [{"name": "Drama"}], "production_countries": [{"iso_3166_1": "US"}, {"iso_3166_1": "FR"}]}`,
+			"/movie/62":                `{"id": 62, "title": "C", "release_date": "2003-01-01", "vote_average": 5, "original_language": "fr", "genres": [{"name": "Drama"}, {"name": "Crime"}], "production_countries": [{"iso_3166_1": "FR"}]}`,
+			"/movie/63":                `{"id": 63, "title": "A", "release_date": "", "original_language": "fr"}`,
+			"/tv/64":                   `{"id": 64, "name": "x", "first_air_date": "2001-01-01", "original_language": "en", "origin_country": ["GB"]}`,
+			"/tv/65":                   `{"id": 65, "name": "y", "first_air_date": "2002-01-01", "original_language": "en", "origin_country": ["US"]}`,
+			"/configuration/countries": `[{"iso_3166_1": "FR", "english_name": "France", "native_name": "Francia"}]`,
+			"/configuration/languages": `[{"iso_639_1": "fr", "english_name": "French", "name": "Français"}]`,
+		}
+		if a := answers[r.URL.Path]; a != "" {
+			fmt.Fprint(w, a)
+			return
+		}
+		http.NotFound(w, r)
+	})
+
+	oldPath := config.Get().LibraryPath
+	config.Get().LibraryPath = t.TempDir()
+	t.Cleanup(func() { config.Get().LibraryPath = oldPath })
+	for _, i := range []struct{ id, mediaType, day int }{
+		{61, library.MovieType, 2}, {62, library.MovieType, 1}, {63, library.MovieType, 0}, {64, library.ShowType, 1}, {65, library.ShowType, 2},
+	} {
+		li := database.LibraryItem{ID: i.id, MediaType: i.mediaType, State: library.StateActive, Key: database.LibraryItemKey(i.mediaType, i.id)}
+		root, link := library.MoviesLibraryPath(), fmt.Sprintf("plugin://plugin.video.elementum/library/movie/play/%d", i.id)
+		if i.mediaType == library.ShowType {
+			li.ShowID = i.id
+			root, link = library.ShowsLibraryPath(), fmt.Sprintf("plugin://plugin.video.elementum/library/show/play/%d/1/1", i.id)
+		}
+		if err := database.GetStormDB().Save(&li); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.GetStormDB().DeleteStruct(&li) })
+		if i.day == 0 { // no files
+			continue
+		}
+		dir := filepath.Join(root, fmt.Sprint(i.id))
+		file := filepath.Join(dir, "x S01E01.strm")
+		at := time.Date(2026, 1, i.day, 0, 0, 0, 0, time.UTC)
+		if os.MkdirAll(dir, 0755) != nil || os.WriteFile(file, []byte(link), 0644) != nil || os.Chtimes(file, at, at) != nil {
+			t.Fatal("library files")
+		}
+	}
+	playcount.Set(playcount.MovieType, true, 62)
+	playcount.Set(playcount.ShowType, true, 65)
+	t.Cleanup(func() { playcount.Set(playcount.MovieType, false, 62); playcount.Set(playcount.ShowType, false, 65) })
+
+	for query, want := range map[string][]int{
+		"movies?sort=added":                {61, 62, 63}, // without a date: last
+		"movies?sort=added&order=asc":      {62, 61, 63},
+		"movies?sort=watched":              {62, 61, 63},
+		"movies?sort=watched&order=asc":    {61, 62, 63},
+		"movies?sort=title":                {63, 61, 62},
+		"movies?sort=year&order=asc":       {61, 62, 63},
+		"movies?sort=rating":               {61, 62, 63},
+		"movies?genre=Drama&sort=year":     {62, 61},
+		"movies?genre=Drama&country=US":    {61},
+		"movies?language=fr&sort=title":    {63, 62},
+		"movies?state=watched":             {62},
+		"movies?state=unwatched":           {61, 63},
+		"movies?genre=None":                {},
+		"movies?sort=title&page=2&limit=2": {62},
+		"shows?state=started":              {64},
+		"shows?country=US&sort=added":      {65},
+	} {
+		got := []int{}
+		for _, i := range getPage(t, "/api/library/"+query).Items {
+			if i.TmdbId > 60 { // other tests leave items
+				got = append(got, i.TmdbId)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+	for _, bad := range []string{"sort=x", "order=x", "state=x"} {
+		if w := do(newEngine(), request{path: "/api/library/movies?" + bad}); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d", bad, w.Code)
+		}
+	}
+
+	w := do(newEngine(), request{path: "/api/library/movies/filters"})
+	var f jsonapi.LibraryFilters
+	if err := json.Unmarshal(w.Body.Bytes(), &f); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("filters: %d, %v: %s", w.Code, err, w.Body)
+	}
+	if got, want := fmt.Sprint(f), "{[{2 Francia FR} {1 US US}] [{2 Drama Drama} {1 Crime Crime}] [{2 Français fr} {1 en en}]}"; got != want {
+		t.Errorf("filters = %s, want %s", got, want)
+	}
+	n := 0
+	for _, r := range seen() {
+		if strings.HasPrefix(r, "/movie/61?") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("movie 61 was read from TMDB %d times", n)
+	}
+}

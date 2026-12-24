@@ -261,6 +261,12 @@ paths:
         - $ref: "#/components/parameters/PageParam"
         - $ref: "#/components/parameters/LimitParam"
         - $ref: "#/components/parameters/LangParam"
+        - $ref: "#/components/parameters/LibraryStateParam"
+        - $ref: "#/components/parameters/LibraryGenreParam"
+        - $ref: "#/components/parameters/LibraryCountryParam"
+        - $ref: "#/components/parameters/LibraryLanguageParam"
+        - $ref: "#/components/parameters/LibrarySortParam"
+        - $ref: "#/components/parameters/LibraryOrderParam"
       responses:
         "200": { $ref: "#/components/responses/MediaItemPage" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -275,8 +281,36 @@ paths:
         - $ref: "#/components/parameters/PageParam"
         - $ref: "#/components/parameters/LimitParam"
         - $ref: "#/components/parameters/LangParam"
+        - $ref: "#/components/parameters/LibraryStateParam"
+        - $ref: "#/components/parameters/LibraryGenreParam"
+        - $ref: "#/components/parameters/LibraryCountryParam"
+        - $ref: "#/components/parameters/LibraryLanguageParam"
+        - $ref: "#/components/parameters/LibrarySortParam"
+        - $ref: "#/components/parameters/LibraryOrderParam"
       responses:
         "200": { $ref: "#/components/responses/MediaItemPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /library/{media}/filters:
+    get:
+      tags: [library]
+      operationId: listLibraryFilters
+      summary: Genres, countries and languages of the library
+      description: |
+        What the library lists can be filtered by, the most frequent first. The first call for a language reads the
+        details of the whole library from TMDB, which takes about a minute for thousands of items; filtering and
+        sorting by title, year or rating wait for the same.
+      parameters:
+        - $ref: "#/components/parameters/MediaParam"
+        - $ref: "#/components/parameters/LangParam"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LibraryFilters" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
 
@@ -1221,6 +1255,36 @@ components:
       required: true
       description: 40 hex characters, case-insensitive.
       schema: { type: string, pattern: "^[0-9a-fA-F]{40}$", example: "08ada5a7a6183aae1e09d831df6748d566095a10" }
+    LibraryStateParam:
+      name: state
+      in: query
+      description: "Only watched, only not watched, or only started items (a show: some episodes watched on the linked tracker)."
+      schema: { $ref: "#/components/schemas/LibraryState" }
+    LibraryGenreParam:
+      name: genre
+      in: query
+      description: A genre name from the library filters of the same `lang`.
+      schema: { type: string }
+    LibraryCountryParam:
+      name: country
+      in: query
+      description: ISO 3166-1 code of a production (movies) or origin (shows) country.
+      schema: { type: string, example: US }
+    LibraryLanguageParam:
+      name: language
+      in: query
+      description: ISO 639-1 code of the original language.
+      schema: { type: string, example: en }
+    LibrarySortParam:
+      name: sort
+      in: query
+      description: "Items without the value (never watched, no files) come last. Without it: the storage order."
+      schema: { $ref: "#/components/schemas/LibrarySort" }
+    LibraryOrderParam:
+      name: order
+      in: query
+      description: "Default: `asc` for titles, else `desc`."
+      schema: { $ref: "#/components/schemas/LibraryOrder" }
     MediaParam:
       name: media
       in: path
@@ -1489,6 +1553,30 @@ components:
         in_watchlist: { type: boolean, nullable: true, description: "In the tracker watchlist. Null without a synced tracker." }
         watched: { type: boolean, nullable: true, description: "Watched (a show: all of it). Null when unknown." }
         progress: { type: number, format: float, minimum: 0, maximum: 1, nullable: true, description: "Resume point as a fraction of the runtime. Null when there is none." }
+    LibraryState:
+      type: string
+      enum: [watched, unwatched, started]
+    LibrarySort:
+      type: string
+      enum: [added, watched, title, year, rating]
+      description: "`watched` is the linked tracker's last watched date."
+    LibraryOrder:
+      type: string
+      enum: [asc, desc]
+    LibraryFilterOption:
+      type: object
+      required: [value, name, count]
+      properties:
+        value: { type: string, description: What to pass to the list., example: US }
+        name: { type: string, example: United States of America }
+        count: { type: integer, example: 12 }
+    LibraryFilters:
+      type: object
+      required: [genres, countries, languages]
+      properties:
+        genres: { type: array, items: { $ref: "#/components/schemas/LibraryFilterOption" } }
+        countries: { type: array, items: { $ref: "#/components/schemas/LibraryFilterOption" } }
+        languages: { type: array, items: { $ref: "#/components/schemas/LibraryFilterOption" } }
     MediaItemPage:
       type: object
       required: [items, page, limit, total_pages, total_results]

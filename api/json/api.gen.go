@@ -60,6 +60,72 @@ func (e ErrorCode) Valid() bool {
 	}
 }
 
+// Defines values for LibraryOrder.
+const (
+	LibraryOrderAsc  LibraryOrder = "asc"
+	LibraryOrderDesc LibraryOrder = "desc"
+)
+
+// Valid indicates whether the value is a known member of the LibraryOrder enum.
+func (e LibraryOrder) Valid() bool {
+	switch e {
+	case LibraryOrderAsc:
+		return true
+	case LibraryOrderDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LibrarySort.
+const (
+	LibrarySortAdded   LibrarySort = "added"
+	LibrarySortRating  LibrarySort = "rating"
+	LibrarySortTitle   LibrarySort = "title"
+	LibrarySortWatched LibrarySort = "watched"
+	LibrarySortYear    LibrarySort = "year"
+)
+
+// Valid indicates whether the value is a known member of the LibrarySort enum.
+func (e LibrarySort) Valid() bool {
+	switch e {
+	case LibrarySortAdded:
+		return true
+	case LibrarySortRating:
+		return true
+	case LibrarySortTitle:
+		return true
+	case LibrarySortWatched:
+		return true
+	case LibrarySortYear:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LibraryState.
+const (
+	LibraryStateStarted   LibraryState = "started"
+	LibraryStateUnwatched LibraryState = "unwatched"
+	LibraryStateWatched   LibraryState = "watched"
+)
+
+// Valid indicates whether the value is a known member of the LibraryState enum.
+func (e LibraryState) Valid() bool {
+	switch e {
+	case LibraryStateStarted:
+		return true
+	case LibraryStateUnwatched:
+		return true
+	case LibraryStateWatched:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MediaKind.
 const (
 	MediaKindMovies MediaKind = "movies"
@@ -704,6 +770,36 @@ type Images struct {
 	Logos     []Image `json:"logos"`
 	Posters   []Image `json:"posters"`
 }
+
+// LibraryFilterOption defines model for LibraryFilterOption.
+type LibraryFilterOption struct {
+	// Count Example: 12
+	Count int `json:"count"`
+
+	// Name Example: United States of America
+	Name string `json:"name"`
+
+	// Value What to pass to the list.
+	//
+	// Example: US
+	Value string `json:"value"`
+}
+
+// LibraryFilters defines model for LibraryFilters.
+type LibraryFilters struct {
+	Countries []LibraryFilterOption `json:"countries"`
+	Genres    []LibraryFilterOption `json:"genres"`
+	Languages []LibraryFilterOption `json:"languages"`
+}
+
+// LibraryOrder defines model for LibraryOrder.
+type LibraryOrder string
+
+// LibrarySort `watched` is the linked tracker's last watched date.
+type LibrarySort string
+
+// LibraryState defines model for LibraryState.
+type LibraryState string
 
 // MediaItem defines model for MediaItem.
 type MediaItem struct {
@@ -1619,6 +1715,24 @@ type InfoHashParam = string
 // LangParam Example: de-DE
 type LangParam = string
 
+// LibraryCountryParam Example: US
+type LibraryCountryParam = string
+
+// LibraryGenreParam defines model for LibraryGenreParam.
+type LibraryGenreParam = string
+
+// LibraryLanguageParam Example: en
+type LibraryLanguageParam = string
+
+// LibraryOrderParam defines model for LibraryOrderParam.
+type LibraryOrderParam = LibraryOrder
+
+// LibrarySortParam `watched` is the linked tracker's last watched date.
+type LibrarySortParam = LibrarySort
+
+// LibraryStateParam defines model for LibraryStateParam.
+type LibraryStateParam = LibraryState
+
 // LimitParam Example: 20
 type LimitParam = int
 
@@ -1681,6 +1795,24 @@ type ListLibraryMoviesParams struct {
 	// Images, logos and videos are also requested in this language first, then Elementum's second
 	// language, English, and no language.
 	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+
+	// State Only watched, only not watched, or only started items (a show: some episodes watched on the linked tracker).
+	State *LibraryStateParam `form:"state,omitempty" json:"state,omitempty"`
+
+	// Genre A genre name from the library filters of the same `lang`.
+	Genre *LibraryGenreParam `form:"genre,omitempty" json:"genre,omitempty"`
+
+	// Country ISO 3166-1 code of a production (movies) or origin (shows) country.
+	Country *LibraryCountryParam `form:"country,omitempty" json:"country,omitempty"`
+
+	// Language ISO 639-1 code of the original language.
+	Language *LibraryLanguageParam `form:"language,omitempty" json:"language,omitempty"`
+
+	// Sort Items without the value (never watched, no files) come last. Without it: the storage order.
+	Sort *LibrarySortParam `form:"sort,omitempty" json:"sort,omitempty"`
+
+	// Order Default: `asc` for titles, else `desc`.
+	Order *LibraryOrderParam `form:"order,omitempty" json:"order,omitempty"`
 }
 
 // ListLibraryShowsParams defines parameters for ListLibraryShows.
@@ -1690,6 +1822,32 @@ type ListLibraryShowsParams struct {
 	// Limit Page size. Defaults to Elementum's `results_per_page` setting.
 	Limit *LimitParam `form:"limit,omitempty" json:"limit,omitempty"`
 
+	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
+	// Images, logos and videos are also requested in this language first, then Elementum's second
+	// language, English, and no language.
+	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+
+	// State Only watched, only not watched, or only started items (a show: some episodes watched on the linked tracker).
+	State *LibraryStateParam `form:"state,omitempty" json:"state,omitempty"`
+
+	// Genre A genre name from the library filters of the same `lang`.
+	Genre *LibraryGenreParam `form:"genre,omitempty" json:"genre,omitempty"`
+
+	// Country ISO 3166-1 code of a production (movies) or origin (shows) country.
+	Country *LibraryCountryParam `form:"country,omitempty" json:"country,omitempty"`
+
+	// Language ISO 639-1 code of the original language.
+	Language *LibraryLanguageParam `form:"language,omitempty" json:"language,omitempty"`
+
+	// Sort Items without the value (never watched, no files) come last. Without it: the storage order.
+	Sort *LibrarySortParam `form:"sort,omitempty" json:"sort,omitempty"`
+
+	// Order Default: `asc` for titles, else `desc`.
+	Order *LibraryOrderParam `form:"order,omitempty" json:"order,omitempty"`
+}
+
+// ListLibraryFiltersParams defines parameters for ListLibraryFilters.
+type ListLibraryFiltersParams struct {
 	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
 	// Images, logos and videos are also requested in this language first, then Elementum's second
 	// language, English, and no language.
@@ -1980,6 +2138,9 @@ type ServerInterface interface {
 	// ListLibraryShows Shows in the Elementum library
 	// (GET /library/shows)
 	ListLibraryShows(c *gin.Context, params ListLibraryShowsParams)
+	// ListLibraryFilters Genres, countries and languages of the library
+	// (GET /library/{media}/filters)
+	ListLibraryFilters(c *gin.Context, media MediaParam, params ListLibraryFiltersParams)
 	// RemoveFromLibrary Remove a movie or show from the Elementum library
 	// (DELETE /library/{media}/{tmdb_id})
 	RemoveFromLibrary(c *gin.Context, media MediaParam, tmdbId TmdbIdParam)
@@ -2186,6 +2347,54 @@ func (siw *ServerInterfaceWrapper) ListLibraryMovies(c *gin.Context) {
 		return
 	}
 
+	// ------------- Optional query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "state", c.Request.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter state: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "genre" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "genre", c.Request.URL.Query(), &params.Genre, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter genre: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "country" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "country", c.Request.URL.Query(), &params.Country, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter country: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "language" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "language", c.Request.URL.Query(), &params.Language, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter language: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", c.Request.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter sort: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "order" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "order", c.Request.URL.Query(), &params.Order, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter order: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -2229,6 +2438,54 @@ func (siw *ServerInterfaceWrapper) ListLibraryShows(c *gin.Context) {
 		return
 	}
 
+	// ------------- Optional query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "state", c.Request.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter state: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "genre" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "genre", c.Request.URL.Query(), &params.Genre, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter genre: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "country" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "country", c.Request.URL.Query(), &params.Country, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter country: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "language" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "language", c.Request.URL.Query(), &params.Language, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter language: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", c.Request.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter sort: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "order" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "order", c.Request.URL.Query(), &params.Order, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter order: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -2237,6 +2494,42 @@ func (siw *ServerInterfaceWrapper) ListLibraryShows(c *gin.Context) {
 	}
 
 	siw.Handler.ListLibraryShows(c, params)
+}
+
+// ListLibraryFilters operation middleware
+func (siw *ServerInterfaceWrapper) ListLibraryFilters(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "media" -------------
+	var media MediaParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "media", c.Param("media"), &media, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter media: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListLibraryFiltersParams
+
+	// ------------- Optional query parameter "lang" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "lang", c.Request.URL.Query(), &params.Lang, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lang: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListLibraryFilters(c, media, params)
 }
 
 // RemoveFromLibrary operation middleware
@@ -4049,6 +4342,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/search", wrapper.Search)
 	router.GET(options.BaseURL+"/library/movies", wrapper.ListLibraryMovies)
 	router.GET(options.BaseURL+"/library/shows", wrapper.ListLibraryShows)
+	router.GET(options.BaseURL+"/library/:media/filters", wrapper.ListLibraryFilters)
 	router.DELETE(options.BaseURL+"/library/:media/:tmdb_id", wrapper.RemoveFromLibrary)
 	router.POST(options.BaseURL+"/library/:media/:tmdb_id", wrapper.AddToLibrary)
 	router.DELETE(options.BaseURL+"/watched/:kind", wrapper.MarkUnwatched)
