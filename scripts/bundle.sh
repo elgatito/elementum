@@ -3,11 +3,12 @@
 #   config/default_settings.xml   <- plugin.video.elementum resources/settings.xml
 #   ui/strings/*.po.gz            <- plugin.video.elementum resources/language/*/strings.po
 #   providers/burst/providers.json, providers/burst/icons/   <- script.elementum.burst burst/providers/
+#   api/web/                      <- elementum-tv, its browser build (needs Node.js 20.19+ or 22.12+)
 #
 # Where the sources come from (BUNDLE_SOURCE):
-#   auto (default)  ELEMENTUM_ADDON_PATH / ELEMENTUM_BURST_PATH when set, else checkouts next to this one,
+#   auto (default)  ELEMENTUM_ADDON_PATH / ELEMENTUM_BURST_PATH / ELEMENTUM_TV_PATH when set, else checkouts next to this one,
 #                   else a shallow clone from GitHub
-#   github          always a fresh shallow clone from GitHub, of ADDON_REF / BURST_REF (default master);
+#   github          always a fresh shallow clone from GitHub, of ADDON_REF / BURST_REF (default master) and TV_REF (main);
 #                   what release builds use, so a release never takes a local work in progress
 #   local           only the paths and the checkouts next to this one; fails when one is missing
 #
@@ -56,9 +57,17 @@ describe() { # what was bundled, for the build log
 
 ADDON=$(source_of ELEMENTUM_ADDON_PATH plugin.video.elementum elgatito/plugin.video.elementum "${ADDON_REF:-master}")
 BURST=$(source_of ELEMENTUM_BURST_PATH script.elementum.burst elgatito/script.elementum.burst "${BURST_REF:-master}")
+TV_DIR=elementum-tv
+[[ -d "$ROOT/../$TV_DIR" ]] || TV_DIR=elementum-tizen # its name before the rename
+TV=$(source_of ELEMENTUM_TV_PATH "$TV_DIR" ElementumOrg/elementum-tv "${TV_REF:-main}")
 echo "Bundling the add-on from $ADDON ($(describe "$ADDON"))"
 echo "Bundling Burst from $BURST ($(describe "$BURST"))"
+echo "Bundling the Web UI from $TV ($(describe "$TV"))"
 
 export ELEMENTUM_ADDON_PATH=$ADDON ELEMENTUM_BURST_PATH=$BURST
 go generate ./config ./ui ./providers/burst
+
+cd "$TV"
+[[ -d node_modules ]] || npm ci # a checkout's own is kept: its dev server may be running
+npm run build:web -- --outDir "$ROOT/api/web" --emptyOutDir
 

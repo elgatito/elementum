@@ -53,3 +53,5 @@ docs/
 /ui/strings/
 /providers/burst/providers.json
 /providers/burst/icons/
+# The Web UI, built from elementum-tv by the same script
+/api/web/

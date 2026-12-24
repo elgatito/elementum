@@ -12,12 +12,13 @@ Documentation for users, including running Elementum on a server and its JSON AP
 # Building
 
 The binary contains files maintained in other repositories: the translations and default settings of
-[plugin.video.elementum](https://github.com/elgatito/plugin.video.elementum), and the providers and their icons of
-[script.elementum.burst](https://github.com/elgatito/script.elementum.burst). They are not in this repository. Fetch them once,
+[plugin.video.elementum](https://github.com/elgatito/plugin.video.elementum), the providers and their icons of
+[script.elementum.burst](https://github.com/elgatito/script.elementum.burst), and the Web UI of
+[elementum-tv](https://github.com/ElementumOrg/elementum-tv), which needs Node.js to build. They are not in this repository. Fetch them once,
 and again to pick up changes, before `go build` or `go test`:
 
 ```sh
-make bundle    # from checkouts next to this one, else from GitHub; BUNDLE_SOURCE=github always takes their master
+make bundle    # from checkouts next to this one, else from GitHub; BUNDLE_SOURCE=github always takes their main branch
 ```
 
 `make all` and the platform targets fetch them by themselves; releases and CI take them from GitHub.
@@ -125,7 +126,7 @@ Elementum's dialogs, notifications, confirmations, lists, text prompts and progr
 - `GET /api/ui/events?client_id=...` is a long-poll: it returns as soon as an event is queued, or `204` after `wait` seconds. Pass the last `seq` as `since` on the next call.
 - `POST /api/ui/requests/{id}` answers a question (`yes`, `selected`, `text`) or cancels it / a progress dialog.
 - A question goes to every connected client and the first answer wins (`410` for the others). Elementum asks Kodi only when no client is connected.
-- The Web UI (built from [elementum-tv](https://github.com/ElementumOrg/elementum-tv), the TV app) uses the whole JSON API under `/webui` instead of `/api`: the same calls, but behind the browser's Basic auth login and refused to other web sites. Every request of a Web UI tab carries `X-Elementum-UI-Client: <client_id>`, so the dialogs of its own actions go to that tab (to Kodi when the tab is gone). Other questions go to an app first, then Kodi, and to the Web UI only when neither is there. Toasts go to everyone.
+- The Web UI (built into the binary by `make bundle` from [elementum-tv](https://github.com/ElementumOrg/elementum-tv), the TV app) uses the whole JSON API under `/webui` instead of `/api`: the same calls, but behind the browser's Basic auth login and refused to other web sites. Every request of a Web UI tab carries `X-Elementum-UI-Client: <client_id>`, so the dialogs of its own actions go to that tab (to Kodi when the tab is gone). Other questions go to an app first, then Kodi, and to the Web UI only when neither is there. Toasts go to everyone.
 - `GET /api/settings` returns the add-on's settings.xml with the current values (passwords and keys are never sent) and `PUT /api/settings` (`{"values": {"id": "value"}}`) saves them where Elementum reads them: in Kodi with one add-on call (`SetSettings`, no reload per key), or in the settings file. Elementum reloads after saving. `POST /api/settings/action` runs a settings button; its dialogs come to the client in `client_id`.
 - Texts are translated on the server, into the client's `lang`. The translations are built into the binary (the addon's strings, fetched by `make bundle`), so they are there without the addon; when the addon folder is present its own files are used.
 

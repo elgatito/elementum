@@ -167,9 +167,9 @@ JOBS ?= 4
 
 .PHONY: $(PLATFORMS) all help bundle
 
-# The add-on's translations and settings and Burst's providers and icons, built into the binary. They are maintained
-# there and fetched here: 'all' fetches them anew, other builds once when missing (BUNDLE_SOURCE, see scripts/bundle.sh)
-BUNDLED = providers/burst/providers.json
+# The add-on's translations and settings, Burst's providers and icons and the Web UI (elementum-tv), built into the binary.
+# They are maintained there and fetched here: 'all' fetches them anew, other builds once when missing (BUNDLE_SOURCE, see scripts/bundle.sh)
+BUNDLED = api/web/index.html
 
 bundle:
 	./scripts/bundle.sh
@@ -185,7 +185,7 @@ help:
 	@echo
 	@echo "Build (in Docker images $(DOCKER_IMAGE):<os>-<arch>):"
 	@echo "  all                  Refresh the bundled files, then build all platforms in parallel (JOBS=$(JOBS))"
-	@echo "  bundle               Refresh the add-on's translations and settings and Burst's providers in the binary"
+	@echo "  bundle               Refresh the add-on's translations and settings, Burst's providers and the Web UI in the binary"
 	@echo "  <platform>           Build one platform, e.g. 'make linux-x64 windows-x64-shared'"
 	@echo "  build                Build TARGET_OS/TARGET_ARCH[/TARGET_SHARED=shared] in Docker"
 	@echo "  dist                 Build inside the container (used by 'build')"

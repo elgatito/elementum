@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tracker"
-	"github.com/elgatito/elementum/util"
 
 	"github.com/dustin/go-humanize"
 	"github.com/gin-gonic/gin"
@@ -194,16 +192,9 @@ func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer
 		search.GET("/infolabels/:tmdbId", InfoLabelsSearch(s))
 	}
 
-	// Make sure to load static files if they exist locally
-	if util.PathExists(filepath.Join(config.Get().Info.Path, "resources", "web")) {
-		web := r.Group("/web")
-		{
-			// Read on each request, so updated Web UI is served without daemon restart
-			web.StaticFile("/", filepath.Join(config.Get().Info.Path, "resources", "web", "index.html"))
-			web.Static("/static", filepath.Join(config.Get().Info.Path, "resources", "web", "static"))
-			web.StaticFile("/favicon.ico", filepath.Join(config.Get().Info.Path, "resources", "web", "favicon.ico"))
-		}
-	}
+	get := []string{http.MethodGet, http.MethodHead}
+	r.Match(get, "/web/", WebUI)
+	r.Match(get, "/web/static/:file", WebUI)
 
 	torrents := r.Group("/torrents")
 	{

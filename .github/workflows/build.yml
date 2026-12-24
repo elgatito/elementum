@@ -71,8 +71,8 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # The add-on's translations and settings, Burst's providers and icons: maintained there, built into the binary
-      - name: Bundle the add-on's and Burst's files
+      # The add-on's translations and settings, Burst's providers and icons, the Web UI: maintained there, built into the binary
+      - name: Bundle the add-on's, Burst's and Web UI files
         run: |
           python3 -m pip install --quiet --break-system-packages pillow
           BUNDLE_SOURCE=github ./scripts/bundle.sh
@@ -132,8 +132,8 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # The add-on's translations and settings, Burst's providers and icons: maintained there, built into the binary
-      - name: Bundle the add-on's and Burst's files
+      # The add-on's translations and settings, Burst's providers and icons, the Web UI: maintained there, built into the binary
+      - name: Bundle the add-on's, Burst's and Web UI files
         run: |
           python3 -m pip install --quiet --break-system-packages pillow
           BUNDLE_SOURCE=github ./scripts/bundle.sh
