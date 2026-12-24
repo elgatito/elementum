@@ -71,6 +71,11 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      - name: Set up Node.js for the Web UI
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
       # The add-on's translations and settings, Burst's providers and icons, the Web UI: maintained there, built into the binary
       - name: Bundle the add-on's, Burst's and Web UI files
         run: |
@@ -131,6 +136,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+
+      - name: Set up Node.js for the Web UI
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
 
       # The add-on's translations and settings, Burst's providers and icons, the Web UI: maintained there, built into the binary
       - name: Bundle the add-on's, Burst's and Web UI files

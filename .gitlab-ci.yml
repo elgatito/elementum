@@ -4,6 +4,7 @@ services:
 variables:
   DOCKER_DRIVER: overlay2
   GOPATH: $CI_PROJECT_DIR/../gopath
+  BUNDLE_SOURCE: github
 
 stages:
   - build
@@ -13,7 +14,7 @@ before_script:
   - docker info
   - mkdir -p $GOPATH
   - apk update
-  - apk add git go-tools make lftp
+  - apk add git go make lftp bash python3 py3-pillow nodejs npm # from bash on: scripts/bundle.sh
   - go env
 
 .build:
