@@ -271,3 +271,34 @@ func TestDamagedGuide(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+// A player that takes nothing must not keep the provider's stream open.
+func TestRelayStall(t *testing.T) {
+	was := stallTimeout
+	stallTimeout = 200 * time.Millisecond
+	defer func() { stallTimeout = was }()
+	closed := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(closed)
+		for data := make([]byte, 64<<10); r.Context().Err() == nil; {
+			if _, err := w.Write(data); err != nil {
+				return
+			}
+		}
+	}))
+	defer provider.Close()
+	token, _, _ := strings.Cut(Stream{URL: provider.URL}.Link(), "/")
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { Relay(w, r, token) }))
+	defer relay.Close()
+	resp, err := http.Get(relay.URL) // the body is never read
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.CloseClientConnections()
+	defer resp.Body.Close()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Error("the provider's stream is still open")
+	}
+}

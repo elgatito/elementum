@@ -42,6 +42,10 @@ const (
 	hlsType     = "application/vnd.apple.mpegurl"
 )
 
+// stallTimeout ends a relay whose player takes nothing: it is paused, or a phone that went away. Providers count the
+// open streams and lock accounts with too many.
+var stallTimeout = time.Minute
+
 // Link is "<token>/live<extension>": players look at the extension. Links work until Elementum restarts.
 func (s Stream) Link() string {
 	data, _ := json.Marshal(s)
@@ -161,7 +165,7 @@ func rewrite(list string, base *url.URL, s Stream) string {
 	return out.String()
 }
 
-// idleReader runs the timer only while it waits for the server, not while a paused player takes nothing.
+// idleReader gives the server idleTimeout to send something, and then the player stallTimeout to take it.
 type idleReader struct {
 	io.Reader
 	idle *time.Timer
@@ -169,6 +173,6 @@ type idleReader struct {
 
 func (r *idleReader) Read(p []byte) (int, error) {
 	r.idle.Reset(idleTimeout)
-	defer r.idle.Stop()
+	defer r.idle.Reset(stallTimeout)
 	return r.Reader.Read(p)
 }
