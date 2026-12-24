@@ -28,6 +28,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/exit"
+	"github.com/elgatito/elementum/iptv"
 	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/lockfile"
 	"github.com/elgatito/elementum/mdblist"
@@ -383,6 +384,7 @@ func main() {
 
 	go library.Init()
 	go tracker.TokenRefreshHandler()
+	go iptv.RefreshHandler()
 	go db.MaintenanceRefreshHandler()
 	go cacheDB.MaintenanceRefreshHandler()
 	go util.FreeMemoryGC()

@@ -61,6 +61,7 @@ func Register(r *gin.Engine, s *bittorrent.Service) {
 	// OpenAPI 3.0 can't declare HEAD; the stream handler serves it like GET (players probe with it).
 	w := &ServerInterfaceWrapper{Handler: Server{}, ErrorHandler: paramError}
 	group.HEAD("/stream/:id/:file_index", w.GetStream)
+	group.HEAD("/iptv/stream/:token/:file", w.GetIptvStream)
 	// Jellyfin's server probes play URLs with HEAD or GET.
 	group.HEAD("/play/movies/:tmdb_id", w.PlayMovie)
 	group.HEAD("/play/shows/:tmdb_id/seasons/:season/episodes/:episode", w.PlayEpisode)
@@ -75,7 +76,7 @@ func Register(r *gin.Engine, s *bittorrent.Service) {
 
 // isLink tells the routes authorized by a signed link, not by Basic auth.
 func isLink(c *gin.Context) bool {
-	return strings.HasPrefix(c.FullPath(), "/api/stream/") || strings.HasPrefix(c.FullPath(), "/api/play/")
+	return strings.HasPrefix(c.FullPath(), "/api/stream/") || strings.HasPrefix(c.FullPath(), "/api/iptv/stream/") || strings.HasPrefix(c.FullPath(), "/api/play/")
 }
 
 // basicAuth checks the same credentials as the Kodi routes, but answers with a JSON 401 and

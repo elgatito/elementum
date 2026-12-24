@@ -31,6 +31,7 @@ tags:
   - name: providers
   - name: settings
   - name: ui
+  - name: iptv
 
 paths:
   /system/info:
@@ -587,6 +588,133 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/TrackerUnavailable" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /iptv/sources:
+    get:
+      tags: [iptv]
+      operationId: listIptvSources
+      summary: IPTV playlists and TV guides
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/IptvSource" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [iptv]
+      operationId: addIptvSource
+      summary: Add an M3U playlist or an XMLTV guide
+      description: |
+        From `address`, an http(s) address or the full path of a file on Elementum's computer, which is read again every
+        6 hours (a guide every 12, a file when it changes), or from `content`, the text itself. Nothing is stored when it
+        can't be read. A guide can be gzipped; programmes are kept for the channels of the playlists and 3 days ahead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IptvSourceNew" }
+      responses:
+        "201":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IptvSource" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /iptv/sources/{id}:
+    delete:
+      tags: [iptv]
+      operationId: removeIptvSource
+      summary: Remove a playlist or guide
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, example: k3J9x } }
+      responses:
+        "204": { description: Removed }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /iptv/sources/{id}/refresh:
+    post:
+      tags: [iptv]
+      operationId: refreshIptvSource
+      summary: Read a playlist or guide again now
+      description: When it fails, `error` tells why and the content stays as it was.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, example: k3J9x } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IptvSource" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /iptv/groups:
+    get:
+      tags: [iptv]
+      operationId: listIptvGroups
+      summary: Groups of the channels, in the order of the playlist
+      parameters:
+        - { name: playlist, in: query, description: "Id of one playlist; all of them when left out.", schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/IptvGroup" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /iptv/channels:
+    get:
+      tags: [iptv]
+      operationId: listIptvChannels
+      summary: IPTV channels
+      parameters:
+        - { name: playlist, in: query, description: "Id of one playlist; all of them when left out.", schema: { type: string } }
+        - { name: group, in: query, description: "One group; empty for the channels without one.", schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [number, name], default: number } }
+        - { name: from, in: query, description: "Programmes from this time on, unix seconds; now when left out.", schema: { type: integer, format: int64 } }
+        - { name: hours, in: query, description: "Programmes of so many hours; always at least the current one and the next.", schema: { type: integer, minimum: 0, maximum: 24, default: 0 } }
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IptvChannelPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /iptv/stream/{token}/{file}:
+    get:
+      tags: [iptv]
+      operationId: getIptvStream
+      summary: Media bytes of a channel
+      description: |
+        Use the `stream_url` of a channel as is. An HLS list has its addresses replaced by links of the same kind.
+        Authorized only by the link, not by Basic auth; links work until Elementum restarts, then they get 403.
+      security: []
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: file, in: path, required: true, schema: { type: string, example: live.m3u8 } }
+      responses:
+        "200":
+          description: The stream
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
         default: { $ref: "#/components/responses/Error" }
 
   /playback:
@@ -1570,6 +1698,60 @@ components:
         value: { type: string, description: What to pass to the list., example: US }
         name: { type: string, example: United States of America }
         count: { type: integer, example: 12 }
+    IptvSource:
+      type: object
+      required: [id, type, name, host, updates, updated_at, error, channels]
+      properties:
+        id: { type: string }
+        type: { $ref: "#/components/schemas/IptvSourceType" }
+        name: { type: string, example: My TV }
+        host: { type: string, description: "Host of the address or name of the file, without the login an address can hold; empty for an uploaded one." }
+        updates: { type: boolean, description: False for an uploaded one. }
+        updated_at: { type: string, format: date-time }
+        error: { type: string, description: Why the last update failed; empty when it did not. }
+        channels: { type: integer, description: "Channels of the playlist, or the ones the guide has programmes for.", example: 250 }
+    IptvSourceType: { type: string, enum: [playlist, guide] }
+    IptvSourceNew:
+      type: object
+      required: [type]
+      properties:
+        type: { $ref: "#/components/schemas/IptvSourceType" }
+        name: { type: string }
+        address: { type: string, example: "https://example.com/playlist.m3u" }
+        content: { type: string }
+    IptvGroup:
+      type: object
+      required: [name, count]
+      properties:
+        name: { type: string, description: Empty for the channels without a group., example: News }
+        count: { type: integer, example: 12 }
+    IptvChannel:
+      type: object
+      required: [number, name, logo, groups, programmes, stream_url]
+      properties:
+        number: { type: integer, description: "The playlist's `tvg-chno`, else the number after the channel before.", example: 7 }
+        name: { type: string, example: News 24 }
+        logo: { type: string, description: Address of an image; can be empty. }
+        groups: { type: array, items: { type: string } }
+        programmes: { type: array, items: { $ref: "#/components/schemas/IptvProgramme" } }
+        stream_url: { type: string, description: "A `getIptvStream` link, without the host.", example: /api/iptv/stream/abc/live.m3u8 }
+    IptvProgramme:
+      type: object
+      required: [start, stop, title, text]
+      properties:
+        start: { type: integer, format: int64, description: Unix seconds., example: 1798131600 }
+        stop: { type: integer, format: int64, example: 1798135200 }
+        title: { type: string, example: Evening news }
+        text: { type: string, description: Can be empty. }
+    IptvChannelPage:
+      type: object
+      required: [items, page, limit, total_pages, total_results]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/IptvChannel" } }
+        page: { type: integer, example: 1 }
+        limit: { type: integer, example: 20 }
+        total_pages: { type: integer, example: 10 }
+        total_results: { type: integer, example: 200 }
     LibraryFilters:
       type: object
       required: [genres, countries, languages]

@@ -90,10 +90,10 @@ func SameSite() gin.HandlerFunc {
 }
 
 // openToSites reports whether pages of other web sites may make the request: the JSON API is for other apps, but its
-// settings only for the TV apps. Their pages are local files, so their Origin names no host, like a sandboxed page's;
+// settings and IPTV playlists only for the TV apps. Their pages are local files, so their Origin names no host, like a sandboxed page's;
 // a page cannot fake the TV's User-Agent.
 func openToSites(r *http.Request) bool {
-	if !strings.HasPrefix(r.URL.Path, "/api/settings") {
+	if !strings.HasPrefix(r.URL.Path, "/api/settings") && !strings.HasPrefix(r.URL.Path, "/api/iptv") {
 		return isAPI(r.URL.Path)
 	}
 	u, err := url.Parse(r.Header.Get("Origin"))

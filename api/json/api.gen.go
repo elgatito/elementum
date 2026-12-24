@@ -6,6 +6,7 @@ package jsonapi
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/oapi-codegen/runtime"
@@ -54,6 +55,24 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeUiRequestExpired:
 		return true
 	case ErrorCodeUnauthorized:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IptvSourceType.
+const (
+	IptvSourceTypeGuide    IptvSourceType = "guide"
+	IptvSourceTypePlaylist IptvSourceType = "playlist"
+)
+
+// Valid indicates whether the value is a known member of the IptvSourceType enum.
+func (e IptvSourceType) Valid() bool {
+	switch e {
+	case IptvSourceTypeGuide:
+		return true
+	case IptvSourceTypePlaylist:
 		return true
 	default:
 		return false
@@ -609,6 +628,24 @@ func (e WatchedKind) Valid() bool {
 	}
 }
 
+// Defines values for ListIptvChannelsParamsSort.
+const (
+	ListIptvChannelsParamsSortName   ListIptvChannelsParamsSort = "name"
+	ListIptvChannelsParamsSortNumber ListIptvChannelsParamsSort = "number"
+)
+
+// Valid indicates whether the value is a known member of the ListIptvChannelsParamsSort enum.
+func (e ListIptvChannelsParamsSort) Valid() bool {
+	switch e {
+	case ListIptvChannelsParamsSortName:
+		return true
+	case ListIptvChannelsParamsSortNumber:
+		return true
+	default:
+		return false
+	}
+}
+
 // CastMember defines model for CastMember.
 type CastMember struct {
 	// Character Example: Neo
@@ -770,6 +807,108 @@ type Images struct {
 	Logos     []Image `json:"logos"`
 	Posters   []Image `json:"posters"`
 }
+
+// IptvChannel defines model for IptvChannel.
+type IptvChannel struct {
+	Groups []string `json:"groups"`
+
+	// Logo Address of an image; can be empty.
+	Logo string `json:"logo"`
+
+	// Name Example: News 24
+	Name string `json:"name"`
+
+	// Number The playlist's `tvg-chno`, else the number after the channel before.
+	//
+	// Example: 7
+	Number     int             `json:"number"`
+	Programmes []IptvProgramme `json:"programmes"`
+
+	// StreamUrl A `getIptvStream` link, without the host.
+	//
+	// Example: /api/iptv/stream/abc/live.m3u8
+	StreamUrl string `json:"stream_url"`
+}
+
+// IptvChannelPage defines model for IptvChannelPage.
+type IptvChannelPage struct {
+	Items []IptvChannel `json:"items"`
+
+	// Limit Example: 20
+	Limit int `json:"limit"`
+
+	// Page Example: 1
+	Page int `json:"page"`
+
+	// TotalPages Example: 10
+	TotalPages int `json:"total_pages"`
+
+	// TotalResults Example: 200
+	TotalResults int `json:"total_results"`
+}
+
+// IptvGroup defines model for IptvGroup.
+type IptvGroup struct {
+	// Count Example: 12
+	Count int `json:"count"`
+
+	// Name Empty for the channels without a group.
+	//
+	// Example: News
+	Name string `json:"name"`
+}
+
+// IptvProgramme defines model for IptvProgramme.
+type IptvProgramme struct {
+	// Start Unix seconds.
+	//
+	// Example: 1798131600
+	Start int64 `json:"start"`
+
+	// Stop Example: 1798135200
+	Stop int64 `json:"stop"`
+
+	// Text Can be empty.
+	Text string `json:"text"`
+
+	// Title Example: Evening news
+	Title string `json:"title"`
+}
+
+// IptvSource defines model for IptvSource.
+type IptvSource struct {
+	// Channels Channels of the playlist, or the ones the guide has programmes for.
+	//
+	// Example: 250
+	Channels int `json:"channels"`
+
+	// Error Why the last update failed; empty when it did not.
+	Error string `json:"error"`
+
+	// Host Host of the address or name of the file, without the login an address can hold; empty for an uploaded one.
+	Host string `json:"host"`
+	Id   string `json:"id"`
+
+	// Name Example: My TV
+	Name      string         `json:"name"`
+	Type      IptvSourceType `json:"type"`
+	UpdatedAt time.Time      `json:"updated_at"`
+
+	// Updates False for an uploaded one.
+	Updates bool `json:"updates"`
+}
+
+// IptvSourceNew defines model for IptvSourceNew.
+type IptvSourceNew struct {
+	// Address Example: https://example.com/playlist.m3u
+	Address *string        `json:"address,omitempty"`
+	Content *string        `json:"content,omitempty"`
+	Name    *string        `json:"name,omitempty"`
+	Type    IptvSourceType `json:"type"`
+}
+
+// IptvSourceType defines model for IptvSourceType.
+type IptvSourceType string
 
 // LibraryFilterOption defines model for LibraryFilterOption.
 type LibraryFilterOption struct {
@@ -1784,6 +1923,35 @@ type TrackerUnavailable = Error
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = Error
 
+// ListIptvChannelsParams defines parameters for ListIptvChannels.
+type ListIptvChannelsParams struct {
+	// Playlist Id of one playlist; all of them when left out.
+	Playlist *string `form:"playlist,omitempty" json:"playlist,omitempty"`
+
+	// Group One group; empty for the channels without one.
+	Group *string                     `form:"group,omitempty" json:"group,omitempty"`
+	Sort  *ListIptvChannelsParamsSort `form:"sort,omitempty" json:"sort,omitempty"`
+
+	// From Programmes from this time on, unix seconds; now when left out.
+	From *int64 `form:"from,omitempty" json:"from,omitempty"`
+
+	// Hours Programmes of so many hours; always at least the current one and the next.
+	Hours *int       `form:"hours,omitempty" json:"hours,omitempty"`
+	Page  *PageParam `form:"page,omitempty" json:"page,omitempty"`
+
+	// Limit Page size. Defaults to Elementum's `results_per_page` setting.
+	Limit *LimitParam `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListIptvChannelsParamsSort defines parameters for ListIptvChannels.
+type ListIptvChannelsParamsSort string
+
+// ListIptvGroupsParams defines parameters for ListIptvGroups.
+type ListIptvGroupsParams struct {
+	// Playlist Id of one playlist; all of them when left out.
+	Playlist *string `form:"playlist,omitempty" json:"playlist,omitempty"`
+}
+
 // ListLibraryMoviesParams defines parameters for ListLibraryMovies.
 type ListLibraryMoviesParams struct {
 	Page *PageParam `form:"page,omitempty" json:"page,omitempty"`
@@ -2100,6 +2268,9 @@ type GetUiEventsParams struct {
 	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
 }
 
+// AddIptvSourceJSONRequestBody defines body for AddIptvSource for application/json ContentType.
+type AddIptvSourceJSONRequestBody = IptvSourceNew
+
 // CreatePlaybackJSONRequestBody defines body for CreatePlayback for application/json ContentType.
 type CreatePlaybackJSONRequestBody = PlaybackRequest
 
@@ -2132,6 +2303,27 @@ type MarkWatchedJSONRequestBody = WatchedRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ListIptvChannels IPTV channels
+	// (GET /iptv/channels)
+	ListIptvChannels(c *gin.Context, params ListIptvChannelsParams)
+	// ListIptvGroups Groups of the channels, in the order of the playlist
+	// (GET /iptv/groups)
+	ListIptvGroups(c *gin.Context, params ListIptvGroupsParams)
+	// ListIptvSources IPTV playlists and TV guides
+	// (GET /iptv/sources)
+	ListIptvSources(c *gin.Context)
+	// AddIptvSource Add an M3U playlist or an XMLTV guide
+	// (POST /iptv/sources)
+	AddIptvSource(c *gin.Context)
+	// RemoveIptvSource Remove a playlist or guide
+	// (DELETE /iptv/sources/{id})
+	RemoveIptvSource(c *gin.Context, id string)
+	// RefreshIptvSource Read a playlist or guide again now
+	// (POST /iptv/sources/{id}/refresh)
+	RefreshIptvSource(c *gin.Context, id string)
+	// GetIptvStream Media bytes of a channel
+	// (GET /iptv/stream/{token}/{file})
+	GetIptvStream(c *gin.Context, token string, file string)
 	// ListLibraryMovies Movies in the Elementum library
 	// (GET /library/movies)
 	ListLibraryMovies(c *gin.Context, params ListLibraryMoviesParams)
@@ -2313,6 +2505,218 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(c *gin.Context)
+
+// ListIptvChannels operation middleware
+func (siw *ServerInterfaceWrapper) ListIptvChannels(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListIptvChannelsParams
+
+	// ------------- Optional query parameter "playlist" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "playlist", c.Request.URL.Query(), &params.Playlist, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter playlist: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "group" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "group", c.Request.URL.Query(), &params.Group, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter group: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", c.Request.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter sort: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", c.Request.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter from: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "hours" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "hours", c.Request.URL.Query(), &params.Hours, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter hours: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "page" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "page", c.Request.URL.Query(), &params.Page, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter page: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", c.Request.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter limit: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListIptvChannels(c, params)
+}
+
+// ListIptvGroups operation middleware
+func (siw *ServerInterfaceWrapper) ListIptvGroups(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListIptvGroupsParams
+
+	// ------------- Optional query parameter "playlist" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "playlist", c.Request.URL.Query(), &params.Playlist, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter playlist: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListIptvGroups(c, params)
+}
+
+// ListIptvSources operation middleware
+func (siw *ServerInterfaceWrapper) ListIptvSources(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListIptvSources(c)
+}
+
+// AddIptvSource operation middleware
+func (siw *ServerInterfaceWrapper) AddIptvSource(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AddIptvSource(c)
+}
+
+// RemoveIptvSource operation middleware
+func (siw *ServerInterfaceWrapper) RemoveIptvSource(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RemoveIptvSource(c, id)
+}
+
+// RefreshIptvSource operation middleware
+func (siw *ServerInterfaceWrapper) RefreshIptvSource(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RefreshIptvSource(c, id)
+}
+
+// GetIptvStream operation middleware
+func (siw *ServerInterfaceWrapper) GetIptvStream(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "token" -------------
+	var token string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "token", c.Param("token"), &token, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter token: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "file" -------------
+	var file string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "file", c.Param("file"), &file, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter file: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetIptvStream(c, token, file)
+}
 
 // ListLibraryMovies operation middleware
 func (siw *ServerInterfaceWrapper) ListLibraryMovies(c *gin.Context) {
@@ -4358,6 +4762,13 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/tracker/authorize", wrapper.StartTrackerAuth)
 	router.GET(options.BaseURL+"/tracker/lists", wrapper.ListTrackerLists)
 	router.GET(options.BaseURL+"/tracker/lists/:list_id/items", wrapper.ListTrackerListItems)
+	router.GET(options.BaseURL+"/iptv/sources", wrapper.ListIptvSources)
+	router.POST(options.BaseURL+"/iptv/sources", wrapper.AddIptvSource)
+	router.DELETE(options.BaseURL+"/iptv/sources/:id", wrapper.RemoveIptvSource)
+	router.POST(options.BaseURL+"/iptv/sources/:id/refresh", wrapper.RefreshIptvSource)
+	router.GET(options.BaseURL+"/iptv/groups", wrapper.ListIptvGroups)
+	router.GET(options.BaseURL+"/iptv/channels", wrapper.ListIptvChannels)
+	router.GET(options.BaseURL+"/iptv/stream/:token/:file", wrapper.GetIptvStream)
 	router.POST(options.BaseURL+"/playback", wrapper.CreatePlayback)
 	router.DELETE(options.BaseURL+"/playback/:id", wrapper.DeletePlayback)
 	router.GET(options.BaseURL+"/playback/:id", wrapper.GetPlayback)
