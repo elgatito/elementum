@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 
@@ -110,6 +111,12 @@ func VPNIPs() ([]net.IP, error) {
 		return nil, errors.New("no VPN IP found")
 	}
 	return ret, nil
+}
+
+// InterfacesDenied tells that the system does not let us list network interfaces (netlink), like Android 11+
+func InterfacesDenied() bool {
+	_, err := net.Interfaces()
+	return errors.Is(err, os.ErrPermission)
 }
 
 func LocalIPs() ([]net.IP, error) {

@@ -648,11 +648,7 @@ func (s *Service) setSessionSettings(settings lt.SettingsPack) bool {
 	if old := s.PackSettings; old != nil {
 		defer lt.DeleteSettingsPack(old)
 	}
-	// Android 11+ denies the netlink bind used by libtorrent 1.2's IP
-	// notifier. The exception pauses the session before it starts listening.
-	if runtime.GOOS == "android" {
-		settings.SetBool("enable_ip_notifier", false)
-	}
+	disableDeniedNotifier(settings)
 	s.PackSettings = settings
 
 	if s.SessionGlobal != nil {
@@ -2098,10 +2094,6 @@ func (s *Service) applyCustomSettings() {
 	customSettings := s.readCustomSettings()
 	s.applySettings(func(settings lt.SettingsPack) {
 		for k, v := range customSettings {
-			if runtime.GOOS == "android" && k == "enable_ip_notifier" && v == "true" {
-				log.Warningf("Ignoring enable_ip_notifier=true on Android")
-				continue
-			}
 			if v == "true" {
 				settings.SetBool(k, true)
 				log.Infof("Applying bool setting: %s=true", k)
@@ -2118,6 +2110,7 @@ func (s *Service) applyCustomSettings() {
 
 			log.Errorf("Cannot parse config settings for: %s=%s", k, v)
 		}
+		disableDeniedNotifier(settings)
 	})
 }
 
@@ -2224,16 +2217,12 @@ func (s *Service) interfaceSettings(natPMP, scanAll bool) ([]string, []string, e
 		s.listenPort = portMin + rand.IntN(max(portMax-portMin, 0)+1)
 	}
 
-	// Local IPs to map ports for, with the listen IP each belongs to
-	localIPs, lookupErr := localListenIPs(listenIPs)
-	if runtime.GOOS == "android" && len(listenIPs) == 1 && listenIPs[0].Equal(net.IPv4zero) && errors.Is(lookupErr, os.ErrPermission) {
-		// libtorrent cannot expand 0.0.0.0 without the interface list.
-		// Ask the kernel for the source address without sending a packet.
-		if addr, err := ip.LocalIPFor("192.0.2.1"); err == nil && addr.To4().IsGlobalUnicast() {
-			listenIPs[0] = addr
-			localIPs = map[string]net.IP{addr.String(): addr}
-		}
+	if ip.InterfacesDenied() {
+		listenIPs = routedListenIPs(listenIPs)
 	}
+
+	// Local IPs to map ports for, with the listen IP each belongs to
+	localIPs := localListenIPs(listenIPs)
 	if natPMP && s.config.ListenAutoDetectPort && !s.config.DisableNATPMP {
 		s.mapPorts(localIPs, scanAll)
 	}
@@ -2438,25 +2427,54 @@ func tryNatPort(nat *natpmp.Client, port int) (int, error) {
 }
 
 // localListenIPs gives the local IPs to map ports for, with the listen IP each belongs to:
-// a wildcard listen IP stands for all local VPN/LAN IPs. Return its lookup error so
-// callers can distinguish denied enumeration from an empty list.
-func localListenIPs(listenIPs []net.IP) (map[string]net.IP, error) {
-	var lookupErr error
+// a wildcard listen IP stands for all local VPN/LAN IPs
+func localListenIPs(listenIPs []net.IP) map[string]net.IP {
 	ret := map[string]net.IP{}
 	for _, listenIP := range listenIPs {
 		localIPs := []net.IP{listenIP}
 		if listenIP.Equal(net.IPv4zero) {
 			if ips, err := ip.VPNIPs(); err == nil && len(ips) > 0 {
 				localIPs = ips
-			} else {
-				lookupErr = err
 			}
 		}
 		for _, localIP := range localIPs {
 			ret[localIP.String()] = listenIP
 		}
 	}
-	return ret, lookupErr
+	return ret
+}
+
+// routedListenIPs replaces wildcard listen IPs with the local IP the system routes through. libtorrent 1.2 listens on
+// each interface address instead of a wildcard, so without the interface list it would not listen at all.
+// The wildcards stay when there is no route yet, the next updateInterfaces() looks again.
+func routedListenIPs(listenIPs []net.IP) []net.IP {
+	ret := []net.IP{}
+	for _, listenIP := range listenIPs {
+		if !listenIP.IsUnspecified() {
+			ret = append(ret, listenIP)
+			continue
+		}
+		// Documentation addresses: only the route is looked up, nothing is sent
+		host := "192.0.2.1"
+		if listenIP.To4() == nil {
+			host = "2001:db8::1"
+		}
+		if addr, err := ip.LocalIPFor(host); err == nil && addr.IsGlobalUnicast() {
+			ret = append(ret, addr)
+		}
+	}
+	if len(ret) == 0 {
+		return listenIPs
+	}
+	return ret
+}
+
+// disableDeniedNotifier turns off libtorrent's IP notifier where it cannot work: its exception pauses the session
+// before it starts listening. Elsewhere it has to stay, it reopens wildcard listeners when the network changes.
+func disableDeniedNotifier(settings lt.SettingsPack) {
+	if ip.InterfacesDenied() {
+		settings.SetBool("enable_ip_notifier", false)
+	}
 }
 
 func parseInterfaces(input string) ([]net.IP, error) {

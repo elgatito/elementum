@@ -9,6 +9,7 @@ import (
 	lt "github.com/ElementumOrg/libtorrent-go"
 
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/util/ip"
 )
 
 func testSettings(downloadLimit int) lt.SettingsPack {
@@ -147,6 +148,22 @@ func TestListenAddrs(t *testing.T) {
 		if got := listenAddrs(c.listen, c.mapped, 6891); !slices.Equal(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestRoutedListenIPs(t *testing.T) {
+	explicit := net.ParseIP("192.168.1.2")
+	if got := routedListenIPs([]net.IP{explicit}); len(got) != 1 || !got[0].Equal(explicit) {
+		t.Errorf("explicit IP changed to %v", got)
+	}
+	routed, err := ip.LocalIPFor("192.0.2.1")
+	if err != nil {
+		t.Skip("no IPv4 route")
+	}
+	// An IPv6 wildcard without a route must not keep the IPv4 one from being used
+	got := routedListenIPs([]net.IP{net.IPv4zero, net.IPv6zero})
+	if len(got) == 0 || !got[0].Equal(routed) || slices.ContainsFunc(got, net.IP.IsUnspecified) {
+		t.Errorf("got %v, want %v first and no wildcard", got, routed)
 	}
 }
 
