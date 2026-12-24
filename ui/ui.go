@@ -28,6 +28,10 @@ type Host interface {
 // Connector is implemented by hosts that know whether anyone is listening. Hosts without it count as connected.
 type Connector interface{ Connected() bool }
 
+// Listener is implemented by hosts whose toasts may reach clients that answer no questions. Hosts without it
+// get toasts when connected.
+type Listener interface{ Listening() bool }
+
 // ProgressHandle updates and closes a progress dialog.
 type ProgressHandle interface {
 	Update(percent int, heading, message string)
@@ -100,13 +104,20 @@ func (LogHost) Text(_ context.Context, title, _ string) bool {
 }
 func (LogHost) Progress(Progress) ProgressHandle { return noProgress{} }
 
-// Multi routes to several hosts in priority order. Toasts go to all connected hosts; a question goes to the
+// Multi routes to several hosts in priority order. Toasts go to all listening hosts; a question goes to the
 // first connected one only (so Kodi is asked only when no HTTP client is listening). With none connected it logs.
 type Multi []Host
 
 func connected(h Host) bool {
 	c, ok := h.(Connector)
 	return !ok || c.Connected()
+}
+
+func listening(h Host) bool {
+	if l, ok := h.(Listener); ok {
+		return l.Listening()
+	}
+	return connected(h)
 }
 
 func (m Multi) first() Host {
@@ -131,7 +142,7 @@ func (m Multi) Connected() bool {
 func (m Multi) Notify(n Notice) {
 	sent := false
 	for _, h := range m {
-		if connected(h) {
+		if listening(h) {
 			h.Notify(n)
 			sent = true
 		}

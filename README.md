@@ -125,6 +125,7 @@ Elementum's dialogs, notifications, confirmations, lists, text prompts and progr
 - `GET /api/ui/events?client_id=...` is a long-poll: it returns as soon as an event is queued, or `204` after `wait` seconds. Pass the last `seq` as `since` on the next call.
 - `POST /api/ui/requests/{id}` answers a question (`yes`, `selected`, `text`) or cancels it / a progress dialog.
 - A question goes to every connected client and the first answer wins (`410` for the others). Elementum asks Kodi only when no client is connected.
+- The Web UI gets notifications only, from `GET /notices?client_id=...&lang=...` (a long-poll that answers `[]` after 25 seconds). It is not asked questions, so with only the Web UI open they still go to Kodi.
 - Texts are translated on the server, into the client's `lang`. The translations are built into the binary (the addon's strings, fetched by `make bundle`), so they are there without the addon; when the addon folder is present its own files are used.
 
 ## Settings from a file

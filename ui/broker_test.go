@@ -513,3 +513,22 @@ func TestPOUnknownLangNotCached(t *testing.T) {
 		t.Errorf("poCache grew from %d to %d", n, len(poCache))
 	}
 }
+
+// A notice-only client (the Web UI) gets toasts, but no questions or progress, and questions still go to Kodi.
+func TestNoticeOnlyClient(t *testing.T) {
+	b := NewBroker()
+	h := HTTPHost{b}
+	b.PollNotices(context.Background(), "web", time.Millisecond) // register
+	if h.Connected() || !h.Listening() {
+		t.Fatalf("connected %v, listening %v", h.Connected(), h.Listening())
+	}
+	if _, answered := h.Confirm(context.Background(), Question{Message: "?", Timeout: time.Millisecond}); answered {
+		t.Error("a question was answered")
+	}
+	h.Progress(Progress{Title: "p"}).Close()
+	Multi{h}.Notify(Notice{Message: "hi"})
+	ev := b.PollNotices(context.Background(), "web", time.Second)
+	if len(ev) != 1 || ev[0].Kind != KindNotify || ev[0].Message != "hi" {
+		t.Fatalf("got %+v", ev)
+	}
+}

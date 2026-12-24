@@ -105,10 +105,11 @@ type request struct {
 }
 
 type client struct {
-	until   time.Time // connected until then when no poll is in flight
-	polling int
-	queue   []Event
-	wake    chan struct{}
+	until      time.Time // connected until then when no poll is in flight
+	polling    int
+	queue      []Event
+	wake       chan struct{}
+	noticeOnly bool // gets toasts only, and is not asked questions (the Web UI)
 }
 
 // Broker queues UI events for polling clients and collects their answers.
@@ -147,8 +148,21 @@ func (b *Broker) SinceFor(epoch string, since *int64) *int64 {
 // Epoch identifies this process; it changes on every restart.
 func (b *Broker) Epoch() string { return b.epoch }
 
-// Connected reports whether a client is polling now or its last poll ended a moment ago.
+// Connected reports whether a client that answers questions is polling now or its last poll ended a moment ago.
 func (b *Broker) Connected() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked()
+	for _, c := range b.clients {
+		if !c.noticeOnly {
+			return true
+		}
+	}
+	return false
+}
+
+// Listening reports whether any client, a notice-only one too, is there to get toasts.
+func (b *Broker) Listening() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked()
@@ -192,6 +206,9 @@ func (b *Broker) publishLocked(ev Event) Event {
 }
 
 func (c *client) enqueue(ev Event) {
+	if c.noticeOnly && ev.Kind != KindNotify {
+		return
+	}
 	if ev.Kind == KindProgress {
 		for i, q := range c.queue {
 			if q.Kind == KindProgress && q.ID == ev.ID {
@@ -228,6 +245,16 @@ func (c *client) enqueue(ev Event) {
 // restart and counts as 0. An unknown client with since set gets the ring's events after it; a client that
 // registers always gets every open question and progress dialog.
 func (b *Broker) Poll(ctx context.Context, id string, since *int64, wait time.Duration) []Event {
+	return b.poll(ctx, id, since, wait, false)
+}
+
+// PollNotices is Poll for a client that only shows toasts. It does not count as Connected, so questions
+// still go to Kodi or to the clients that answer them.
+func (b *Broker) PollNotices(ctx context.Context, id string, wait time.Duration) []Event {
+	return b.poll(ctx, id, nil, wait, true)
+}
+
+func (b *Broker) poll(ctx context.Context, id string, since *int64, wait time.Duration, noticeOnly bool) []Event {
 	b.sweeper.Do(func() {
 		go func() {
 			for range time.Tick(sweepEvery) {
@@ -243,7 +270,7 @@ func (b *Broker) Poll(ctx context.Context, id string, since *int64, wait time.Du
 	c := b.clients[id]
 	isNew := c == nil
 	if isNew {
-		c = b.registerLocked(id, since)
+		c = b.registerLocked(id, since, noticeOnly)
 	}
 	c.polling++
 	defer func() {
@@ -262,7 +289,7 @@ func (b *Broker) Poll(ctx context.Context, id string, since *int64, wait time.Du
 		}
 		c.queue = c.queue[:n]
 	}
-	if isNew { // after the acknowledgement: open requests always reach a (re)registering client
+	if isNew && !c.noticeOnly { // after the acknowledgement: open requests always reach a (re)registering client
 		b.addOpenLocked(c)
 	}
 	timer := time.NewTimer(wait)
@@ -289,7 +316,7 @@ func (b *Broker) Poll(ctx context.Context, id string, since *int64, wait time.Du
 }
 
 // registerLocked adds a client, evicting the oldest one when there are too many.
-func (b *Broker) registerLocked(id string, since *int64) *client {
+func (b *Broker) registerLocked(id string, since *int64, noticeOnly bool) *client {
 	if len(b.clients) >= maxClients {
 		var oldest string
 		var oc *client
@@ -300,7 +327,7 @@ func (b *Broker) registerLocked(id string, since *int64) *client {
 		}
 		delete(b.clients, oldest)
 	}
-	c := &client{wake: make(chan struct{}, 1), until: b.now().Add(clientGrace)}
+	c := &client{wake: make(chan struct{}, 1), until: b.now().Add(clientGrace), noticeOnly: noticeOnly}
 	b.clients[id] = c
 	if since != nil {
 		for _, ev := range b.ring {
@@ -445,6 +472,7 @@ type HTTPHost struct{ B *Broker }
 var Default = NewBroker()
 
 func (h HTTPHost) Connected() bool { return h.B.Connected() }
+func (h HTTPHost) Listening() bool { return h.B.Listening() }
 func (h HTTPHost) Notify(n Notice) { h.B.Notify(n) }
 
 func timeoutOr(q Question, def time.Duration) time.Duration {
