@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/op/go-logging"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/proxy"
@@ -33,7 +34,7 @@ const (
 	maxGuide = 512 << 20
 )
 
-// Source is a playlist or a TV guide the user added. What was read from it is kept next to the list, in a file named by its id.
+// Source is a playlist or a TV guide the user added. Its content is kept next to the list, in a file named by its id.
 type Source struct {
 	ID      string
 	Guide   bool // an XMLTV guide, else an M3U playlist
@@ -44,7 +45,6 @@ type Source struct {
 
 	tried    time.Time
 	channels []Channel // of a playlist
-	guide    *guide
 }
 
 var (
@@ -73,8 +73,12 @@ func loadAll() {
 		return
 	}
 	for i := range sources {
-		if !sources[i].Guide { // the guides take longer, see RefreshHandler
-			sources[i].parsePlaylist(contentFile(sources[i].ID))
+		p, file := &sources[i], contentFile(sources[i].ID)
+		if !p.Guide {
+			p.parsePlaylist(file)
+		} else if err := readGuide(file, func(*bolt.Cursor, *bolt.Bucket) {}); err != nil {
+			log.Warningf("Can't read the guide %s, it will be updated: %s", p.Name, err)
+			p.Updated = time.Time{}
 		}
 	}
 }
@@ -113,11 +117,14 @@ func (p Source) Count() int {
 		return len(p.channels)
 	}
 	n := 0
-	for _, c := range Channels("", nil, false) {
-		if len(p.guide.find(c)) > 0 {
-			n++
+	channels := Channels("", nil, false)
+	readGuides([]Source{p}, func(programmes *bolt.Cursor, names *bolt.Bucket) {
+		for _, c := range channels {
+			if findChannel(c, programmes, names) != nil {
+				n++
+			}
 		}
-	}
+	})
 	return n
 }
 
@@ -143,7 +150,7 @@ func Add(ctx context.Context, p Source, text string) (Source, error) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if err := os.Rename(tmp, contentFile(p.ID)); err != nil {
+	if err := replace(tmp, p.ID); err != nil {
 		return p, err
 	}
 	list := append(slices.Clone(sources), p)
@@ -151,9 +158,6 @@ func Add(ctx context.Context, p Source, text string) (Source, error) {
 		return p, err
 	}
 	sources = list
-	if !p.Guide {
-		go readGuides()
-	}
 	return p, nil
 }
 
@@ -192,13 +196,15 @@ func (p Source) fetch(ctx context.Context, text string) (string, error) {
 	return f.Name(), nil
 }
 
+// parse reads the fetched file. A guide's becomes its database.
 func (p *Source) parse(file string) error {
 	if p.Guide {
-		g, err := parseGuide(file, wantedChannels(), time.Now())
-		if err == nil {
-			p.guide = g
+		db := file + ".db"
+		defer os.Remove(db)
+		if err := convertGuide(file, db, time.Now()); err != nil {
+			return err
 		}
-		return err
+		return os.Rename(db, file)
 	}
 	return p.parsePlaylist(file)
 }
@@ -240,8 +246,16 @@ func Remove(id string) error {
 		return err
 	}
 	sources = list
+	guideFiles.Lock()
+	defer guideFiles.Unlock()
 	os.Remove(contentFile(id))
 	return nil
+}
+
+func replace(tmp, id string) error {
+	guideFiles.Lock()
+	defer guideFiles.Unlock()
+	return os.Rename(tmp, contentFile(id))
 }
 
 // Refresh reads a playlist or a guide again. After a failure the old content stays, and the source tells the error.
@@ -269,7 +283,7 @@ func Refresh(ctx context.Context, id string) (Source, error) {
 		return Source{}, ErrNotFound // removed meanwhile
 	}
 	if err == nil {
-		err = os.Rename(tmp, contentFile(id))
+		err = replace(tmp, id)
 	}
 	p := &sources[i]
 	if err != nil {
@@ -278,9 +292,6 @@ func Refresh(ctx context.Context, id string) (Source, error) {
 	} else {
 		fresh.Updated, fresh.Error = fresh.tried, ""
 		*p = fresh
-		if !p.Guide {
-			go readGuides()
-		}
 	}
 	if err := save(sources); err != nil {
 		log.Errorf("Can't save the list of playlists: %s", err)
@@ -304,11 +315,7 @@ func due(p Source, now time.Time) bool {
 
 // RefreshHandler updates the sources until Elementum exits.
 func RefreshHandler() {
-	readGuides()
 	for {
-		if since := time.Unix(guidesRead.Load(), 0); time.Since(since) >= guideEvery {
-			readGuides() // their programmes are kept only some days ahead
-		}
 		for _, p := range Sources() {
 			if due(p, time.Now()) {
 				Refresh(context.Background(), p.ID)

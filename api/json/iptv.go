@@ -121,12 +121,13 @@ func (Server) ListIptvChannels(c *gin.Context, p ListIptvChannelsParams) {
 	}
 	all := iptv.Channels(derefOr(p.Playlist), p.Group, derefOr(p.Sort) == ListIptvChannelsParamsSortName)
 	out := IptvChannelPage{Items: []IptvChannel{}, Page: page, Limit: limit, TotalPages: (len(all) + limit - 1) / limit, TotalResults: len(all)}
-	sources := iptv.Sources()
 	if page <= out.TotalPages { // also keeps the product below from overflowing
 		start := (page - 1) * limit
-		for _, ch := range all[start:min(start+limit, len(all))] {
+		channels := all[start:min(start+limit, len(all))]
+		schedules := iptv.Schedules(iptv.Sources(), channels, from, from.Add(time.Duration(hours)*time.Hour))
+		for i, ch := range channels {
 			programmes := []IptvProgramme{}
-			for _, x := range iptv.Schedule(sources, ch, from, from.Add(time.Duration(hours)*time.Hour)) {
+			for _, x := range schedules[i] {
 				programmes = append(programmes, IptvProgramme{Start: x.Start.Unix(), Stop: x.Stop.Unix(), Title: x.Title, Text: x.Text})
 			}
 			out.Items = append(out.Items, IptvChannel{

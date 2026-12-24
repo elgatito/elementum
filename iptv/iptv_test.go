@@ -181,7 +181,7 @@ func TestGuide(t *testing.T) {
 		return `<programme start="` + at(from) + `"` + stop + ` channel="` + ch + `"><title>` + title + `</title><title lang="en">other</title><desc>About &amp; more</desc></programme>`
 	}
 	text := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE tv SYSTEM "xmltv.dtd"><tv><channel id="one.tv"><display-name>1</display-name></channel><channel id="2"><display-name>Two</display-name><display-name>channel two</display-name></channel>` +
-		show("one.tv", 1, "", "B") + show("one.tv", 0, "", "A") + show("one.tv", 5, ` stop="`+at(6)+`"`, "C") + show("one.tv", 100, ` stop="`+at(101)+`"`, "too far") +
+		show("one.tv", 1, "", "B") + show("one.tv", 0, "", "A") + show("one.tv", 5, ` stop="`+at(6)+`"`, "C") + show("one.tv", 100, ` stop="`+at(101)+`"`, "far") + show("one.tv", -90, ` stop="`+at(-89)+`"`, "past") +
 		show("2", 0, ` stop="`+at(3)+`"`, "X") + show("3", 0, ` stop="`+at(3)+`"`, "nobody's") + `</tv>`
 	var zipped strings.Builder
 	z := gzip.NewWriter(&zipped)
@@ -190,13 +190,13 @@ func TestGuide(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "guide.xml.gz")
 	os.WriteFile(file, []byte(zipped.String()), 0600)
 	g, err := Add(ctx, Source{Guide: true, Address: file}, "")
-	if err != nil || g.Count() != 3 || len(g.guide.programmes) != 2 {
+	if err != nil || g.Count() != 3 {
 		t.Fatalf("%+v, %v", g, err)
 	}
 
 	titles := func(n int, from, to time.Duration) string {
 		var out []string
-		for _, p := range Schedule(Sources(), Channels("", nil, false)[n], now.Add(from), now.Add(to)) {
+		for _, p := range Schedules(Sources(), Channels("", nil, false)[n:n+1], now.Add(from), now.Add(to))[0] {
 			out = append(out, p.Title)
 		}
 		return strings.Join(out, " ")
@@ -212,13 +212,15 @@ func TestGuide(t *testing.T) {
 		{1, 150 * time.Minute, 0, "A B"},             // shifted by two hours
 		{2, time.Hour, 0, "X"},                       // by name
 		{2, 4 * time.Hour, 5 * time.Hour, ""},        // after the last one
+		{0, 99 * time.Hour, 0, "far"},                // days ahead
+		{0, -80 * time.Hour, 0, "A B"},               // the past is not kept
 		{3, 0, time.Hour, ""},                        // not in the guide
 	} {
 		if got := titles(c.n, c.from, c.to); got != c.want {
 			t.Errorf("channel %d at %s: %q, want %q", c.n, c.from, got, c.want)
 		}
 	}
-	if p := Schedule(Sources(), Channels("", nil, false)[0], now, now)[0]; !p.Stop.Equal(now.Add(time.Hour)) || p.Text != "About & more" {
+	if p := Schedules(Sources(), Channels("", nil, false)[:1], now, now)[0][0]; !p.Stop.Equal(now.Add(time.Hour)) || p.Text != "About & more" {
 		t.Errorf("first: %+v", p)
 	}
 	for _, bad := range []string{m3u, "<html><body>login</body></html>"} {
@@ -230,12 +232,13 @@ func TestGuide(t *testing.T) {
 	// A restart, and a playlist that comes after its guide.
 	sources = nil
 	loadAll()
-	readGuides()
 	if got := titles(0, 30*time.Minute, 0); got != "A B" {
 		t.Errorf("after a restart: %q", got)
 	}
 	Add(ctx, Source{Name: "more"}, "#EXTM3U\n#EXTINF:-1 tvg-id=\"3\",Three\nhttp://a/5\n")
-	readGuides()
+	if left, _ := filepath.Glob(filepath.Join(dir(), "*.*")); len(left) != 1 { // only sources.json
+		t.Errorf("left: %v", left)
+	}
 	if got := titles(1, 0, 0); got != "nobody's" { // number 1 of the second list
 		t.Errorf("new playlist: %q", got)
 	}
@@ -250,5 +253,21 @@ func TestXmltvTime(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: %s", in, got)
 		}
+	}
+}
+
+func TestDamagedGuide(t *testing.T) {
+	was := config.Get().ProfilePath
+	config.Get().ProfilePath = t.TempDir()
+	defer func() { config.Get().ProfilePath, sources = was, nil }()
+	g, err := Add(context.Background(), Source{Guide: true, Name: "g"}, "<tv></tv>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(contentFile(g.ID), []byte("<tv>not a database</tv>"), 0600)
+	sources = nil
+	loadAll()
+	if s := Sources(); len(s) != 1 || !s[0].Updated.IsZero() || s[0].Count() != 0 {
+		t.Errorf("%+v", s)
 	}
 }

@@ -2,23 +2,21 @@ package iptv
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"compress/gzip"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
+	bolt "go.etcd.io/bbolt"
 	"golang.org/x/net/html/charset"
 )
-
-// guideDays is how far ahead programmes are kept.
-// shortcut: they are in memory, 200-300 MB for 3000 channels that have a guide with long texts; move them to the database if that is too much somewhere.
-const guideDays = 3
 
 // Programme is a part of a channel's schedule.
 type Programme struct {
@@ -26,20 +24,17 @@ type Programme struct {
 	Title, Text string
 }
 
-// guide has the programmes of the channels that are in the playlists.
-type guide struct {
-	programmes map[string][]Programme // by the guide's channel id, in lower case
-	ids        map[string]string      // by plain name
-}
-
-// wanted is what the playlists' channels are called.
-type wanted struct{ ids, names map[string]bool }
-
+// A guide is kept on disk, as a database that is open only while a request reads it: they have hundreds of thousands
+// of programmes, and most of the time nobody watches TV.
 var (
-	errNoGuide = errors.New("this is not a TV guide in XMLTV format")
+	programmesBucket = []byte("programmes") // channel id + 0 + start -> stop, title + 0 + text; the times are unix seconds
+	namesBucket      = []byte("names")      // plain name of a channel -> its id
 
-	guidesMu   sync.Mutex // one reading at a time
-	guidesRead atomic.Int64
+	errNoGuide      = errors.New("this is not a TV guide in XMLTV format")
+	errGuideDamaged = errors.New("the guide is damaged or incomplete")
+
+	// guideFiles is held while a guide's file is read, and exclusively while it is replaced: Windows can't replace an open file.
+	guideFiles sync.RWMutex
 
 	spaces = strings.NewReplacer(" ", "", "_", "", "\u00a0", "")
 )
@@ -49,67 +44,55 @@ func plain(name string) string {
 	return strings.ToLower(spaces.Replace(name))
 }
 
-func wantedChannels() wanted {
-	w := wanted{map[string]bool{}, map[string]bool{}}
-	for _, c := range Channels("", nil, false) {
-		w.ids[c.guideID], w.names[plain(c.Name)], w.names[plain(c.guideName)] = true, true, true
-	}
-	delete(w.ids, "")
-	delete(w.names, "")
-	return w
+func programmeKey(id string, start int64) []byte {
+	return binary.BigEndian.AppendUint64(append([]byte(id), 0), uint64(start))
 }
 
-// readGuides takes the programmes from the saved guides again, for playlists that changed and days that passed.
-func readGuides() {
-	guidesMu.Lock()
-	defer guidesMu.Unlock()
-	guidesRead.Store(time.Now().Unix())
-	for _, p := range Sources() {
-		if !p.Guide {
-			continue
-		}
-		if err := p.parse(contentFile(p.ID)); err != nil {
-			log.Warningf("Can't read the guide %s: %s", p.Name, err)
-			continue
-		}
-		mu.Lock()
-		// not when it was removed or updated meanwhile
-		if i := slices.IndexFunc(sources, func(s Source) bool { return s.ID == p.ID && s.Updated.Equal(p.Updated) }); i >= 0 {
-			sources[i].guide = p.guide
-		}
-		mu.Unlock()
-	}
-}
-
-// parseGuide reads an XMLTV file, also a gzipped one, piece by piece: they have hundreds of megabytes.
-func parseGuide(file string, want wanted, now time.Time) (*guide, error) {
+// convertGuide turns an XMLTV file, also a gzipped one, into a guide's database. It goes piece by piece: unpacked they
+// have hundreds of megabytes. Programmes of the past are left out.
+func convertGuide(file, out string, now time.Time) (err error) {
 	f, err := os.Open(file)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
 	in := bufio.NewReaderSize(f, 1<<20)
 	var r io.Reader = in
 	if magic, _ := in.Peek(2); string(magic) == "\x1f\x8b" {
 		if r, err = gzip.NewReader(in); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	d := xml.NewDecoder(io.LimitReader(r, 4<<30)) // a small file can unpack to an endless one
 	d.CharsetReader = charset.NewReaderLabel
 	d.Strict = false
 
-	g := &guide{map[string][]Programme{}, map[string]string{}}
-	keep, known := map[string]bool{}, false
+	db, err := bolt.Open(out, 0600, &bolt.Options{NoSync: true, NoFreelistSync: true, FreelistType: bolt.FreelistMapType})
+	if err != nil {
+		return err
+	}
+	defer func() { err = cmp.Or(err, db.Close()) }()
+	tx, err := db.Begin(true)
+	if err != nil {
+		return err
+	}
+	defer func() { tx.Rollback() }() // does nothing after a commit
+	programmes, err := tx.CreateBucket(programmesBucket)
+	if err != nil {
+		return err
+	}
+	type name struct{ name, id string }
+	var names []name
+	known, pending, first := false, 0, now.AddDate(0, 0, -1)
 	for {
 		token, err := d.Token()
 		if err == io.EOF {
 			break
 		} else if err != nil {
 			if !known {
-				return nil, errNoGuide
+				return errNoGuide
 			}
-			return nil, errors.New("the guide is damaged or incomplete")
+			return errGuideDamaged
 		}
 		el, ok := token.(xml.StartElement)
 		if !ok {
@@ -122,26 +105,19 @@ func parseGuide(file string, want wanted, now time.Time) (*guide, error) {
 			var c struct {
 				Names []string `xml:"display-name"`
 			}
-			id := strings.ToLower(attr(el, "id"))
-			if err := d.DecodeElement(&c, &el); err != nil {
-				return nil, errors.New("the guide is damaged or incomplete")
+			if d.DecodeElement(&c, &el) != nil {
+				return errGuideDamaged
 			}
-			keep[id] = keep[id] || want.ids[id]
 			for _, n := range c.Names {
-				if n = plain(strings.TrimSpace(n)); want.names[n] {
-					keep[id] = true
-					if _, ok := g.ids[n]; !ok {
-						g.ids[n] = id
-					}
+				if n = plain(strings.TrimSpace(n)); n != "" {
+					names = append(names, name{n, strings.ToLower(attr(el, "id"))})
 				}
 			}
 		case "programme":
-			id := strings.ToLower(attr(el, "channel"))
 			start, ok := xmltvTime(attr(el, "start"))
-			stop, _ := xmltvTime(attr(el, "stop")) // optional
-			if !ok || !(keep[id] || want.ids[id]) || start.After(now.AddDate(0, 0, guideDays)) || start.Before(now.AddDate(0, 0, -1)) {
-				if err := d.Skip(); err != nil {
-					return nil, errors.New("the guide is damaged or incomplete")
+			if !ok || start.Before(first) {
+				if d.Skip() != nil {
+					return errGuideDamaged
 				}
 				continue
 			}
@@ -149,35 +125,51 @@ func parseGuide(file string, want wanted, now time.Time) (*guide, error) {
 				Titles []string `xml:"title"`
 				Texts  []string `xml:"desc"`
 			}
-			if err := d.DecodeElement(&p, &el); err != nil {
-				return nil, errors.New("the guide is damaged or incomplete")
+			if d.DecodeElement(&p, &el) != nil {
+				return errGuideDamaged
 			}
-			if len(p.Titles) > 0 {
-				text := ""
-				if len(p.Texts) > 0 {
-					text = shorten(strings.TrimSpace(p.Texts[0]), 300)
+			if len(p.Titles) == 0 {
+				continue
+			}
+			value := make([]byte, 8, 256)
+			if stop, ok := xmltvTime(attr(el, "stop")); ok { // it may be missing
+				binary.BigEndian.PutUint64(value, uint64(stop.Unix()))
+			}
+			value = append(append(value, strings.TrimSpace(p.Titles[0])...), 0)
+			if len(p.Texts) > 0 {
+				value = append(value, shorten(strings.TrimSpace(p.Texts[0]), 1000)...)
+			}
+			if err := programmes.Put(programmeKey(strings.ToLower(attr(el, "channel")), start.Unix()), value); err != nil {
+				return err
+			}
+			if pending++; pending == 10000 { // what isn't committed is in memory
+				pending = 0
+				if err := tx.Commit(); err != nil {
+					return err
 				}
-				g.programmes[id] = append(g.programmes[id], Programme{start, stop, strings.TrimSpace(p.Titles[0]), text})
+				if tx, err = db.Begin(true); err != nil {
+					return err
+				}
+				programmes = tx.Bucket(programmesBucket)
 			}
 		}
 	}
 	if !known {
-		return nil, errNoGuide
+		return errNoGuide
 	}
-	for id, list := range g.programmes {
-		slices.SortStableFunc(list, func(a, b Programme) int { return a.Start.Compare(b.Start) })
-		out := list[:0]
-		for i, p := range list {
-			if i+1 < len(list) && (p.Stop.IsZero() || p.Stop.After(list[i+1].Start)) {
-				p.Stop = list[i+1].Start // unknown, or they overlap
-			}
-			if p.Stop.After(p.Start) { // also drops the first of two at the same time
-				out = append(out, p)
+	byName, err := tx.CreateBucket(namesBucket)
+	if err != nil {
+		return err
+	}
+	c := programmes.Cursor()
+	for _, n := range names { // several channels can have one name: the first with programmes is taken
+		if k, _ := c.Seek(append([]byte(n.id), 0)); bytes.HasPrefix(k, append([]byte(n.id), 0)) && byName.Get([]byte(n.name)) == nil {
+			if err := byName.Put([]byte(n.name), []byte(n.id)); err != nil {
+				return err
 			}
 		}
-		g.programmes[id] = slices.Clip(out)
 	}
-	return g, nil
+	return tx.Commit()
 }
 
 func attr(el xml.StartElement, name string) string {
@@ -210,45 +202,105 @@ func shorten(s string, n int) string {
 	return s
 }
 
-// find returns the whole schedule of a channel, without its shift.
-func (g *guide) find(c Channel) []Programme {
-	if g == nil {
-		return nil // not read yet
+// readGuides calls f with each guide, in the order they were added. One that can't be read is left out.
+func readGuides(sources []Source, f func(programmes *bolt.Cursor, names *bolt.Bucket)) {
+	for _, s := range sources {
+		if !s.Guide {
+			continue
+		}
+		if err := readGuide(contentFile(s.ID), f); err != nil {
+			log.Warningf("Can't read the guide %s: %s", s.Name, err)
+		}
 	}
-	if list := g.programmes[c.guideID]; c.guideID != "" && len(list) > 0 {
-		return list
+}
+
+func readGuide(file string, f func(programmes *bolt.Cursor, names *bolt.Bucket)) error {
+	guideFiles.RLock()
+	defer guideFiles.RUnlock()
+	if _, err := os.Stat(file); err != nil {
+		return err // Open would make a new one
 	}
+	db, err := bolt.Open(file, 0600, &bolt.Options{ReadOnly: true, Timeout: 5 * time.Second})
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.View(func(tx *bolt.Tx) error {
+		p, n := tx.Bucket(programmesBucket), tx.Bucket(namesBucket)
+		if p == nil || n == nil {
+			return errGuideDamaged
+		}
+		f(p.Cursor(), n)
+		return nil
+	})
+}
+
+// findChannel returns what the keys of a channel's programmes begin with, or nil when the guide has none.
+func findChannel(c Channel, programmes *bolt.Cursor, names *bolt.Bucket) []byte {
+	ids := []string{c.guideID}
 	for _, name := range []string{c.guideName, c.Name} {
-		if id, ok := g.ids[plain(name)]; ok && len(g.programmes[id]) > 0 {
-			return g.programmes[id]
+		if name = plain(name); name != "" {
+			ids = append(ids, string(names.Get([]byte(name))))
+		}
+	}
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		prefix := append([]byte(id), 0)
+		if k, _ := programmes.Seek(prefix); bytes.HasPrefix(k, prefix) {
+			return prefix
 		}
 	}
 	return nil
 }
 
-// Schedule tells what a channel shows from one time to another, and at least what is on at the first and what is next.
-// The first guide that knows the channel is taken.
-func Schedule(sources []Source, c Channel, from, to time.Time) []Programme {
-	for _, s := range sources {
-		list := s.guide.find(c)
-		if len(list) == 0 {
+// Schedules tells what the channels show from one time to another, and at least what is on at the first and what is
+// next. The first guide that knows a channel is taken.
+func Schedules(sources []Source, channels []Channel, from, to time.Time) [][]Programme {
+	out := make([][]Programme, len(channels))
+	readGuides(sources, func(programmes *bolt.Cursor, names *bolt.Bucket) {
+		for i, c := range channels {
+			if len(out[i]) == 0 {
+				if prefix := findChannel(c, programmes, names); prefix != nil {
+					out[i] = schedule(programmes, prefix, c.shift, from, to)
+				}
+			}
+		}
+	})
+	return out
+}
+
+func schedule(c *bolt.Cursor, prefix []byte, shift time.Duration, from, to time.Time) (out []Programme) {
+	from, to = from.Add(-shift), to.Add(-shift)
+	start := func(k []byte) time.Time {
+		return time.Unix(int64(binary.BigEndian.Uint64(k[len(prefix):])), 0)
+	}
+	valid := func(k []byte) bool { return bytes.HasPrefix(k, prefix) && len(k) == len(prefix)+8 }
+
+	// The programme that is on at `from` is the one before the first that starts later.
+	id := string(prefix[:len(prefix)-1])
+	c.Seek(programmeKey(id, from.Unix()+1))
+	k, v := c.Prev()
+	if !valid(k) {
+		k, v = c.Seek(prefix)
+	}
+	for valid(k) {
+		p := Programme{Start: start(k), Stop: time.Unix(int64(binary.BigEndian.Uint64(v)), 0)}
+		title, text, _ := bytes.Cut(v[8:], []byte{0})
+		p.Title, p.Text = string(title), string(text)
+		k, v = c.Next()
+		if valid(k) && (p.Stop.Unix() == 0 || p.Stop.After(start(k))) {
+			p.Stop = start(k) // unknown, or they overlap
+		}
+		if !p.Stop.After(from) || !p.Stop.After(p.Start) {
 			continue
 		}
-		i, _ := slices.BinarySearchFunc(list, from.Add(-c.shift), func(p Programme, t time.Time) int {
-			if p.Stop.After(t) {
-				return 1
-			}
-			return -1
-		})
-		var out []Programme
-		for _, p := range list[i:] {
-			p.Start, p.Stop = p.Start.Add(c.shift), p.Stop.Add(c.shift)
-			if len(out) >= 2 && !p.Start.Before(to) {
-				break
-			}
-			out = append(out, p)
+		if len(out) >= 2 && !p.Start.Before(to) {
+			break
 		}
-		return out
+		p.Start, p.Stop = p.Start.Add(shift), p.Stop.Add(shift)
+		out = append(out, p)
 	}
-	return nil
+	return out
 }
