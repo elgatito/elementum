@@ -17,9 +17,6 @@ var cmdLog = logging.MustGetLogger("cmd")
 // ClearCache ...
 func ClearCache(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	key := ctx.Params.ByName("key")
 	if key != "" {
@@ -46,9 +43,6 @@ func ClearCache(ctx *gin.Context) {
 // ClearCacheTMDB ...
 func ClearCacheTMDB(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	log.Debug("Removing TMDB cache")
 
@@ -60,9 +54,6 @@ func ClearCacheTMDB(ctx *gin.Context) {
 // ClearCacheTrakt ...
 func ClearCacheTrakt(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	log.Debug("Removing Trakt cache")
 
@@ -113,9 +104,6 @@ func ClearTmdbCache(ctx *gin.Context) {
 // ResetPath ...
 func ResetPath(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	if config.Args.ConfigPath != "" {
 		config.SetSetting("download_path", "")
@@ -123,22 +111,17 @@ func ResetPath(ctx *gin.Context) {
 		config.SetSetting("torrents_path", config.TranslatePath(xbmcHost, "special://temp/elementum_torrents/"))
 		return
 	}
-	xbmcHost.SetSetting("download_path", "")
-	xbmcHost.SetSetting("library_path", "special://temp/elementum_library/")
-	xbmcHost.SetSetting("torrents_path", "special://temp/elementum_torrents/")
+	config.SetSetting("download_path", "")
+	config.SetSetting("library_path", "special://temp/elementum_library/")
+	config.SetSetting("torrents_path", "special://temp/elementum_torrents/")
 }
 
 // ResetCustomPath ...
 func ResetCustomPath(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
-
 	path := ctx.Params.ByName("path")
 
 	if path != "" {
-		xbmcHost.SetSetting(path+"_path", "/")
+		config.SetSetting(path+"_path", "/")
 	}
 }
 
@@ -186,9 +169,6 @@ func SetViewMode(ctx *gin.Context) {
 // ClearDatabaseDeletedMovies ...
 func ClearDatabaseDeletedMovies(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	log.Debug("Removing deleted movies from database")
 
@@ -208,9 +188,6 @@ func ClearDatabaseDeletedMovies(ctx *gin.Context) {
 // ClearDatabaseMovies ...
 func ClearDatabaseMovies(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	log.Debug("Removing movies from database")
 
@@ -230,9 +207,6 @@ func ClearDatabaseMovies(ctx *gin.Context) {
 // ClearDatabaseDeletedShows ...
 func ClearDatabaseDeletedShows(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	log.Debug("Removing deleted shows from database")
 
@@ -247,9 +221,6 @@ func ClearDatabaseDeletedShows(ctx *gin.Context) {
 // ClearDatabaseShows ...
 func ClearDatabaseShows(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	log.Debug("Removing shows from database")
 
@@ -264,9 +235,6 @@ func ClearDatabaseShows(ctx *gin.Context) {
 // ClearDatabaseTorrentHistory ...
 func ClearDatabaseTorrentHistory(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	log.Debug("Removing torrent history from database")
 
@@ -282,9 +250,6 @@ func ClearDatabaseTorrentHistory(ctx *gin.Context) {
 // ClearDatabaseSearchHistory ...
 func ClearDatabaseSearchHistory(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	log.Debug("Removing search history from database")
 
@@ -298,9 +263,6 @@ func ClearDatabaseSearchHistory(ctx *gin.Context) {
 // ClearDatabase ...
 func ClearDatabase(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	log.Debug("Removing all the database")
 
@@ -323,9 +285,6 @@ func ClearDatabase(ctx *gin.Context) {
 // CompactDatabase ...
 func CompactDatabase(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	if !confirmOn(xbmcHost, ui.ConfirmTimed, "LOCALIZE[30471]") {
 		ctx.String(200, "")
@@ -346,9 +305,6 @@ func CompactDatabase(ctx *gin.Context) {
 // CompactCache ...
 func CompactCache(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	if !confirmOn(xbmcHost, ui.ConfirmTimed, "LOCALIZE[30471]") {
 		ctx.String(200, "")

@@ -80,9 +80,6 @@ var pasteProjects = []PasteProject{
 // Pastebin uploads /debug/:type to pastebin
 func Pastebin(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	host := ui.For(xbmcHost)
 	dialog := host.Progress(ui.Progress{Title: "Elementum", Message: "LOCALIZE[30457]", Background: true})

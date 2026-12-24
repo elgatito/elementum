@@ -990,7 +990,9 @@ func ClearTraktCache(xbmcHost *xbmc.XBMCHost) {
 	if cacheDB != nil {
 		cacheDB.DeleteWithPrefix(database.CommonBucket, []byte(cache.TraktKey))
 	}
-	xbmcHost.Refresh()
+	if xbmcHost != nil {
+		xbmcHost.Refresh()
+	}
 }
 
 // ClearTmdbCache deletes cached tmdb data
@@ -999,7 +1001,9 @@ func ClearTmdbCache(xbmcHost *xbmc.XBMCHost) {
 	if cacheDB != nil {
 		cacheDB.DeleteWithPrefix(database.CommonBucket, []byte(cache.TMDBKey))
 	}
-	xbmcHost.Refresh()
+	if xbmcHost != nil {
+		xbmcHost.Refresh()
+	}
 }
 
 //

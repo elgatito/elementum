@@ -173,9 +173,6 @@ func fileSize(path string) string {
 // SelectNetworkInterface ...
 func SelectNetworkInterface(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	typeName := ctx.Params.ByName("type")
 
@@ -221,15 +218,15 @@ func SelectNetworkInterface(ctx *gin.Context) {
 	}
 
 	choice := -1
-	if idx, answered := ui.Kodi(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30474]", Options: items}); answered {
+	if idx, answered := ui.For(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30474]", Options: items}); answered {
 		choice = idx[0]
 	}
 	if choice >= 0 && choice < len(ifaces) {
-		xbmcHost.SetSetting("listen_autodetect_ip", "false")
+		config.SetSetting("listen_autodetect_ip", "false")
 		if typeName == "listen" {
-			xbmcHost.SetSetting("listen_interfaces", ifaces[choice].Name)
+			config.SetSetting("listen_interfaces", ifaces[choice].Name)
 		} else {
-			xbmcHost.SetSetting("outgoing_interfaces", ifaces[choice].Name)
+			config.SetSetting("outgoing_interfaces", ifaces[choice].Name)
 		}
 	}
 
@@ -239,9 +236,6 @@ func SelectNetworkInterface(ctx *gin.Context) {
 // SelectLanguage ...
 func SelectLanguage(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	lang := ui.LanguageOf(xbmcHost)
 	languageSelector(xbmcHost, "language", "", []string{ui.Translate(lang, "LOCALIZE[30698]")})
@@ -252,9 +246,6 @@ func SelectLanguage(ctx *gin.Context) {
 // SelectSecondLanguage ...
 func SelectSecondLanguage(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	lang := ui.LanguageOf(xbmcHost)
 	languageSelector(xbmcHost, "second_language", ui.Translate(lang, "LOCALIZE[30701]"), []string{ui.Translate(lang, "LOCALIZE[30701]")})
@@ -265,9 +256,6 @@ func SelectSecondLanguage(ctx *gin.Context) {
 // SelectStrmLanguage ...
 func SelectStrmLanguage(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	lang := ui.LanguageOf(xbmcHost)
 	languageSelector(xbmcHost, "strm_language", ui.Translate(lang, "LOCALIZE[30698]"), []string{ui.Translate(lang, "LOCALIZE[30698]"), ui.Translate(lang, "LOCALIZE[30477]") + " | Original"})
@@ -276,7 +264,8 @@ func SelectStrmLanguage(ctx *gin.Context) {
 }
 
 func languageSelector(xbmcHost *xbmc.XBMCHost, nameSetting, defaultSetting string, initialValues []string) {
-	currentSetting := xbmcHost.GetSettingString(nameSetting)
+	raw := config.RawSettings()
+	currentSetting := raw.ToString(nameSetting)
 
 	items := make([]string, 0)
 	items = append(items, initialValues...)
@@ -296,13 +285,13 @@ func languageSelector(xbmcHost *xbmc.XBMCHost, nameSetting, defaultSetting strin
 	}
 
 	choice := -1
-	if idx, answered := ui.Kodi(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30373]", Options: items, Preselect: []int{selected}}); answered {
+	if idx, answered := ui.For(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30373]", Options: items, Preselect: []int{selected}}); answered {
 		choice = idx[0]
 	}
 	if choice >= 1 {
-		xbmcHost.SetSetting(nameSetting, items[choice])
+		config.SetSetting(nameSetting, items[choice])
 	} else if choice == 0 {
-		xbmcHost.SetSetting(nameSetting, defaultSetting)
+		config.SetSetting(nameSetting, defaultSetting)
 	}
 }
 

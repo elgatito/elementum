@@ -239,8 +239,18 @@ func trackerContextMenu(menu [][]string) [][]string {
 
 // settingsTracker returns the tracker selected in Kodi settings right now. Settings actions run before
 // the daemon reloads its configuration, so config.Get() can still hold the previous selection.
+// settingOf reads a setting for a request: from its Kodi, whose settings dialog may hold a value Elementum has not
+// reloaded yet, or Elementum's own for the Web UI and without Kodi.
+func settingOf(h *xbmc.XBMCHost, key string) string {
+	if h != nil && h.UIClient == "" {
+		return h.GetSettingString(key)
+	}
+	raw := config.RawSettings()
+	return raw.ToString(key)
+}
+
 func settingsTracker(xbmcHost *xbmc.XBMCHost) tracker.Provider {
-	if i := xbmcHost.GetSettingInt("tracker_provider"); i > 0 && i < len(config.TrackerProviders) {
+	if i, _ := strconv.Atoi(settingOf(xbmcHost, "tracker_provider")); i > 0 && i < len(config.TrackerProviders) {
 		return tracker.Get(config.TrackerProviders[i])
 	}
 	return tracker.Selected()

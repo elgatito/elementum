@@ -1668,9 +1668,6 @@ func SelectTrackerUserList(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	action := ctx.Params.ByName("action")
 	media := ctx.Params.ByName("media")
@@ -1692,12 +1689,12 @@ func SelectTrackerUserList(ctx *gin.Context) {
 		items = append(items, l.Name)
 	}
 	// The choice is stored in Kodi's settings, so only that Kodi is asked.
-	idx, answered := ui.Kodi(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30438]", Options: items})
+	idx, answered := ui.For(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30438]", Options: items})
 	if answered && idx[0] < len(lists) {
 		choice := idx[0]
-		xbmcHost.SetSetting(fmt.Sprintf("trakt_sync_%s_%s_location", action, media), "2")
-		xbmcHost.SetSetting(fmt.Sprintf("trakt_sync_%s_%s_list_name", action, media), lists[choice].Name)
-		xbmcHost.SetSetting(fmt.Sprintf("trakt_sync_%s_%s_list", action, media), lists[choice].ID)
+		config.SetSetting(fmt.Sprintf("trakt_sync_%s_%s_location", action, media), "2")
+		config.SetSetting(fmt.Sprintf("trakt_sync_%s_%s_list_name", action, media), lists[choice].Name)
+		config.SetSetting(fmt.Sprintf("trakt_sync_%s_%s_list", action, media), lists[choice].ID)
 	}
 
 	ctx.String(200, "")
@@ -1708,9 +1705,6 @@ func SelectTrackerSyncLists(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 	defer ctx.String(200, "")
 
 	p := settingsTracker(xbmcHost)
@@ -1727,7 +1721,7 @@ func SelectTrackerSyncLists(ctx *gin.Context) {
 	}
 	lists = slices.DeleteFunc(lists, func(l *tracker.List) bool { return l == nil })
 
-	selected := strings.Split(xbmcHost.GetSettingString("trakt_sync_userlists_ids"), ",")
+	selected := strings.Split(settingOf(xbmcHost, "trakt_sync_userlists_ids"), ",")
 	items := make([]string, 0, len(lists))
 	preselect := []int{}
 	for i, l := range lists {
@@ -1737,7 +1731,7 @@ func SelectTrackerSyncLists(ctx *gin.Context) {
 		}
 	}
 
-	chosen, answered := ui.Kodi(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30808]", Options: items, Preselect: preselect, Multi: true})
+	chosen, answered := ui.For(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30808]", Options: items, Preselect: preselect, Multi: true})
 	if !answered {
 		return
 	}
@@ -1749,8 +1743,8 @@ func SelectTrackerSyncLists(ctx *gin.Context) {
 			names = append(names, lists[i].Name)
 		}
 	}
-	xbmcHost.SetSetting("trakt_sync_userlists_names", strings.Join(names, ", "))
-	xbmcHost.SetSetting("trakt_sync_userlists_ids", strings.Join(ids, ","))
+	config.SetSetting("trakt_sync_userlists_names", strings.Join(names, ", "))
+	config.SetSetting("trakt_sync_userlists_ids", strings.Join(ids, ","))
 }
 
 // ToggleWatched mark as watched or unwatched on the active tracker and in Kodi library
