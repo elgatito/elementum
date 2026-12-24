@@ -1,0 +1,65 @@
+package jsonapi_test
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/trakt"
+	"github.com/elgatito/elementum/util/reqapi"
+)
+
+// A show's progress is fetched again only when it was watched since, or when the last fetch failed.
+func TestWatchedShowsProgressFetchesOnlyChanges(t *testing.T) {
+	token := config.Get().TraktToken
+	config.Get().TraktToken = "t"
+	t.Cleanup(func() { config.Get().TraktToken = token })
+
+	day, down := 1, false // when show 902 was last watched, and whether its progress fails
+	seen := stubAPI(t, reqapi.TraktAPI, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/sync/last_activities":
+			fmt.Fprintf(w, `{"episodes": {"watched_at": "2026-01-%02dT00:00:00Z"}}`, day)
+		case r.URL.Path == "/sync/watched/shows":
+			fmt.Fprintf(w, `[{"last_watched_at": "2025-01-01T00:00:00Z", "show": {"ids": {"trakt": 901}}},
+				{"last_watched_at": "2026-01-%02dT00:00:00Z", "show": {"ids": {"trakt": 902}}}]`, day)
+		case down && strings.HasPrefix(r.URL.Path, "/shows/902/"):
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			fmt.Fprintf(w, `{"next_episode": {"season": 1, "number": %d}}`, day)
+		}
+	})
+	before := 0
+	check := func(step string, episodes []int, fetched ...string) {
+		t.Helper()
+		shows, err := trakt.WatchedShowsProgress()
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		var got []int
+		for _, s := range shows {
+			got = append(got, s.Episode.Number)
+		}
+		var ids []string
+		for _, s := range seen()[before:] {
+			if p := strings.Split(s, "/"); p[1] == "shows" {
+				ids = append(ids, p[2])
+			}
+		}
+		before = len(seen())
+		slices.Sort(ids)
+		if !slices.Equal(got, episodes) || !slices.Equal(ids, fetched) {
+			t.Errorf("%s: episodes %v, fetched %v; want %v, %v", step, got, ids, episodes, fetched)
+		}
+	}
+	check("first", []int{1, 1}, "901", "902")
+	check("unchanged", []int{1, 1})
+	day, down = 2, true
+	check("watched, but Trakt fails", []int{1}, "902")
+	down = false
+	check("Trakt is back", []int{1, 2}, "902")
+	check("unchanged again", []int{1, 2})
+}

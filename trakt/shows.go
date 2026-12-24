@@ -622,8 +622,6 @@ func WatchedShowsProgress() (shows []*ProgressShow, err error) {
 			var cachedWatchedAt time.Time
 
 			defer func() {
-				cacheStore.Set(fmt.Sprintf(cache.TraktWatchedShowsProgressWatchedKey, show.Show.IDs.Trakt), show.LastWatchedAt, cache.TraktWatchedShowsProgressWatchedExpire)
-
 				watchedProgressShows[idx] = watchedProgressShow
 
 				if watchedProgressShow != nil && watchedProgressShow.NextEpisode != nil && watchedProgressShow.NextEpisode.Number != 0 && watchedProgressShow.NextEpisode.Season != 0 {
@@ -651,12 +649,14 @@ func WatchedShowsProgress() (shows []*ProgressShow, err error) {
 				Description: "watched progress shows",
 			}
 
-			if err = req.Do(); err != nil {
+			if err := req.Do(); err != nil {
 				log.Errorf("Error getting endpoint %s for show '%d': %#v", endPoint, show.Show.IDs.Trakt, err)
 				return
 			}
 
-			defer cacheStore.Set(fmt.Sprintf(cache.TraktWatchedShowsProgressKey, show.Show.IDs.Trakt), &watchedProgressShow, cache.TraktWatchedShowsProgressExpire)
+			// Only after a fetch: a write for each of hundreds of shows takes seconds on a slow disk
+			cacheStore.Set(fmt.Sprintf(cache.TraktWatchedShowsProgressKey, show.Show.IDs.Trakt), &watchedProgressShow, cache.TraktWatchedShowsProgressExpire)
+			cacheStore.Set(fmt.Sprintf(cache.TraktWatchedShowsProgressWatchedKey, show.Show.IDs.Trakt), show.LastWatchedAt, cache.TraktWatchedShowsProgressWatchedExpire)
 		}(i, show)
 	}
 	wg.Wait()
