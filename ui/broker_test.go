@@ -81,7 +81,7 @@ func TestRingAndQueueBounds(t *testing.T) {
 	// A question is never dropped for a toast.
 	b2 := NewBroker()
 	poll(b2, "tv", nil, time.Millisecond)
-	go HTTPHost{b2}.Confirm(context.Background(), Question{Title: "q"})
+	go HTTPHost{B: b2}.Confirm(context.Background(), Question{Title: "q"})
 	ev := poll(b2, "tv", nil, time.Second)
 	if len(ev) != 1 || ev[0].Kind != KindConfirm {
 		t.Fatalf("got %+v", ev)
@@ -100,7 +100,7 @@ func TestRingAndQueueBounds(t *testing.T) {
 
 func TestFirstAnswerWins(t *testing.T) {
 	b := NewBroker()
-	h := HTTPHost{b}
+	h := HTTPHost{B: b}
 	poll(b, "a", nil, time.Millisecond)
 	poll(b, "b", nil, time.Millisecond)
 
@@ -136,7 +136,7 @@ func TestFirstAnswerWins(t *testing.T) {
 
 func TestSelectInputAndCancel(t *testing.T) {
 	b := NewBroker()
-	h := HTTPHost{b}
+	h := HTTPHost{B: b}
 	poll(b, "a", nil, time.Millisecond)
 	// ask runs f in a goroutine and returns the question it raised and a func that waits for f.
 	ask := func(f func()) (Event, func()) {
@@ -181,7 +181,7 @@ func TestSelectInputAndCancel(t *testing.T) {
 
 func TestTimeoutGivesDefaultAndLateAnswerIs410(t *testing.T) {
 	b := NewBroker()
-	h := HTTPHost{b}
+	h := HTTPHost{B: b}
 	poll(b, "a", nil, time.Millisecond)
 	done := make(chan [2]bool)
 	go func() {
@@ -211,7 +211,7 @@ func TestTimeoutGivesDefaultAndLateAnswerIs410(t *testing.T) {
 
 func TestProgress(t *testing.T) {
 	b := NewBroker()
-	h := HTTPHost{b}
+	h := HTTPHost{B: b}
 	poll(b, "a", nil, time.Millisecond)
 	p := h.Progress(Progress{Title: "Elementum", Message: "start"})
 	p.Update(10, "Elementum", "10")
@@ -243,7 +243,7 @@ func TestIdleSweeperAndConnected(t *testing.T) {
 	clock.Store(time.Now().UnixNano())
 	b.now = func() time.Time { return time.Unix(0, clock.Load()) }
 	advance := func(d time.Duration) { clock.Add(int64(d)) }
-	h := HTTPHost{b}
+	h := HTTPHost{B: b}
 	if h.Connected() {
 		t.Fatal("connected with no client")
 	}
@@ -274,7 +274,7 @@ func TestIdleSweeperAndConnected(t *testing.T) {
 
 func TestReconnectGetsOpenQuestions(t *testing.T) {
 	b := NewBroker()
-	h := HTTPHost{b}
+	h := HTTPHost{B: b}
 	go h.Confirm(context.Background(), Question{Title: "open", Timeout: time.Second})
 	time.Sleep(20 * time.Millisecond)
 	ev := poll(b, "late", nil, time.Second)
@@ -285,7 +285,7 @@ func TestReconnectGetsOpenQuestions(t *testing.T) {
 
 func TestBrokerRace(t *testing.T) {
 	b := NewBroker()
-	h := HTTPHost{b}
+	h := HTTPHost{B: b}
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	for _, id := range []string{"a", "b", "c"} {
@@ -381,7 +381,7 @@ func TestRestartResyncAndEpoch(t *testing.T) {
 
 func TestOpenRequestsResentAfterAck(t *testing.T) {
 	b := NewBroker()
-	h := HTTPHost{b}
+	h := HTTPHost{B: b}
 	go h.Confirm(context.Background(), Question{Title: "open", Timeout: 30 * time.Second})
 	p := h.Progress(Progress{Title: "T", Message: "m"})
 	p.Update(40, "head", "line")
@@ -428,7 +428,7 @@ func TestCancelledSurvivesOverflow(t *testing.T) {
 
 func TestInvalidSelectKeepsQuestionOpen(t *testing.T) {
 	b := NewBroker()
-	h := HTTPHost{b}
+	h := HTTPHost{B: b}
 	poll(b, "a", nil, time.Millisecond)
 	done := make(chan []int)
 	go func() {
@@ -514,21 +514,28 @@ func TestPOUnknownLangNotCached(t *testing.T) {
 	}
 }
 
-// A notice-only client (the Web UI) gets toasts, but no questions or progress, and questions still go to Kodi.
-func TestNoticeOnlyClient(t *testing.T) {
+// A Web UI tab gets toasts for the Web UI and the questions of its own actions; an app gets neither.
+func TestWebClients(t *testing.T) {
 	b := NewBroker()
-	h := HTTPHost{b}
-	b.PollNotices(context.Background(), "web", time.Millisecond) // register
-	if h.Connected() || !h.Listening() {
-		t.Fatalf("connected %v, listening %v", h.Connected(), h.Listening())
+	webHost, tab := HTTPHost{B: b, To: Audience{Web: true}}, HTTPHost{B: b, To: Audience{Client: "tab"}}
+	b.PollWeb(context.Background(), "tab", nil, time.Millisecond) // register
+	poll(b, "tv", nil, time.Millisecond)
+	if !(HTTPHost{B: b}).Connected() || !webHost.Connected() || !tab.Connected() || (HTTPHost{B: b, To: Audience{Client: "other"}}).Connected() {
+		t.Fatal("connected")
 	}
-	if _, answered := h.Confirm(context.Background(), Question{Message: "?", Timeout: time.Millisecond}); answered {
-		t.Error("a question was answered")
+	webHost.Notify(Notice{Message: "hi"})
+	go tab.Confirm(context.Background(), Question{Message: "yours?", Timeout: time.Second})
+	ev := b.PollWeb(context.Background(), "tab", nil, time.Second)
+	for len(ev) < 2 {
+		ev = append(ev, b.PollWeb(context.Background(), "tab", nil, time.Second)...)
 	}
-	h.Progress(Progress{Title: "p"}).Close()
-	Multi{h}.Notify(Notice{Message: "hi"})
-	ev := b.PollNotices(context.Background(), "web", time.Second)
-	if len(ev) != 1 || ev[0].Kind != KindNotify || ev[0].Message != "hi" {
-		t.Fatalf("got %+v", ev)
+	if ev[0].Message != "hi" || ev[1].Kind != KindConfirm || ev[1].Message != "yours?" {
+		t.Fatalf("tab got %+v", ev)
+	}
+	if err := b.Answer(ev[1].ID, Answer{Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	if ev := poll(b, "tv", nil, 50*time.Millisecond); ev != nil {
+		t.Errorf("the app got %+v", ev)
 	}
 }

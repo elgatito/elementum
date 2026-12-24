@@ -6,9 +6,15 @@ import (
 	"github.com/elgatito/elementum/xbmc"
 )
 
+var (
+	apps = HTTPHost{B: Default}
+	web  = HTTPHost{B: Default, To: Audience{Web: true}}
+)
+
 // background serves code that runs without a request: toasts go to every connected host, questions to the first
-// connected one, HTTP clients before Kodi. With nobody connected it logs.
-var background = notifying{Multi{HTTPHost{Default}, LocalKodi}}
+// connected one: an app, then Kodi, then the Web UI, so an open browser tab does not take Kodi's questions. With
+// nobody connected it logs.
+var background = notifying{Multi{apps, LocalKodi, web}}
 
 var (
 	notifiersMu sync.RWMutex
@@ -47,13 +53,22 @@ func ToastOn(h Host, message string) {
 }
 
 // For returns the host for code that may hold a request's Kodi host: that Kodi when there is one (output
-// unchanged). With nil (an API session, or a remote Kodi that is not registered) only HTTP clients are
-// reached, never the local Kodi, which belongs to somebody else; with none connected it only logs.
+// unchanged), or the Web UI tab that sent the request (h.UIClient), with the Kodi when the tab is gone. With nil
+// (an API session, or a remote Kodi that is not registered) only HTTP clients are reached, never the local Kodi,
+// which belongs to somebody else; with none connected it only logs.
 func For(h *xbmc.XBMCHost) Host {
-	if h != nil {
-		return Kodi(h)
+	switch {
+	case h == nil:
+		return httpOnly
+	case h.UIClient != "":
+		return firstOnly{Multi{HTTPHost{B: Default, To: Audience{Client: h.UIClient}}, Kodi(h)}}
 	}
-	return httpOnly
+	return Kodi(h)
 }
 
-var httpOnly = Multi{HTTPHost{Default}}
+var httpOnly = Multi{apps, web}
+
+// firstOnly is Multi with the toasts going where the questions go: to the first connected host only.
+type firstOnly struct{ Multi }
+
+func (f firstOnly) Notify(n Notice) { f.first().Notify(n) }

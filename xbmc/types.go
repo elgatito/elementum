@@ -7,6 +7,9 @@ type XBMCHost struct {
 	// Lang is the language Kodi asked for with the request (LanguageHeader), for the texts sent back to it;
 	// "" for the configured one. A host with it is a copy made for that request.
 	Lang string `json:"-"`
+	// UIClient is the Web UI tab that sent the request (UIClientHeader), which shows its dialogs. A host with
+	// it is a copy made for that request.
+	UIClient string `json:"-"`
 }
 
 // View ...

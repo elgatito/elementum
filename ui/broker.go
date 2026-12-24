@@ -57,6 +57,22 @@ type Event struct {
 	Default   any
 	TimeoutS  int
 	Progress  *ProgressEvent
+
+	to Audience
+}
+
+// Audience picks the clients an event goes to: the apps (the TV app, /api/ui/events), every Web UI tab, or one
+// client (the Web UI tab whose action asked).
+type Audience struct {
+	Web    bool
+	Client string
+}
+
+func (a Audience) has(c *client) bool {
+	if a.Client != "" {
+		return c.id == a.Client
+	}
+	return c.web == a.Web
 }
 
 // ProgressEvent is the state of a progress dialog.
@@ -105,11 +121,12 @@ type request struct {
 }
 
 type client struct {
-	until      time.Time // connected until then when no poll is in flight
-	polling    int
-	queue      []Event
-	wake       chan struct{}
-	noticeOnly bool // gets toasts only, and is not asked questions (the Web UI)
+	id      string
+	web     bool      // a Web UI tab, not an app
+	until   time.Time // connected until then when no poll is in flight
+	polling int
+	queue   []Event
+	wake    chan struct{}
 }
 
 // Broker queues UI events for polling clients and collects their answers.
@@ -148,25 +165,20 @@ func (b *Broker) SinceFor(epoch string, since *int64) *int64 {
 // Epoch identifies this process; it changes on every restart.
 func (b *Broker) Epoch() string { return b.epoch }
 
-// Connected reports whether a client that answers questions is polling now or its last poll ended a moment ago.
-func (b *Broker) Connected() bool {
+// Connected reports whether an app is polling now or its last poll ended a moment ago.
+func (b *Broker) Connected() bool { return b.ConnectedTo(Audience{}) }
+
+// ConnectedTo is Connected for the clients of an audience.
+func (b *Broker) ConnectedTo(to Audience) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked()
 	for _, c := range b.clients {
-		if !c.noticeOnly {
+		if to.has(c) {
 			return true
 		}
 	}
 	return false
-}
-
-// Listening reports whether any client, a notice-only one too, is there to get toasts.
-func (b *Broker) Listening() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.sweepLocked()
-	return len(b.clients) > 0
 }
 
 func (b *Broker) sweepLocked() {
@@ -200,15 +212,14 @@ func (b *Broker) publishLocked(ev Event) Event {
 		b.ring = b.ring[len(b.ring)-ringSize:]
 	}
 	for _, c := range b.clients {
-		c.enqueue(ev)
+		if ev.to.has(c) {
+			c.enqueue(ev)
+		}
 	}
 	return ev
 }
 
 func (c *client) enqueue(ev Event) {
-	if c.noticeOnly && ev.Kind != KindNotify {
-		return
-	}
 	if ev.Kind == KindProgress {
 		for i, q := range c.queue {
 			if q.Kind == KindProgress && q.ID == ev.ID {
@@ -248,13 +259,13 @@ func (b *Broker) Poll(ctx context.Context, id string, since *int64, wait time.Du
 	return b.poll(ctx, id, since, wait, false)
 }
 
-// PollNotices is Poll for a client that only shows toasts. It does not count as Connected, so questions
-// still go to Kodi or to the clients that answer them.
-func (b *Broker) PollNotices(ctx context.Context, id string, wait time.Duration) []Event {
-	return b.poll(ctx, id, nil, wait, true)
+// PollWeb is Poll for a Web UI tab. It gets the toasts, the questions of its own actions, and the other
+// questions only when neither an app nor Kodi is there to answer them (see Background).
+func (b *Broker) PollWeb(ctx context.Context, id string, since *int64, wait time.Duration) []Event {
+	return b.poll(ctx, id, since, wait, true)
 }
 
-func (b *Broker) poll(ctx context.Context, id string, since *int64, wait time.Duration, noticeOnly bool) []Event {
+func (b *Broker) poll(ctx context.Context, id string, since *int64, wait time.Duration, web bool) []Event {
 	b.sweeper.Do(func() {
 		go func() {
 			for range time.Tick(sweepEvery) {
@@ -270,7 +281,7 @@ func (b *Broker) poll(ctx context.Context, id string, since *int64, wait time.Du
 	c := b.clients[id]
 	isNew := c == nil
 	if isNew {
-		c = b.registerLocked(id, since, noticeOnly)
+		c = b.registerLocked(id, since, web)
 	}
 	c.polling++
 	defer func() {
@@ -289,7 +300,7 @@ func (b *Broker) poll(ctx context.Context, id string, since *int64, wait time.Du
 		}
 		c.queue = c.queue[:n]
 	}
-	if isNew && !c.noticeOnly { // after the acknowledgement: open requests always reach a (re)registering client
+	if isNew { // after the acknowledgement: open requests always reach a (re)registering client
 		b.addOpenLocked(c)
 	}
 	timer := time.NewTimer(wait)
@@ -316,7 +327,7 @@ func (b *Broker) poll(ctx context.Context, id string, since *int64, wait time.Du
 }
 
 // registerLocked adds a client, evicting the oldest one when there are too many.
-func (b *Broker) registerLocked(id string, since *int64, noticeOnly bool) *client {
+func (b *Broker) registerLocked(id string, since *int64, web bool) *client {
 	if len(b.clients) >= maxClients {
 		var oldest string
 		var oc *client
@@ -327,11 +338,11 @@ func (b *Broker) registerLocked(id string, since *int64, noticeOnly bool) *clien
 		}
 		delete(b.clients, oldest)
 	}
-	c := &client{wake: make(chan struct{}, 1), until: b.now().Add(clientGrace), noticeOnly: noticeOnly}
+	c := &client{id: id, web: web, wake: make(chan struct{}, 1), until: b.now().Add(clientGrace)}
 	b.clients[id] = c
 	if since != nil {
 		for _, ev := range b.ring {
-			if ev.Seq > *since {
+			if ev.Seq > *since && ev.to.has(c) {
 				c.queue = append(c.queue, ev)
 			}
 		}
@@ -342,7 +353,7 @@ func (b *Broker) registerLocked(id string, since *int64, noticeOnly bool) *clien
 func (b *Broker) addOpenLocked(c *client) {
 	now := b.now()
 	for _, r := range b.reqs {
-		if r.closed {
+		if r.closed || !r.ev.to.has(c) {
 			continue
 		}
 		ev := r.ev
@@ -381,10 +392,13 @@ func (b *Broker) Seq() int64 {
 	return b.seq
 }
 
-// Notify queues a toast.
-func (b *Broker) Notify(n Notice) {
+// Notify queues a toast for the apps.
+func (b *Broker) Notify(n Notice) { b.NotifyTo(Audience{}, n) }
+
+// NotifyTo queues a toast for an audience.
+func (b *Broker) NotifyTo(to Audience, n Notice) {
 	b.mu.Lock()
-	b.publishLocked(Event{ID: newID(), Kind: KindNotify, Title: n.Title, Message: n.Message})
+	b.publishLocked(Event{ID: newID(), Kind: KindNotify, Title: n.Title, Message: n.Message, to: to})
 	b.mu.Unlock()
 }
 
@@ -418,7 +432,7 @@ func (b *Broker) ask(ctx context.Context, ev Event, timeout time.Duration) (Answ
 		ok = !a.Cancel
 	}
 	// Tell the other clients to close their dialogs.
-	b.publishLocked(Event{ID: ev.ID, Kind: KindCancelled})
+	b.publishLocked(Event{ID: ev.ID, Kind: KindCancelled, to: ev.to})
 	b.mu.Unlock()
 	return a, ok
 }
@@ -465,15 +479,17 @@ func (b *Broker) Answer(id string, a Answer) error {
 	return nil
 }
 
-// HTTPHost is the Host that serves HTTP clients through a Broker.
-type HTTPHost struct{ B *Broker }
+// HTTPHost is the Host that serves HTTP clients through a Broker: the apps, or To.
+type HTTPHost struct {
+	B  *Broker
+	To Audience
+}
 
 // Default is the broker behind /api/ui and Background().
 var Default = NewBroker()
 
-func (h HTTPHost) Connected() bool { return h.B.Connected() }
-func (h HTTPHost) Listening() bool { return h.B.Listening() }
-func (h HTTPHost) Notify(n Notice) { h.B.Notify(n) }
+func (h HTTPHost) Connected() bool { return h.B.ConnectedTo(h.To) }
+func (h HTTPHost) Notify(n Notice) { h.B.NotifyTo(h.To, n) }
 
 func timeoutOr(q Question, def time.Duration) time.Duration {
 	if q.Timeout > 0 {
@@ -484,7 +500,7 @@ func timeoutOr(q Question, def time.Duration) time.Duration {
 
 func (h HTTPHost) Confirm(ctx context.Context, q Question) (bool, bool) {
 	def, _ := q.Default.(bool)
-	a, ok := h.B.ask(ctx, Event{Kind: KindConfirm, Title: q.Title, Message: q.Message, Default: def}, timeoutOr(q, timeoutAsk))
+	a, ok := h.B.ask(ctx, Event{Kind: KindConfirm, Title: q.Title, Message: q.Message, Default: def, to: h.To}, timeoutOr(q, timeoutAsk))
 	if !ok {
 		return def, false
 	}
@@ -492,7 +508,7 @@ func (h HTTPHost) Confirm(ctx context.Context, q Question) (bool, bool) {
 }
 
 func (h HTTPHost) Select(ctx context.Context, q Question) ([]int, bool) {
-	a, ok := h.B.ask(ctx, Event{Kind: KindSelect, Title: q.Title, Message: q.Message, Options: q.Options, Preselect: q.Preselect, Multi: q.Multi}, timeoutOr(q, timeoutAsk))
+	a, ok := h.B.ask(ctx, Event{Kind: KindSelect, Title: q.Title, Message: q.Message, Options: q.Options, Preselect: q.Preselect, Multi: q.Multi, to: h.To}, timeoutOr(q, timeoutAsk))
 	if !ok {
 		return nil, false
 	}
@@ -501,7 +517,7 @@ func (h HTTPHost) Select(ctx context.Context, q Question) ([]int, bool) {
 
 func (h HTTPHost) Input(ctx context.Context, q Question) (string, bool) {
 	def, _ := q.Default.(string)
-	a, ok := h.B.ask(ctx, Event{Kind: KindInput, Title: q.Title, Message: q.Message, Default: def, Hidden: q.Hidden}, timeoutOr(q, timeoutInput))
+	a, ok := h.B.ask(ctx, Event{Kind: KindInput, Title: q.Title, Message: q.Message, Default: def, Hidden: q.Hidden, to: h.To}, timeoutOr(q, timeoutInput))
 	if !ok {
 		return "", false
 	}
@@ -509,13 +525,13 @@ func (h HTTPHost) Input(ctx context.Context, q Question) (string, bool) {
 }
 
 func (h HTTPHost) Text(ctx context.Context, title, body string) bool {
-	_, ok := h.B.ask(ctx, Event{Kind: KindText, Title: title, Message: body}, timeoutAsk)
+	_, ok := h.B.ask(ctx, Event{Kind: KindText, Title: title, Message: body, to: h.To}, timeoutAsk)
 	return ok
 }
 
 func (h HTTPHost) Progress(p Progress) ProgressHandle {
 	id := newID()
-	r := &request{ev: Event{ID: id, Kind: KindProgress}}
+	r := &request{ev: Event{ID: id, Kind: KindProgress, to: h.To}}
 	ph := &httpProgress{b: h.B, r: r, title: p.Title}
 	h.B.mu.Lock()
 	h.B.reqs[id] = r
@@ -540,7 +556,7 @@ func (p *httpProgress) emit(pct int, heading, line string, done bool) {
 	if done {
 		p.r.closed, p.r.closedAt = true, p.b.now()
 	}
-	p.r.ev = p.b.publishLocked(Event{ID: id, Kind: KindProgress, Title: p.title, Message: line,
+	p.r.ev = p.b.publishLocked(Event{ID: id, Kind: KindProgress, Title: p.title, Message: line, to: p.r.ev.to,
 		Progress: &ProgressEvent{ID: id, Percent: pct, Heading: heading, Line: line, Done: done}})
 }
 

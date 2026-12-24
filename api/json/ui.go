@@ -1,6 +1,7 @@
 package jsonapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -13,7 +14,26 @@ import (
 var badClientID = bad("client_id must be 1-64 letters, digits, - or _")
 
 // GetUiEvents long-polls the UI broker. Texts are translated here, in the client's language.
-func (Server) GetUiEvents(c *gin.Context, p GetUiEventsParams) {
+func (Server) GetUiEvents(c *gin.Context, p GetUiEventsParams) { getUiEvents(c, p, ui.Default.Poll) }
+
+// webUI is Server with the UI events of a Web UI tab instead of an app's.
+type webUI struct{ Server }
+
+func (webUI) GetUiEvents(c *gin.Context, p GetUiEventsParams) { getUiEvents(c, p, ui.Default.PollWeb) }
+
+// RegisterWebUI mounts the UI events of the Web UI on r: the same calls as /api/ui, outside /api, so the Basic
+// auth login the browser already has for the Web UI applies.
+func RegisterWebUI(r gin.IRoutes) {
+	w := &ServerInterfaceWrapper{Handler: webUI{}, ErrorHandler: func(c *gin.Context, err error, status int) {
+		abort(c, status, ErrorCodeBadRequest, err.Error())
+	}}
+	r.GET("/webui/events", w.GetUiEvents)
+	r.POST("/webui/requests/:id", w.AnswerUiRequest)
+}
+
+type pollFunc func(ctx context.Context, id string, since *int64, wait time.Duration) []ui.Event
+
+func getUiEvents(c *gin.Context, p GetUiEventsParams, poll pollFunc) {
 	wait := 25
 	if p.Wait != nil {
 		wait = *p.Wait
@@ -29,7 +49,7 @@ func (Server) GetUiEvents(c *gin.Context, p GetUiEventsParams) {
 		fail(c, f)
 		return
 	}
-	events := ui.Default.Poll(c.Request.Context(), p.ClientId, ui.Default.SinceFor(derefOr(p.Epoch), p.Since), time.Duration(wait)*time.Second)
+	events := poll(c.Request.Context(), p.ClientId, ui.Default.SinceFor(derefOr(p.Epoch), p.Since), time.Duration(wait)*time.Second)
 	epoch := ui.Default.Epoch()
 	c.Header("X-UI-Epoch", epoch)
 	if len(events) == 0 {

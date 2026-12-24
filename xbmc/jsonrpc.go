@@ -191,13 +191,17 @@ func GetLocalXBMCHost() (*XBMCHost, error) {
 // request is in that language.
 func GetXBMCHostWithContext(ctx *gin.Context) (*XBMCHost, error) {
 	h, err := xbmcHostWithContext(ctx)
-	if lang := RequestLanguage(ctx); h != nil && lang != "" {
+	lang, client := RequestLanguage(ctx), ctx.GetHeader(UIClientHeader)
+	if h != nil && (lang != "" || client != "") {
 		c := *h
-		c.Lang = lang
+		c.Lang, c.UIClient = lang, client
 		return &c, err
 	}
 	return h, err
 }
+
+// UIClientHeader names the Web UI tab (its client_id for the UI events) that sends a request.
+const UIClientHeader = "X-Elementum-UI-Client"
 
 func xbmcHostWithContext(ctx *gin.Context) (*XBMCHost, error) {
 	// If request is not coming from addon's python part - then it can be a browser request or Kodi,

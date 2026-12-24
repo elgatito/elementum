@@ -207,7 +207,7 @@ func TestBackgroundNotifier(t *testing.T) {
 	AddNotifier(func(n Notice) { got = append(got, n) })
 	defer func() { notifiers = nil }()
 
-	if background.Connected() != (Multi{HTTPHost{Default}, LocalKodi}).Connected() {
+	if background.Connected() != (Multi{HTTPHost{B: Default}, LocalKodi}).Connected() {
 		t.Error("a notifier changed Connected")
 	}
 	Background().Notify(Notice{Message: "hi"})
