@@ -68,6 +68,6 @@ export ELEMENTUM_ADDON_PATH=$ADDON ELEMENTUM_BURST_PATH=$BURST
 go generate ./config ./ui ./providers/burst
 
 cd "$TV"
-[[ -d node_modules ]] || npm ci # a checkout's own is kept: its dev server may be running
+[[ node_modules/.package-lock.json -nt package-lock.json ]] || npm ci # only when missing or outdated
 npm run build:web -- --outDir "$ROOT/api/web" --emptyOutDir
 

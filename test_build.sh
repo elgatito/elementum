@@ -95,6 +95,9 @@ export PATH=$PATH:$LOCAL_ENV/bin/
 export PKG_CONFIG_PATH=$LOCAL_ENV/lib/pkgconfig
 export SWIG_LIB=$LOCAL_ENV/share/swig/${SWIG_TAG}/
 
+# Refresh what is built into the binary (translations, settings, providers, Web UI) from the checkouts next to this one
+test ./scripts/bundle.sh
+
 if [ "${DEST_ACTION}" == "local" ]
 then
   set -e
