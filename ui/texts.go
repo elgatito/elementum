@@ -77,4 +77,8 @@ var textIDs = map[string]int{
 	"Gist ID":                               30905,
 	"For Developers":                        30906,
 	"Log debug messages for parsing":        30907,
+	"No providers enabled":                  30916,
+	"Login failed: %s":                      30917,
+	"Request failed: %s":                    30918,
+	"No answer in time: %s":                 30919,
 }

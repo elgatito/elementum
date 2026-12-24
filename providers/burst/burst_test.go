@@ -272,9 +272,12 @@ func TestSearch(t *testing.T) {
 	}
 
 	var steps []string
-	got := Search(context.Background(), dir, Query{Method: "movie", Title: "first movie", Year: 2020}, func(done, total int, waiting []string) {
+	got, problems := Search(context.Background(), dir, Query{Method: "movie", Title: "first movie", Year: 2020}, func(done, total int, waiting []string) {
 		steps = append(steps, fmt.Sprintf("%d/%d", done, total))
 	})
+	if !reflect.DeepEqual(problems, Problems{}) {
+		t.Errorf("problems: %+v", problems)
+	}
 	if !reflect.DeepEqual(steps, []string{"0/2", "1/2", "2/2"}) {
 		t.Errorf("progress: %v", steps)
 	}
@@ -293,6 +296,36 @@ func TestSearch(t *testing.T) {
 		if r == "/search/first+movie" {
 			t.Errorf("fallback was requested: %v", requests)
 		}
+	}
+}
+
+// A provider that cannot be reached is named in Problems; with no provider left, NoProviders says so.
+func TestSearchProblems(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close() // nothing answers there
+	dir := t.TempDir()
+	custom := fmt.Sprintf(`{"yts": {"predefined": false},
+	 "dead": {"name": "Dead", "color": "FFFFFFFF", "separator": "+", "base_url": "%s/search/QUERY", "movie_keywords": "{title}",
+	   "parser": {"row": [{"tag":"tr","all":true}], "name": {"tag":"a"}, "torrent": {"tag":"a","attr":"href"}}}}`, srv.URL)
+	if err := os.WriteFile(filepath.Join(dir, "my.json"), []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(Reload)
+	off := false
+	for _, id := range []string{"1337x", "bt4g", "knaben", "thepiratebay", "torrentio"} {
+		if err := SaveSettings(dir, id, Settings{Enabled: &off}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := Query{Method: "movie", Title: "a movie"}
+	if _, p := Search(context.Background(), dir, q, nil); !reflect.DeepEqual(p, Problems{Request: []string{"Dead"}}) {
+		t.Errorf("unreachable: %+v", p)
+	}
+	if err := SaveSettings(dir, "dead", Settings{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if _, p := Search(context.Background(), dir, q, nil); !reflect.DeepEqual(p, Problems{NoProviders: true}) {
+		t.Errorf("none enabled: %+v", p)
 	}
 }
 
@@ -391,11 +424,11 @@ func TestPrivate(t *testing.T) {
 	if st := status("form", form, Settings{}); !st.NeedsLogin || !st.Enabled {
 		t.Errorf("status without credentials: %+v", st)
 	}
-	if got := searchProvider(ctx, "form", form, Settings{Username: "me", Password: "wrong", Alias: srv.URL}, nil, q); len(got) != 0 {
+	if got, failed := searchProvider(ctx, "form", form, Settings{Username: "me", Password: "wrong", Alias: srv.URL}, nil, q); len(got) != 0 || failed != failedLogin {
 		t.Errorf("wrong password: %+v", got)
 	}
 	set := Settings{Username: "me", Password: "secret", Alias: srv.URL}
-	got := searchProvider(ctx, "form", form, set, nil, q)
+	got, _ := searchProvider(ctx, "form", form, set, nil, q)
 	if len(got) != 1 || got[0].Name != "Private Movie 720p" || got[0].Seeds != 9 {
 		t.Fatalf("results: %+v", got)
 	}
@@ -409,14 +442,14 @@ func TestPrivate(t *testing.T) {
 	// A background search does not sign in; here the cookies of the search before still hold.
 	before := logins
 	q.SkipAuth = true
-	if got := searchProvider(ctx, "form", form, set, nil, q); len(got) != 1 || logins != before {
+	if got, _ := searchProvider(ctx, "form", form, set, nil, q); len(got) != 1 || logins != before {
 		t.Errorf("skip auth: %d results, %d logins", len(got), logins-before)
 	}
 
 	key := Definition{"name": "Key", "color": "FFFFFFFF", "private": true, "is_api": true, "separator": "+", "movie_keywords": "{title}",
 		"base_url": srv.URL + "/api?user=USERNAME&key=PASSKEY&q=QUERY", "root_url": srv.URL, "download_path": srv.URL,
 		"api_format": map[string]any{"name": "name", "seeds": "seeders", "torrent": "link"}}
-	got = searchProvider(ctx, "key", key, Settings{Username: "me", Passkey: "PK1"}, nil, q)
+	got, _ = searchProvider(ctx, "key", key, Settings{Username: "me", Passkey: "PK1"}, nil, q)
 	if len(got) != 1 || got[0].URI != srv.URL+"/dl/7?passkey=PK1" || got[0].Seeds != 3 {
 		t.Errorf("passkey: %+v", got)
 	}
@@ -603,7 +636,7 @@ func TestContainsAndCookies(t *testing.T) {
 		"movie_keywords": "{title}", "login_path": "/login", "login_cookie": "sid", "login_object": map[string]any{"u": "USERNAME"},
 		"parser": map[string]any{"row": spec(t, `[{"css":"tr"}]`), "name": spec(t, `{"css":"a"}`), "torrent": spec(t, `{"css":"a","attr":"href"}`), "seeds": spec(t, `{"css":"td","nth":2}`)}}
 	set := Settings{Cookies: "sid=abc; cf_clearance=xyz", UserAgent: "MyBrowser/1"}
-	got := searchProvider(context.Background(), "cookie", d, set, nil, Query{Method: "movie", Title: "movie"})
+	got, _ := searchProvider(context.Background(), "cookie", d, set, nil, Query{Method: "movie", Title: "movie"})
 	if len(got) != 1 || gotCookie != "xyz" || gotAgent != "MyBrowser/1" || logins != 0 {
 		t.Fatalf("results %+v, cookie %q, agent %q, logins %d", got, gotCookie, gotAgent, logins)
 	}

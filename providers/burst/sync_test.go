@@ -157,7 +157,7 @@ func TestCookieSync(t *testing.T) {
 
 	// The private provider has no login stored: the synced cookies are its login.
 	q := Query{Method: "movie", Title: "synced movie"}
-	got := Search(context.Background(), dir, q, nil)
+	got, _ := Search(context.Background(), dir, q, nil)
 	if len(got) != 1 || got[0].Name != "Synced Movie 1080p" {
 		t.Fatalf("results: %+v", got)
 	}

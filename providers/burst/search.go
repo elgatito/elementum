@@ -42,20 +42,38 @@ const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 // Client returns the HTTP client for tracker requests. Elementum sets it to its internal proxy client.
 var Client = func() *http.Client { return http.DefaultClient }
 
+// Problems is what the user should know about a search, as provider names. The log has the details.
+type Problems struct {
+	Sync        error // the cookie sync failed
+	NoProviders bool
+	Login       []string // could not sign in
+	Request     []string // found nothing because a request failed
+	Slow        []string // still searching at the deadline
+}
+
+// Provider failures, from searchProvider.
+const (
+	failedLogin   = "login"
+	failedRequest = "request"
+)
+
 // Search asks every enabled provider of dir (see Load and LoadSettings) and returns their results, best
-// seeded first. Providers still running at the deadline of ctx are left out. progress, when not nil, is
-// told how many providers have answered, and the names of those still searching.
-func Search(ctx context.Context, dir string, q Query, progress func(done, total int, waiting []string)) []Result {
+// seeded first, and what went wrong. Providers still running at the deadline of ctx are left out.
+// progress, when not nil, is told how many providers have answered, and the names of those still searching.
+func Search(ctx context.Context, dir string, q Query, progress func(done, total int, waiting []string)) ([]Result, Problems) {
+	var problems Problems
 	defs, settings, opts := Load(dir), LoadSettings(dir), LoadGeneral(dir)
 	// Before the providers are picked: synced cookies are the login of some private ones.
 	jar.open(dir)
 	if err := syncState.pull(ctx, dir, opts); err != nil {
 		log.Warning(err)
+		problems.Sync = err
 	}
 	ids := Enabled(defs, settings, q.Method)
 	if len(ids) == 0 {
 		log.Warning("No providers enabled")
-		return nil
+		problems.NoProviders = true
+		return nil, problems
 	}
 	log.Infof("Searching %s with %s", q.Method, strings.Join(ids, ", "))
 	defer func() {
@@ -67,28 +85,31 @@ func Search(ctx context.Context, dir string, q Query, progress func(done, total 
 	for _, id := range ids {
 		waiting[id] = true
 	}
-	report := func() { // called with mu held
-		if progress == nil {
-			return
-		}
-		var names []string
+	waitingNames := func() (names []string) { // called with mu held
 		for _, id := range ids {
 			if waiting[id] {
 				names = append(names, defs[id].str("name"))
 			}
 		}
-		progress(len(ids)-len(names), len(ids), names)
+		return names
+	}
+	report := func() { // called with mu held
+		if progress != nil {
+			names := waitingNames()
+			progress(len(ids)-len(names), len(ids), names)
+		}
 	}
 
 	start := time.Now()
 	var mu sync.Mutex
 	var all []Result
+	finished := false
 	report()
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	for _, id := range ids {
 		wg.Go(func() {
-			results := searchProvider(ctx, id, defs[id], settings[id], opts, q)
+			results, failed := searchProvider(ctx, id, defs[id], settings[id], opts, q)
 			log.Infof("[%s] returned %d results in %.1f seconds", id, len(results), time.Since(start).Seconds())
 			icon := Icon(dir, id)
 			for i := range results {
@@ -96,6 +117,13 @@ func Search(ctx context.Context, dir string, q Query, progress func(done, total 
 			}
 			mu.Lock()
 			all = append(all, results...)
+			switch name := defs[id].str("name"); {
+			case finished: // too late, it is in Slow
+			case failed == failedLogin:
+				problems.Login = append(problems.Login, name)
+			case failed == failedRequest && len(results) == 0:
+				problems.Request = append(problems.Request, name)
+			}
 			delete(waiting, id)
 			report()
 			mu.Unlock()
@@ -109,7 +137,8 @@ func Search(ctx context.Context, dir string, q Query, progress func(done, total 
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	return cleanup(all, opts.on("allow_noseeds"))
+	problems.Slow, finished = waitingNames(), true
+	return cleanup(all, opts.on("allow_noseeds")), problems
 }
 
 // session is one provider's search: its definition (on the user's mirror), credentials and cookies.
@@ -182,8 +211,9 @@ func (s *session) lostfilmPage(ctx context.Context, target string, post map[stri
 	return target
 }
 
-// searchProvider runs a definition's queries: the fallbacks only while there are no results.
-func searchProvider(ctx context.Context, id string, d Definition, set Settings, opts General, q Query) (results []Result) {
+// searchProvider runs a definition's queries: the fallbacks only while there are no results. failed is
+// failedLogin or failedRequest when something went wrong.
+func searchProvider(ctx context.Context, id string, d Definition, set Settings, opts General, q Query) (results []Result, failed string) {
 	defer func() {
 		if r := recover(); r != nil { // a broken definition must not take the search down
 			log.Errorf("[%s] failed: %v", id, r)
@@ -221,18 +251,19 @@ func searchProvider(ctx context.Context, id string, d Definition, set Settings, 
 			token, err := s.login(ctx)
 			if err != nil {
 				log.Warningf("[%s] login failed: %s", id, err)
-				return results
+				return results, failedLogin
 			}
 			target = strings.ReplaceAll(target, "CSRF_TOKEN", token)
 		}
 		if id == "lostfilm" && s.loggedIn { // its search answers with the series, whose page lists the torrents
 			if target = s.lostfilmPage(ctx, target, post); target == "" {
-				return results
+				return results, failed
 			}
 		}
 		content, _, err := s.fetch(ctx, target, post, nil)
 		if err != nil {
 			log.Warningf("[%s] request failed: %s", id, err)
+			failed = failedRequest
 			continue
 		}
 		var found []Result
@@ -263,7 +294,7 @@ func searchProvider(ctx context.Context, id string, d Definition, set Settings, 
 		}
 		results = cleanup(results, opts.on("allow_noseeds"))
 	}
-	return f.best(results)
+	return f.best(results), failed
 }
 
 var csrfRe = regexp.MustCompile(`name="_?csrf_?[tT]oken" value="(.*?)"`)

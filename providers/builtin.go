@@ -101,8 +101,26 @@ func OfferBurstImport(host ui.Host) {
 	ImportBurstSettings(host)
 }
 
-// search runs the built-in search. A search that is not silent shows its progress in Kodi, when the
-// request came from one.
+// notifyProblems tells the user what went wrong in a search, as the Burst add-on does.
+func notifyProblems(h ui.Host, p burst.Problems) {
+	if p.Sync != nil {
+		ui.ToastOn(h, ui.Localized("[B]Sync error:[/B] %s", p.Sync))
+	}
+	if p.NoProviders {
+		ui.ToastOn(h, ui.Localized("No providers enabled"))
+	}
+	for _, l := range []struct {
+		text  string
+		names []string
+	}{{"Login failed: %s", p.Login}, {"Request failed: %s", p.Request}, {"No answer in time: %s", p.Slow}} {
+		if len(l.names) > 0 {
+			ui.ToastOn(h, ui.Localized(l.text, strings.Join(l.names, ", ")))
+		}
+	}
+}
+
+// search runs the built-in search. A search that is not silent shows its progress in the Kodi the
+// request came from, and its problems there, or to the Web UI and other HTTP clients without a Kodi.
 func (b builtinSearcher) search(q burst.Query, silent bool) []*bittorrent.TorrentFile {
 	ctx, cancel := context.WithTimeout(context.Background(), SearchTimeout())
 	defer cancel()
@@ -129,7 +147,11 @@ func (b builtinSearcher) search(q burst.Query, silent bool) []*bittorrent.Torren
 	q.Language = strings.ToLower(strings.SplitN(config.Get().Language, "-", 2)[0])
 	// Through JSON, as add-on results come: decoding fills resolution, codecs and size of a TorrentFile.
 	torrents := make([]*bittorrent.TorrentFile, 0)
-	if b, err := json.Marshal(burst.Search(ctx, ProvidersDir(), q, progress)); err != nil {
+	results, problems := burst.Search(ctx, ProvidersDir(), q, progress)
+	if !silent {
+		notifyProblems(ui.For(b.objects.xbmcHost), problems)
+	}
+	if b, err := json.Marshal(results); err != nil {
 		log.Errorf("Failed to encode built-in results: %s", err)
 	} else if err := json.Unmarshal(b, &torrents); err != nil {
 		log.Errorf("Failed to decode built-in results: %s", err)
