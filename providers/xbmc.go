@@ -92,7 +92,7 @@ func CallbackHost(ctx *gin.Context, xbmcHost *xbmc.XBMCHost) string {
 
 func getSearchers(xbmcHost *xbmc.XBMCHost, callbackHost string) []any {
 	list := make([]any, 0)
-	if useBuiltin(xbmcHost) {
+	if useBuiltin() {
 		list = append(list, builtinSearcher{NewAddonSearcher(xbmcHost, callbackHost, "builtin")})
 	}
 	if !useKodi(xbmcHost) {

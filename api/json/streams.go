@@ -93,7 +93,7 @@ func findStreams(c *gin.Context, key string, search searchFunc) ([]*bittorrent.T
 	if torrents, err := providers.GetCachedTorrents(key); err == nil && len(torrents) > 0 {
 		return torrents, nil
 	}
-	// Without Kodi the built-in search still answers, unless providers_source turns it off.
+	// Without Kodi the built-in search still answers, unless providers_source asks for Kodi add-ons only.
 	host, _ := xbmc.GetXBMCHostWithContext(c)
 	if !providers.Available(host) {
 		return nil, providersUnavailable

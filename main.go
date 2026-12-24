@@ -345,8 +345,8 @@ func main() {
 
 			log.Info("Updating Kodi add-on repositories... ")
 			xbmcHost.UpdateAddonRepos()
-			// With the built-in search alone there is no need for the Burst add-on.
-			go repository.CheckBurst(xbmcHost, conf.SkipBurstSearch || conf.ProvidersSource == providers.SourceBuiltin, config.AddonIcon())
+			// Only users who asked for Kodi provider add-ons need the Burst add-on.
+			go repository.CheckBurst(xbmcHost, conf.SkipBurstSearch || !providers.UseAddons(), config.AddonIcon())
 		}
 
 		xbmcHost.DialogProgressBGCleanup()

@@ -20,7 +20,7 @@ import (
 
 // Where torrents are searched, the providers_source setting.
 const (
-	SourceAuto    = iota // built-in search without Kodi, Kodi provider add-ons with it
+	SourceAuto    = iota // the built-in search, as SourceBuiltin: Kodi add-ons only when asked for
 	SourceBuiltin        // Elementum's own search (providers/burst)
 	SourceKodi           // Kodi add-ons named script.elementum.*
 	SourceBoth
@@ -33,17 +33,18 @@ func init() { burst.Client = proxy.GetProxyClient }
 type builtinSearcher struct{ objects *AddonSearcher }
 
 // useBuiltin and useKodi tell which searchers the providers_source setting asks for.
-func useBuiltin(xbmcHost *xbmc.XBMCHost) bool {
-	s := config.Get().ProvidersSource
-	return s == SourceBuiltin || s == SourceBoth || (s == SourceAuto && xbmcHost == nil)
-}
+func useBuiltin() bool { return config.Get().ProvidersSource != SourceKodi }
 
-func useKodi(xbmcHost *xbmc.XBMCHost) bool {
-	return xbmcHost != nil && config.Get().ProvidersSource != SourceBuiltin
+func useKodi(xbmcHost *xbmc.XBMCHost) bool { return xbmcHost != nil && UseAddons() }
+
+// UseAddons reports whether the user asked for Kodi provider add-ons (Burst), alone or with the built-in search.
+func UseAddons() bool {
+	s := config.Get().ProvidersSource
+	return s == SourceKodi || s == SourceBoth
 }
 
 // Available reports whether there is anything to search with: the built-in search, or a reachable Kodi.
-func Available(xbmcHost *xbmc.XBMCHost) bool { return useBuiltin(xbmcHost) || useKodi(xbmcHost) }
+func Available(xbmcHost *xbmc.XBMCHost) bool { return useBuiltin() || useKodi(xbmcHost) }
 
 // ProvidersDir is the folder of the user's provider files, in the profile.
 func ProvidersDir() string {

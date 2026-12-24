@@ -44,7 +44,7 @@ The settings file is created with defaults when it does not exist. See [Settings
 
 ## What still needs Kodi
 
-- **Kodi provider add-ons**, if you prefer them. Elementum searches trackers itself (the providers of Burst, public and private, see `providers/burst` and `/api/providers`); the `providers_source` setting picks this built-in search, Kodi add-ons, or both. By default the built-in search is used when no Kodi is connected.
+- **Kodi provider add-ons**, if you prefer them. Elementum searches trackers itself (the providers of Burst, public and private, see `providers/burst` and `/api/providers`); the `providers_source` setting picks this built-in search, Kodi add-ons, or both. By default only the built-in search is used; Kodi add-ons only when the setting asks for them.
 - **The Kodi library**: scanning, cleaning and watched sync with Kodi's database.
 - **Playback inside Kodi.**
 
@@ -79,7 +79,7 @@ The contract lives in `api/json/openapi.yaml`; regenerate its Go bindings with `
 
 ## Built-in torrent search
 
-Elementum searches trackers itself, with the provider definitions of the Burst add-on (`providers/burst`). `providers_source` ("Search torrents with" in the add-on settings) picks this search, Kodi provider add-ons, or both; without a Kodi the built-in search is used.
+Elementum searches trackers itself, with the provider definitions of the Burst add-on (`providers/burst`). `providers_source` ("Search torrents with" in the add-on settings) picks this search, Kodi provider add-ons, or both; by default the built-in search is used.
 
 Everything of it is in `<profile>/providers/`:
 
