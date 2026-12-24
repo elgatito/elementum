@@ -659,6 +659,17 @@ type CastMember struct {
 	TmdbId int `json:"tmdb_id"`
 }
 
+// ChangelogRelease defines model for ChangelogRelease.
+type ChangelogRelease struct {
+	Changes []string `json:"changes"`
+
+	// Date Example: 2026-12-24
+	Date string `json:"date"`
+
+	// Version Example: 0.1.123
+	Version string `json:"version"`
+}
+
 // CookieSyncGist defines model for CookieSyncGist.
 type CookieSyncGist struct {
 	// Cookies 0 when the file could not be read, as with a wrong password.
@@ -2423,6 +2434,9 @@ type ServerInterface interface {
 	// GetStream Media bytes of a session file (supports Range)
 	// (GET /stream/{id}/{file_index})
 	GetStream(c *gin.Context, id SessionIdParam, fileIndex int, params GetStreamParams)
+	// GetChangelog What changed in the latest releases of Elementum, newest first; in English
+	// (GET /system/changelog)
+	GetChangelog(c *gin.Context)
 	// GetSystemInfo Server info; also the "test connection" call
 	// (GET /system/info)
 	GetSystemInfo(c *gin.Context)
@@ -3945,6 +3959,19 @@ func (siw *ServerInterfaceWrapper) GetStream(c *gin.Context) {
 	siw.Handler.GetStream(c, id, fileIndex, params)
 }
 
+// GetChangelog operation middleware
+func (siw *ServerInterfaceWrapper) GetChangelog(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetChangelog(c)
+}
+
 // GetSystemInfo operation middleware
 func (siw *ServerInterfaceWrapper) GetSystemInfo(c *gin.Context) {
 
@@ -4734,6 +4761,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	}
 
 	router.GET(options.BaseURL+"/system/info", wrapper.GetSystemInfo)
+	router.GET(options.BaseURL+"/system/changelog", wrapper.GetChangelog)
 	router.GET(options.BaseURL+"/movies/lists/:list", wrapper.ListMovies)
 	router.GET(options.BaseURL+"/movies/genres", wrapper.ListMovieGenres)
 	router.GET(options.BaseURL+"/movies/:tmdb_id", wrapper.GetMovie)

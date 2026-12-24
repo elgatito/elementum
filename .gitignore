@@ -50,6 +50,7 @@ __pycache__/
 docs/
 # Fetched from plugin.video.elementum and script.elementum.burst by `make bundle` (scripts/bundle.sh); edit them there
 /config/default_settings.xml
+/config/whatsnew.txt
 /ui/strings/
 /providers/burst/providers.json
 /providers/burst/icons/

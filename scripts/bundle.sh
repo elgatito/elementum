@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fetches the files Elementum builds into its binary from where they are maintained, the add-on and Burst:
 #   config/default_settings.xml   <- plugin.video.elementum resources/settings.xml
+#   config/whatsnew.txt           <- plugin.video.elementum whatsnew.txt
 #   ui/strings/*.po.gz            <- plugin.video.elementum resources/language/*/strings.po
 #   providers/burst/providers.json, providers/burst/icons/   <- script.elementum.burst burst/providers/
 #   api/web/                      <- elementum-tv, its browser build (needs Node.js 20.19+ or 22.12+)

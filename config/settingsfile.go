@@ -465,3 +465,8 @@ func castDefault(typ, opt, def string) any {
 //go:generate go run gen_settings.go
 //go:embed default_settings.xml
 var embeddedSettingsXML []byte
+
+// Whatsnew is the addon's whatsnew.txt, fetched the same way.
+//
+//go:embed whatsnew.txt
+var Whatsnew string

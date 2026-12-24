@@ -48,6 +48,22 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
 
+  /system/changelog:
+    get:
+      tags: [system]
+      operationId: getChangelog
+      summary: What changed in the latest releases of Elementum, newest first; in English
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ChangelogRelease" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
   /movies/lists/{list}:
     get:
       tags: [movies]
@@ -1582,6 +1598,16 @@ components:
         selected: { type: array, items: { type: integer, minimum: 0 } }
         text: { type: string }
         cancel: { type: boolean }
+
+    ChangelogRelease:
+      type: object
+      required: [version, date, changes]
+      properties:
+        version: { type: string, example: "0.1.123" }
+        date: { type: string, example: "2026-12-24" }
+        changes:
+          type: array
+          items: { type: string }
 
     SystemInfo:
       type: object
