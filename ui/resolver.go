@@ -68,6 +68,11 @@ func For(h *xbmc.XBMCHost) Host {
 
 var httpOnly = Multi{apps, web}
 
+// ForClient returns the host for one HTTP client. With that client gone it only logs, so nobody else is asked.
+func ForClient(id string) Host {
+	return Multi{HTTPHost{B: Default, To: Audience{Client: id}}}
+}
+
 // firstOnly is Multi with the toasts going where the questions go: to the first connected host only.
 type firstOnly struct{ Multi }
 

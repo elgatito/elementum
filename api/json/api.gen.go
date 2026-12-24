@@ -1184,6 +1184,9 @@ type PlaybackProgress struct {
 
 // PlaybackRequest defines model for PlaybackRequest.
 type PlaybackRequest struct {
+	// ClientId The `/ui/events` client to ask.
+	ClientId *string `json:"client_id,omitempty"`
+
 	// Episode Required when `type` is `episode`.
 	Episode *int `json:"episode,omitempty"`
 
@@ -1199,8 +1202,8 @@ type PlaybackRequest struct {
 	TmdbId int          `json:"tmdb_id"`
 	Type   PlaybackType `json:"type"`
 
-	// Uri `Stream.uri`
-	Uri string `json:"uri"`
+	// Uri `Stream.uri`; without it a torrent the item already has is offered
+	Uri *string `json:"uri,omitempty"`
 }
 
 // PlaybackSession defines model for PlaybackSession.

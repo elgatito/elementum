@@ -625,7 +625,7 @@ func MovieLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 
-		if torrent := InTorrentsMap(xbmcHost, tmdbID, tmdbID); torrent != nil && !listMode {
+		if torrent := providers.InTorrentsMap(context.Background(), ui.For(xbmcHost), tmdbID, tmdbID); torrent != nil && !listMode {
 			rURL := URLQuery(URLForXBMC("%s", runAction),
 				"doresume", doresume,
 				"uri", torrent.URI,

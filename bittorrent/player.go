@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lt "github.com/ElementumOrg/libtorrent-go"
@@ -90,6 +91,7 @@ type Player struct {
 	isDownloading        bool
 	notEnoughSpace       bool
 	bufferEvents         *broadcast.Broadcaster
+	asking               atomic.Bool // a question of the playback is open
 
 	closer event.Event
 	closed bool
@@ -134,7 +136,8 @@ type PlayerParams struct {
 	MinSize           int64
 	SizeAtStart       bool
 	UpNextSent        bool
-	External          bool // API session: no Kodi host or dialogs, driven by UpdateExternal and Close
+	External          bool   // API session: no Kodi host or dialogs, driven by UpdateExternal and Close
+	UIClient          string // External: the ui client that plays, the only one asked
 	UIDs              *uid.UniqueIDs
 	Resume            *uid.Resume
 	StoredResume      *uid.Resume
@@ -202,6 +205,33 @@ func NewPlayer(bts *Service, params PlayerParams, xbmcHost *xbmc.XBMCHost) *Play
 		subtitlesLoaded:      []string{},
 	}
 	return btp
+}
+
+// host is who gets the questions of this playback.
+func (btp *Player) host() ui.Host {
+	if btp.p.UIClient != "" {
+		return ui.ForClient(btp.p.UIClient)
+	}
+	return ui.For(btp.xbmcHost)
+}
+
+// Asking reports whether playback waits for the user's answer.
+func (btp *Player) Asking() bool { return btp.asking.Load() }
+
+// confirm asks a question that is withdrawn when the player closes.
+func (btp *Player) confirm(q ui.Question) (yes, answered bool) {
+	btp.asking.Store(true)
+	defer btp.asking.Store(false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-btp.closer.C():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return btp.host().Confirm(ctx, q)
 }
 
 // GetTorrent ...
@@ -388,7 +418,7 @@ func (btp *Player) processMetadata() error {
 	defer perf.ScopeTimer()()
 
 	var err error
-	btp.chosenFile, btp.p.FileIndex, err = btp.t.ChooseFile(btp, ui.For(btp.xbmcHost))
+	btp.chosenFile, btp.p.FileIndex, err = btp.t.ChooseFile(btp, btp.host())
 	if err != nil {
 		return err
 	}
@@ -402,8 +432,22 @@ func (btp *Player) processMetadata() error {
 	log.Infof("Chosen file: %s", btp.fileName)
 	log.Infof("Saving torrent to database")
 
+	// Before the resume question: Close deletes the data of a torrent without chosen files, without asking.
+	files := []string{}
+	if btp.chosenFile != nil {
+		btp.t.DownloadFileWithPriority(btp.chosenFile, 2)
+		files = append(files, btp.chosenFile.Path)
+	}
+	if btp.subtitlesFile != nil {
+		btp.t.DownloadFileWithPriority(btp.subtitlesFile, 2)
+		files = append(files, btp.subtitlesFile.Path)
+	}
+
 	// Handling resume logic
 	btp.FetchStoredResume()
+	if btp.p.External {
+		btp.GetIdent() // nobody else asks about the library's or the tracker's resume point
+	}
 
 	resume := btp.p.ResumePoint()
 
@@ -419,29 +463,23 @@ func (btp *Player) processMetadata() error {
 		// Standard Elementum resume dialog
 		resumeIt := config.Get().SilentStreamStart || btp.p.ResumePlayback == ResumeYes || config.Get().PlayResumeAction == 2
 		if !resumeIt {
-			yes, answered := ui.For(btp.xbmcHost).Confirm(context.Background(), ui.Question{
+			yes, answered := btp.confirm(ui.Question{
 				Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30535];;%s", resume.ToString()), Style: ui.ConfirmFocused, Default: true})
 			resumeIt = !answered || yes
+			if btp.closer.IsSet() {
+				return errPlayerClosed
+			}
 		}
 		if !resumeIt {
-
 			log.Infof("Resetting stored resume for: %s", btp.fileName)
-			resume.Reset()
-			btp.SaveStoredResume()
+			if !btp.p.External { // it may be the library's own; ResumeNo is enough
+				resume.Reset()
+				btp.SaveStoredResume()
+			}
 			btp.p.ResumePlayback = ResumeNo
 		} else {
 			btp.p.ResumePlayback = ResumeYes
 		}
-	}
-
-	files := []string{}
-	if btp.chosenFile != nil {
-		btp.t.DownloadFileWithPriority(btp.chosenFile, 2)
-		files = append(files, btp.chosenFile.Path)
-	}
-	if btp.subtitlesFile != nil {
-		btp.t.DownloadFileWithPriority(btp.subtitlesFile, 2)
-		files = append(files, btp.subtitlesFile.Path)
 	}
 
 	infoHash := btp.t.InfoHash()
@@ -664,7 +702,7 @@ func (btp *Player) Close() {
 	// Remove torrent only if this torrent is not needed for background download or other players are using it.
 	if !btp.p.Background && btp.t.PlayerAttached.Load() <= 1 {
 		// If there is no chosen file - we stop the torrent and remove everything
-		btp.s.RemoveTorrent(ui.For(btp.xbmcHost), btp.t, RemoveOptions{ForceDelete: btp.notEnoughSpace, IsWatched: btp.IsWatched()})
+		btp.s.RemoveTorrent(btp.host(), btp.t, RemoveOptions{ForceDelete: btp.notEnoughSpace, IsWatched: btp.IsWatched()})
 	}
 }
 

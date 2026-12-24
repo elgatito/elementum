@@ -1818,7 +1818,12 @@ func (t *Torrent) GetCandidateFiles(btp *Player) ([]*CandidateFile, int, error) 
 			if btp == nil {
 				return nil, -1, errors.New("RAR archive detected and download was cancelled")
 			}
-			if yes, _ := ui.For(btp.xbmcHost).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: "LOCALIZE[30303]", Style: ui.ConfirmTimed}); !yes {
+			// API sessions can't play from an archive, so there is nothing to ask.
+			yes := false
+			if !btp.p.External {
+				yes, _ = ui.For(btp.xbmcHost).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: "LOCALIZE[30303]", Style: ui.ConfirmTimed})
+			}
+			if !yes {
 				btp.notEnoughSpace = true
 				return nil, -1, errors.New("RAR archive detected and download was cancelled")
 			}

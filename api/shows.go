@@ -739,7 +739,7 @@ func ShowSeasonLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		}
 
 		fakeTmdbID := strconv.Itoa(showID) + "_" + strconv.Itoa(seasonNumber)
-		if torrent := InTorrentsMap(xbmcHost, strconv.Itoa(season.ID), fakeTmdbID); torrent != nil && !listMode {
+		if torrent := providers.InTorrentsMap(context.Background(), ui.For(xbmcHost), strconv.Itoa(season.ID), fakeTmdbID); torrent != nil && !listMode {
 			rURL := URLQuery(
 				URLForXBMC("%s", runAction),
 				"doresume", doresume,
@@ -935,7 +935,7 @@ func ShowEpisodeLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		}
 
 		fakeTmdbID := providers.EpisodeCacheKey(showID, seasonNumber, episodeNumber)
-		if torrent := InTorrentsMap(xbmcHost, strconv.Itoa(episode.ID), fakeTmdbID); torrent != nil && !listMode {
+		if torrent := providers.InTorrentsMap(context.Background(), ui.For(xbmcHost), strconv.Itoa(episode.ID), fakeTmdbID); torrent != nil && !listMode {
 			rURL := URLQuery(URLForXBMC("%s", runAction),
 				"doresume", doresume,
 				"uri", torrent.URI,

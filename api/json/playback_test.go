@@ -132,6 +132,8 @@ func TestCreatePlaybackBadRequest(t *testing.T) {
 		"episode no season":  `{"uri":"` + magnet + `","type":"episode","tmdb_id":1,"episode":2}`,
 		"episode no episode": `{"uri":"` + magnet + `","type":"episode","tmdb_id":1,"season":1}`,
 		"episode zero":       `{"uri":"` + magnet + `","type":"episode","tmdb_id":1,"season":1,"episode":0}`,
+		"nobody to ask":      `{"type":"movie","tmdb_id":1}`,
+		"bad client_id":      `{"type":"movie","tmdb_id":1,"client_id":"a b"}`,
 		"local path":         `{"uri":"/etc/passwd","type":"movie","tmdb_id":1}`,
 		"file uri":           `{"uri":"file:///etc/passwd","type":"movie","tmdb_id":1}`,
 		"internal url":       `{"uri":"http://127.0.0.1:65220/shutdown|X=1","type":"movie","tmdb_id":1}`,

@@ -1,8 +1,11 @@
 package bittorrent
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/elgatito/elementum/ui"
 )
 
 func TestBufferWithoutKodiNeedsExternal(t *testing.T) {
@@ -60,5 +63,33 @@ func TestStopReusedTorrentBeforeBuffer(t *testing.T) {
 	s.AttachPlayer(p) // stopped during processMetadata, attached afterwards
 	if len(s.Players) != 0 {
 		t.Fatal("closed player was registered")
+	}
+}
+
+// Only the client that plays is asked, and closing the player withdraws the question.
+func TestExternalQuestionGoesToItsClient(t *testing.T) {
+	ctx := context.Background()
+	ui.Default.Poll(ctx, "other-tv", nil, 0)
+	ui.Default.PollWeb(ctx, "playing-tab", nil, 0)
+	p := NewPlayer(nil, PlayerParams{External: true, UIClient: "playing-tab"}, nil)
+	done := make(chan bool)
+	go func() {
+		_, answered := p.confirm(ui.Question{Title: "t", Message: "m"})
+		done <- answered
+	}()
+
+	ev := ui.Default.PollWeb(ctx, "playing-tab", nil, 5*time.Second)
+	if len(ev) != 1 || ev[0].Kind != ui.KindConfirm || !p.Asking() {
+		t.Fatalf("the playing tab got %+v, asking %v", ev, p.Asking())
+	}
+	if ev := ui.Default.Poll(ctx, "other-tv", nil, 0); len(ev) != 0 {
+		t.Fatalf("another client got %+v", ev)
+	}
+	p.Close()
+	if <-done || p.Asking() {
+		t.Fatal("the question outlived the player")
+	}
+	if ev := ui.Default.PollWeb(ctx, "playing-tab", nil, time.Second); len(ev) != 1 || ev[0].Kind != ui.KindCancelled {
+		t.Fatalf("the dialog stays open: %+v", ev)
 	}
 }

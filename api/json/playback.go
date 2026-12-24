@@ -27,7 +27,8 @@ import (
 	"github.com/elgatito/elementum/ui"
 )
 
-// Playback sessions drive a bittorrent.Player in External mode: no Kodi dialogs or player callbacks.
+// Playback sessions drive a bittorrent.Player in External mode: no Kodi dialogs or player callbacks; its
+// questions go to the client that plays (PlayerParams.UIClient).
 // One session is active at a time, and its file is served by getStream behind an HMAC-signed link.
 
 const (
@@ -96,12 +97,24 @@ func (Server) CreatePlayback(c *gin.Context) {
 		f = bad("tmdb_id must be 1 or more, file_index 0 or more")
 	case b.Type == PlaybackTypeEpisode && (b.Season == nil || b.Episode == nil || *b.Season < 0 || *b.Episode < 1):
 		f = bad("season (0 or more) and episode (1 or more) are required for an episode")
+	case b.ClientId != nil && !ui.ClientIDRe.MatchString(*b.ClientId):
+		f = bad("invalid client_id")
+	case b.Uri == nil && b.ClientId == nil:
+		f = bad("uri or client_id is required")
 	}
 	if f != nil {
 		fail(c, f)
 		return
 	}
-	sess, f := startPlayback(b)
+	var known *bittorrent.TorrentFile
+	if b.Uri == nil {
+		if known = knownTorrent(c.Request.Context(), b); known == nil {
+			c.Status(http.StatusNoContent)
+			return
+		}
+		b.Uri = &known.URI
+	}
+	sess, f := startPlayback(b, known)
 	if f != nil {
 		fail(c, f)
 		return
@@ -123,12 +136,59 @@ func cacheKey(b *PlaybackRequest) string {
 	return strconv.Itoa(b.TmdbId)
 }
 
+// knownTorrent offers the torrents Kodi's play routes offer before a search: an active one, then the one chosen
+// earlier. nil means search. A request that chooses the file of the active session gets that session's torrent.
+func knownTorrent(ctx context.Context, b *PlaybackRequest) *bittorrent.TorrentFile {
+	magnet := func(hash string) *bittorrent.TorrentFile {
+		return &bittorrent.TorrentFile{URI: "magnet:?xt=urn:btih:" + hash, InfoHash: hash}
+	}
+	if b.FileIndex != nil {
+		sessions.Lock()
+		defer sessions.Unlock()
+		if cur := sessions.active; cur != nil && cur.item == item(b) && cur.hash != "" {
+			return magnet(cur.hash)
+		}
+		return nil
+	}
+
+	id := b.TmdbId
+	var active *bittorrent.Torrent
+	if b.Type == PlaybackTypeEpisode {
+		e := tmdb.GetEpisode(b.TmdbId, *b.Season, *b.Episode, config.Get().Language)
+		if e == nil {
+			return nil
+		}
+		id = e.ID
+		active = sessions.bts.HasTorrentByEpisode(b.TmdbId, *b.Season, *b.Episode)
+	} else {
+		active = sessions.bts.HasTorrentByID(id)
+	}
+	host := ui.ForClient(*b.ClientId)
+	if active != nil {
+		yes := config.Get().SilentStreamStart
+		if !yes {
+			yes, _ = host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30608];;[B]%s[/B]", active.Title()), Style: ui.ConfirmFocused, Default: true})
+		}
+		if yes {
+			return magnet(active.InfoHash())
+		}
+	}
+	if ctx.Err() != nil {
+		return nil // the client left, so its silence declines nothing
+	}
+	return providers.InTorrentsMap(ctx, host, strconv.Itoa(id), cacheKey(b))
+}
+
 // startPlayback starts a session for a validated request, stopping the active one, and buffers in the background.
-func startPlayback(b *PlaybackRequest) (*session, *failure) {
+// known is the torrent of b.Uri when it comes from Elementum's own records instead of the client.
+func startPlayback(b *PlaybackRequest, known *bittorrent.TorrentFile) (*session, *failure) {
 	// Same params as the Kodi /play route; for an episode TMDBId is the episode's id and ShowID the show's.
 	params := bittorrent.PlayerParams{
-		External: true, ContentType: string(b.Type), TMDBId: b.TmdbId,
+		External: true, ContentType: string(b.Type), TMDBId: b.TmdbId, UIClient: derefOr(b.ClientId),
 		OriginalIndex: -1, FileIndex: -1, NextOriginalIndex: -1, NextFileIndex: -1, MinSize: -1, KodiPosition: -1,
+	}
+	if b.ClientId == nil {
+		params.ResumePlayback = bittorrent.ResumeYes // nobody to ask: play URLs and older apps
 	}
 	key := cacheKey(b)
 	if b.Type == PlaybackTypeEpisode {
@@ -139,7 +199,10 @@ func startPlayback(b *PlaybackRequest) (*session, *failure) {
 	}
 
 	cached, _ := providers.GetCachedTorrents(key)
-	uri, hash, ok := playableURI(b.Uri, cached, config.Get().TemporaryPath)
+	if known != nil {
+		cached = []*bittorrent.TorrentFile{known}
+	}
+	uri, hash, ok := playableURI(derefOr(b.Uri), cached, config.Get().TemporaryPath)
 	if !ok {
 		return nil, bad("uri is not a playable stream")
 	}
@@ -228,8 +291,8 @@ func candidates(p *bittorrent.Player) []PlaybackFile {
 }
 
 // resumePoint is the position the Kodi player would seek to: the stored resume, else the Kodi library or
-// tracker progress that GetIdent found. None when the user turned Elementum's resume off ("by Kodi"): with no
-// dialog to ask, External mode resumes like "Force".
+// tracker progress that GetIdent found. None when the user turned Elementum's resume off ("by Kodi") or chose to
+// start over.
 func resumePoint(p *bittorrent.PlayerParams) *float64 {
 	if config.Get().PlayResumeAction == 0 || p.ResumePlayback == bittorrent.ResumeNo {
 		return nil
@@ -251,7 +314,7 @@ func (sess *session) activate() {
 }
 
 // stop ends the session; sessions must be locked. Close removes the torrent the way Kodi's stop does,
-// following the keep/delete settings (with no Kodi host to ask, "ask" means keep).
+// following the keep/delete settings ("ask" asks the client that plays, and means keep when it is gone).
 func (sess *session) stop() {
 	if sess.state == PlaybackStateStopped {
 		return
@@ -303,7 +366,7 @@ func (sess *session) checkStall(now time.Time) {
 		return
 	}
 	limit := stallLimit(config.Get().BufferTimeout, t.GetState())
-	if limit == 0 {
+	if limit == 0 || sess.player.Asking() {
 		sess.stall = stall{}
 		return
 	}

@@ -139,10 +139,10 @@ func playSession(c *gin.Context, req *PlaybackRequest, search searchFunc) (*sess
 		case len(torrents) == 0:
 			return nil, notFoundStream
 		}
-		r.Uri = torrents[0].URI
+		r.Uri = &torrents[0].URI
 	}
 
-	sess, f := startPlayback(&r)
+	sess, f := startPlayback(&r, nil)
 	if f != nil {
 		return nil, f
 	}

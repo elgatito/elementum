@@ -744,6 +744,10 @@ paths:
         the client then POSTs again with `file_index` set. That returns a **new** session id, which the client
         must switch to; the server reuses the already running torrent.
         `season` and `episode` are required when `type` is `episode` (400 otherwise).
+        Without `uri`, Elementum offers `client_id` an active or previously chosen torrent of the item, and
+        answers 204 when there is none or the user declines: search `/streams` then. Allow 2 minutes for the answers.
+        The questions of a playback (resume, keep or delete the files after it) go to `client_id` only, through
+        `/ui/events`. Without it playback starts at the resume point.
         The session ends on DELETE or after 60 s without a GET or progress call.
       requestBody:
         required: true
@@ -756,6 +760,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PlaybackSession" }
+        "204": { description: "No `uri` given and no torrent to reuse" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
@@ -2006,9 +2011,10 @@ components:
 
     PlaybackRequest:
       type: object
-      required: [uri, type, tmdb_id]
+      required: [type, tmdb_id]
       properties:
-        uri: { type: string, minLength: 1, description: "`Stream.uri`" }
+        uri: { type: string, minLength: 1, description: "`Stream.uri`; without it a torrent the item already has is offered" }
+        client_id: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$", description: The `/ui/events` client to ask. }
         type: { $ref: "#/components/schemas/PlaybackType" }
         tmdb_id:
           type: integer
