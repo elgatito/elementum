@@ -268,12 +268,14 @@ func pollOnce(path string, reload func()) {
 // SetSetting stores one setting: in file mode into the settings file (atomically), and into Kodi when it is connected.
 func SetSetting(key string, value any) {
 	if Args.ConfigPath == "" {
+		setRawSettings(XbmcSettings{key: value}, false)
 		if h, _ := xbmc.GetLocalXBMCHost(); h != nil {
 			h.SetSetting(key, value)
 		}
 		return
 	}
-	if err := updateSettingsFile(Args.ConfigPath, key, value); err != nil {
+	setRawSettings(XbmcSettings{key: value}, false)
+	if err := updateSettingsFile(Args.ConfigPath, map[string]any{key: value}); err != nil {
 		log.Errorf("Could not save setting %s to %s: %s", key, Args.ConfigPath, err)
 	}
 	if KodiConnected() {
@@ -288,7 +290,7 @@ func SettingsWritable() bool {
 	return Args.ConfigPath == "" || detectConfigFormat(Args.ConfigPath) == JSONConfigFormat
 }
 
-func updateSettingsFile(path, key string, value any) error {
+func updateSettingsFile(path string, values map[string]any) error {
 	fileMu.Lock()
 	defer fileMu.Unlock()
 
@@ -309,7 +311,9 @@ func updateSettingsFile(path, key string, value any) error {
 	if settings == nil {
 		return errors.New("Settings is missing")
 	}
-	settings[key] = coerceLike(settings[key], value)
+	for key, value := range values {
+		settings[key] = coerceLike(settings[key], value)
+	}
 	out, err := json.MarshalIndent(doc, "", "    ")
 	if err != nil {
 		return err

@@ -271,7 +271,7 @@ func TestConcurrentSetSetting(t *testing.T) {
 func TestSettingsYamlWriteBackRefused(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "settings.yml")
 	write(t, p, "x: 1")
-	if err := updateSettingsFile(p, "a", "b"); err == nil {
+	if err := updateSettingsFile(p, map[string]any{"a": "b"}); err == nil {
 		t.Fatal("expected an error for yaml")
 	}
 }
@@ -309,5 +309,24 @@ func TestEnvSeesLatePutenv(t *testing.T) {
 	cSetenv("ELEMENTUM_TEST_LATE", "/a b/c.json")
 	if got := lookupEnv("ELEMENTUM_TEST_LATE"); got != "/a b/c.json" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// Conditions of settings.xml name the setting they compare, counted within the category as Kodi does.
+func TestParseSettingsSchema(t *testing.T) {
+	xml := `<settings><category label="1">
+		<setting label="2" type="lsep" />
+		<setting id="mode" type="enum" lvalues="3|4" default="0" />
+		<setting id="size" type="number" visible="eq(-1,1)" enable="!eq(-2,0)+eq(9,1)" />
+	</category><category label="5"><setting id="x" type="bool" visible="eq(-1,true)" /></category></settings>`
+	cats, err := parseSettingsSchema(strings.NewReader(xml))
+	if err != nil || len(cats) != 2 || len(cats[0].Settings) != 3 {
+		t.Fatalf("%v %+v", err, cats)
+	}
+	if s := cats[0].Settings[2]; s.Visible != "eq(mode,1)" || s.Enable != "!eq(-2,0)+eq(9,1)" {
+		t.Errorf("size: visible %q, enable %q", s.Visible, s.Enable)
+	}
+	if s := cats[1].Settings[0]; s.Visible != "eq(-1,true)" {
+		t.Errorf("outside the category: %q", s.Visible)
 	}
 }

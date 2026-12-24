@@ -152,6 +152,8 @@ func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer
 	r.GET("/status", Status(s))
 	r.GET("/kodis", KodiHosts)
 	jsonapi.RegisterWebUI(r)
+	r.GET("/webui/settings", WebUISettings)
+	r.POST("/webui/settings", SaveWebUISettings(s))
 	r.GET("/providericon/:id", ProviderIcon)
 
 	r.Any("/info", s.ClientInfo)

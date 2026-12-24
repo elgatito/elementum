@@ -101,6 +101,13 @@ func (h *XBMCHost) SetSetting(id string, value any) {
 	h.executeJSONRPCEx("SetSetting", &retVal, Args{id, value})
 }
 
+// SetSettings stores several settings at once, without Kodi reloading Elementum for them. It fails with an
+// add-on older than this call.
+func (h *XBMCHost) SetSettings(values map[string]string) error {
+	var ok bool
+	return h.executeJSONRPCEx("SetSettings", &ok, Args{values})
+}
+
 // GetCurrentView ...
 func (h *XBMCHost) GetCurrentView() (viewMode string) {
 	h.executeJSONRPCEx("GetCurrentView", &viewMode, nil)

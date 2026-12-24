@@ -1056,6 +1056,7 @@ func Reload() (ret *Configuration, err error) {
 	lock.Lock()
 	config = &newConfig
 	lock.Unlock()
+	setRawSettings(settings, true)
 
 	// Replacing passwords with asterisks
 	configOutput := litter.Sdump(config)

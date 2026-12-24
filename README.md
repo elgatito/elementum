@@ -126,6 +126,7 @@ Elementum's dialogs, notifications, confirmations, lists, text prompts and progr
 - `POST /api/ui/requests/{id}` answers a question (`yes`, `selected`, `text`) or cancels it / a progress dialog.
 - A question goes to every connected client and the first answer wins (`410` for the others). Elementum asks Kodi only when no client is connected.
 - The Web UI uses the same calls outside `/api`, where its Basic auth login applies: `GET /webui/events` and `POST /webui/requests/{id}`. Every request of a Web UI tab carries `X-Elementum-UI-Client: <client_id>`, so the dialogs of its own actions go to that tab (to Kodi when the tab is gone). Other questions go to an app first, then Kodi, and to the Web UI only when neither is there. Toasts go to everyone.
+- `GET /webui/settings` returns the add-on's settings.xml with the current values (passwords and keys are never sent) and `POST /webui/settings` (`{"values": {"id": "value"}}`) saves them where Elementum reads them: in Kodi with one add-on call (`SetSettings`, no reload per key), or in the settings file. Elementum reloads after saving. Settings buttons run their add-on route, so their dialogs come to the Web UI tab.
 - Texts are translated on the server, into the client's `lang`. The translations are built into the binary (the addon's strings, fetched by `make bundle`), so they are there without the addon; when the addon folder is present its own files are used.
 
 ## Settings from a file
