@@ -1064,9 +1064,12 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	s.q.Add(t)
 
 	if !t.HasMetadata() {
-		if err := t.WaitForMetadata(ui.For(xbmcHost), infoHash); err != nil {
-			log.Infof("Auto removing torrent %s after not getting metadata", infoHash)
-			s.RemoveTorrent(ui.For(xbmcHost), t, RemoveOptions{})
+		if err := t.waitForMetadata(ui.For(xbmcHost), infoHash, options.Cancel, options.Cancelable); err != nil {
+			// A torrent added twice is queued once: do not take it from the one that added it first
+			if s.GetTorrentByHash(infoHash) == t && t.PlayerAttached.Load() == 0 {
+				log.Infof("Auto removing torrent %s after not getting metadata", infoHash)
+				s.RemoveTorrent(ui.For(xbmcHost), t, RemoveOptions{})
+			}
 			return nil, err
 		}
 	}

@@ -142,6 +142,9 @@ type AddOptions struct {
 	DownloadStorage int
 	FirstTime       bool
 	AddedTime       time.Time
+
+	Cancel     <-chan struct{} // stops waiting for metadata, nil waits until the timeout
+	Cancelable bool            // the user waits for this torrent: metadata progress is a dialog with a Cancel button
 }
 
 // RemoveOptions is setting options for different torrent removal procedures

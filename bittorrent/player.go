@@ -55,7 +55,11 @@ var (
 	// ErrChooseFile is returned by Buffer in External mode when the file can't be chosen automatically.
 	ErrChooseFile = errors.New("File must be chosen")
 
-	errPlayerClosed = errors.New("Player closed")
+	// ErrCancelled is returned by Buffer when the user, or the client that asked for playback, gave up waiting.
+	ErrCancelled = errors.New("User cancelled the buffering")
+
+	errPlayerClosed   = errors.New("Player closed")
+	errNotEnoughSpace = errors.New("Not enough space on download destination")
 )
 
 const (
@@ -92,6 +96,8 @@ type Player struct {
 	notEnoughSpace       bool
 	bufferEvents         *broadcast.Broadcaster
 	asking               atomic.Bool // a question of the playback is open
+
+	cancelled event.Event // see Cancel
 
 	closer event.Event
 	closed bool
@@ -263,7 +269,13 @@ func (btp *Player) addTorrent() error {
 			storage = config.StorageFile
 		}
 
-		torrent, err := btp.s.AddTorrent(btp.xbmcHost, AddOptions{URI: btp.p.URI, Paused: false, DownloadStorage: storage, FirstTime: true, AddedTime: time.Now()})
+		cancel := btp.cancelled.C()
+		if btp.p.External {
+			cancel = btp.closer.C()
+		}
+
+		torrent, err := btp.s.AddTorrent(btp.xbmcHost, AddOptions{URI: btp.p.URI, Paused: false, DownloadStorage: storage, FirstTime: true, AddedTime: time.Now(),
+			Cancel: cancel, Cancelable: !btp.p.Background && !btp.p.External})
 		if err != nil {
 			log.Errorf("Error adding torrent to player: %s", err)
 			return err
@@ -358,6 +370,10 @@ func (btp *Player) Buffer() error {
 	if err := btp.processMetadata(); err != nil {
 		return err
 	}
+	if btp.cancelled.IsSet() {
+		btp.t.ResetBuffering()
+		return ErrCancelled
+	}
 
 	// A file fully on disk is buffered instantly, the dialog would only flash.
 	// RAR archives still need the dialog for the unpacking progress.
@@ -369,13 +385,43 @@ func (btp *Player) Buffer() error {
 	if !btp.t.IsBufferingFinished.Load() && btp.xbmcHost != nil && !isDownloaded {
 		btp.dialogProgress = ui.For(btp.xbmcHost).Progress(ui.Progress{Title: "Elementum"})
 		defer btp.dialogProgress.Close()
+
+		stop := make(chan struct{})
+		defer close(stop) // before the dialog closes
+		canceled := watchCanceled(btp.dialogProgress, stop)
+		go func() {
+			select {
+			case <-canceled:
+				btp.Cancel()
+			case <-stop:
+			}
+		}()
 	}
 
-	if btp.xbmcHost != nil {
-		btp.overlayStatus = btp.xbmcHost.NewOverlayStatus()
+	// The dialog is already open and these ask Kodi and the tracker, so cancelling does not wait for them
+	var overlay *xbmc.OverlayStatus
+	prepared := make(chan struct{})
+	go func() {
+		defer close(prepared)
+		if btp.xbmcHost != nil {
+			overlay = btp.xbmcHost.NewOverlayStatus()
+		}
+		btp.GetIdent()
+	}()
+	select {
+	case <-prepared:
+		btp.overlayStatus = overlay
+	case <-btp.cancelled.C():
+		btp.t.ResetBuffering()
+		go func() {
+			<-prepared
+			if overlay != nil {
+				overlay.Close()
+			}
+		}()
+		return ErrCancelled
 	}
 
-	btp.GetIdent()
 	go btp.waitCheckAvailableSpace()
 	go btp.playerLoop()
 
@@ -406,7 +452,7 @@ func (btp *Player) waitCheckAvailableSpace() {
 	<-ticker.C
 	if btp.hasChosenFile {
 		if !btp.s.checkAvailableSpace(btp.xbmcHost, btp.t) {
-			btp.bufferEvents.Broadcast(errors.New("Not enough space on download destination"))
+			btp.bufferEvents.Broadcast(errNotEnoughSpace)
 			btp.notEnoughSpace = true
 		}
 
@@ -706,39 +752,41 @@ func (btp *Player) Close() {
 	}
 }
 
-func (btp *Player) bufferDialog() {
-	if finished, err := btp.updateBufferDialog(); finished {
-		return
-	} else if err != nil {
-		log.Warningf("Got error from buffer dialog update: %s", err)
+// Cancel makes a Buffer that still waits return ErrCancelled at once, whatever libtorrent and Kodi are doing.
+func (btp *Player) Cancel() {
+	if btp.cancelled.Set() {
+		log.Info("Buffering is cancelled")
+		btp.bufferEvents.Broadcast(ErrCancelled)
 	}
+}
 
-	halfSecond := time.NewTicker(500 * time.Millisecond)
-	defer halfSecond.Stop()
+// bufferDialog updates the dialog until buffering ends. It does not watch the Cancel button, see watchCanceled:
+// an update can take long, and cancelling must not wait for it.
+func (btp *Player) bufferDialog() {
 	oneSecond := time.NewTicker(1 * time.Second)
 	defer oneSecond.Stop()
 
 	for {
-		select {
-		case <-halfSecond.C:
-			if btp.dialogProgress == nil && !btp.p.External {
-				halfSecond.Stop()
-				break
-			}
+		if finished, err := btp.updateBufferDialog(); finished {
+			return
+		} else if err != nil {
+			log.Warningf("Got error from buffer dialog update: %s", err)
+		}
 
+		select {
+		case <-btp.cancelled.C():
+			btp.t.ResetBuffering()
+			return
+		case <-btp.closer.C():
 			// External mode has no dialog, so Close is its only way to cancel buffering
-			if btp.closer.IsSet() || (btp.dialogProgress != nil && btp.dialogProgress.Canceled()) || btp.notEnoughSpace {
-				errMsg := "User cancelled the buffering"
-				log.Info(errMsg)
-				btp.bufferEvents.Broadcast(errors.New(errMsg))
+			btp.Cancel()
+			btp.t.ResetBuffering()
+			return
+		case <-oneSecond.C:
+			if btp.notEnoughSpace {
+				btp.bufferEvents.Broadcast(errNotEnoughSpace)
 				btp.t.ResetBuffering()
 				return
-			}
-		case <-oneSecond.C:
-			if finished, err := btp.updateBufferDialog(); finished {
-				return
-			} else if err != nil {
-				log.Warningf("Got error from buffer dialog update: %s", err)
 			}
 		}
 	}
@@ -750,7 +798,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 		return false, nil
 	}
 
-	if (btp.dialogProgress == nil || btp.dialogProgress.Canceled()) && !btp.t.IsBufferingFinished.Load() {
+	if (btp.dialogProgress == nil || btp.cancelled.IsSet()) && !btp.t.IsBufferingFinished.Load() {
 		log.Debugf("Dialog not yet available")
 		return false, nil
 	}
@@ -788,7 +836,17 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 			if btp.xbmcHost != nil && btp.xbmcHost.GetPlatform().OS == "windows" { // nil in API sessions
 				cmdName = "unrar.exe"
 			}
-			cmd := exec.Command(cmdName, cmdArgs...)
+			// Unpacking takes long, so closing the player ends it
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				select {
+				case <-btp.closer.C():
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+			cmd := exec.CommandContext(ctx, cmdName, cmdArgs...)
 
 			cmdReader, err := cmd.StdoutPipe()
 			if err != nil {
@@ -814,6 +872,9 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 			}
 
 			err = cmd.Wait()
+			if btp.closer.IsSet() {
+				return false, nil
+			}
 			if err != nil {
 				log.Error(err)
 				btp.bufferEvents.Broadcast(err)
@@ -926,6 +987,12 @@ func (btp *Player) playerLoop() {
 
 	buffered, bufferDone := btp.bufferEvents.Listen()
 	defer close(bufferDone)
+
+	// Cancelled before this loop listened, so it would never hear of it
+	if btp.cancelled.IsSet() {
+		btp.t.ResetBuffering()
+		return
+	}
 
 	go btp.bufferDialog()
 

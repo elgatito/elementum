@@ -40,6 +40,13 @@ var (
 	// answers. It is long, because reading a big library takes a while on slow devices.
 	jsonRPCTimeout = 2 * time.Minute
 
+	// dialogRPCTimeout limits the add-on calls of the progress dialog and the overlay, which never wait for the
+	// user: without it an add-on that stopped answering would block buffering, and with it the Cancel button.
+	dialogRPCTimeout = 5 * time.Second
+
+	// dialogCreateTimeout is longer: a call given up on may still open the dialog, which nobody would update.
+	dialogCreateTimeout = 15 * time.Second
+
 	mu sync.RWMutex
 )
 
@@ -249,9 +256,13 @@ func (h XBMCHost) getJSONConnection() (net.Conn, error) {
 	return conn, conn.SetDeadline(time.Now().Add(jsonRPCTimeout))
 }
 
-// getExJSONConnection sets no deadline: calls to the add-on include dialogs, which wait for the user.
-func (h XBMCHost) getExJSONConnection() (net.Conn, error) {
-	return net.DialTimeout("tcp", net.JoinHostPort(h.Host, XBMCExJSONRPCPort), time.Second*5)
+// getExJSONConnection sets no deadline when timeout is 0: calls to the add-on include dialogs, which wait for the user.
+func (h XBMCHost) getExJSONConnection(timeout time.Duration) (net.Conn, error) {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(h.Host, XBMCExJSONRPCPort), time.Second*5)
+	if err != nil || timeout == 0 {
+		return conn, err
+	}
+	return conn, conn.SetDeadline(time.Now().Add(timeout))
 }
 
 func (h XBMCHost) executeJSONRPC(method string, retVal any, args Args) error {
@@ -291,11 +302,16 @@ func (h XBMCHost) executeJSONRPCO(method string, retVal any, args Object) error 
 }
 
 func (h XBMCHost) executeJSONRPCEx(method string, retVal any, args Args) error {
+	return h.executeJSONRPCExTimeout(method, retVal, args, 0)
+}
+
+// executeJSONRPCExTimeout gives up on a call the add-on has not answered within timeout, 0 waits forever.
+func (h XBMCHost) executeJSONRPCExTimeout(method string, retVal any, args Args, timeout time.Duration) error {
 	if args == nil {
 		args = Args{}
 	}
 	args = localizeArgs(h.Lang, args)
-	conn, err := h.getExJSONConnection()
+	conn, err := h.getExJSONConnection(timeout)
 	if err != nil {
 		log.Error(err)
 		log.Critical("No available JSON-RPC connection to the add-on")
