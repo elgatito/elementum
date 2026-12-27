@@ -598,7 +598,7 @@ func (h *XBMCHost) PlaylistSize() (retVal int) {
 
 // PlaylistClear ...
 func (h *XBMCHost) PlaylistClear() (retVal int) {
-	h.executeJSONRPCEx("Playlist_Clear", &retVal, Args{})
+	h.executeJSONRPCExTimeout("Playlist_Clear", &retVal, Args{}, dialogRPCTimeout)
 	return
 }
 

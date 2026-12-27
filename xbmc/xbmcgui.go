@@ -33,7 +33,7 @@ func (h *XBMCHost) DialogInsert() map[string]string {
 func (h *XBMCHost) NewDialogProgress(title, line1, line2, line3 string) *DialogProgress {
 	retVal := ""
 	// Python side does not translate, same as in Update
-	h.executeJSONRPCEx("DialogProgress_Create", &retVal, Args{h.TranslateText(title), h.TranslateText(line1), h.TranslateText(line2), h.TranslateText(line3)})
+	h.executeJSONRPCExTimeout("DialogProgress_Create", &retVal, Args{h.TranslateText(title), h.TranslateText(line1), h.TranslateText(line2), h.TranslateText(line3)}, dialogCreateTimeout)
 	if len(retVal) <= 0 {
 		return nil
 	}
@@ -46,20 +46,20 @@ func (h *XBMCHost) NewDialogProgress(title, line1, line2, line3 string) *DialogP
 // Update ...
 func (dp *DialogProgress) Update(percent int, line1, line2, line3 string) {
 	retVal := -1
-	dp.Host.executeJSONRPCEx("DialogProgress_Update", &retVal, Args{dp.hWnd, percent, dp.Host.TranslateText(line1), dp.Host.TranslateText(line2), dp.Host.TranslateText(line3)})
+	dp.Host.executeJSONRPCExTimeout("DialogProgress_Update", &retVal, Args{dp.hWnd, percent, dp.Host.TranslateText(line1), dp.Host.TranslateText(line2), dp.Host.TranslateText(line3)}, dialogRPCTimeout)
 }
 
 // IsCanceled ...
 func (dp *DialogProgress) IsCanceled() bool {
 	retVal := 0
-	dp.Host.executeJSONRPCEx("DialogProgress_IsCanceled", &retVal, Args{dp.hWnd})
+	dp.Host.executeJSONRPCExTimeout("DialogProgress_IsCanceled", &retVal, Args{dp.hWnd}, dialogRPCTimeout)
 	return retVal != 0
 }
 
 // Close ...
 func (dp *DialogProgress) Close() {
 	retVal := -1
-	dp.Host.executeJSONRPCEx("DialogProgress_Close", &retVal, Args{dp.hWnd})
+	dp.Host.executeJSONRPCExTimeout("DialogProgress_Close", &retVal, Args{dp.hWnd}, dialogRPCTimeout)
 }
 
 // DialogProgressBGCleanup ...
@@ -103,7 +103,7 @@ func (dp *DialogProgressBG) Close() {
 // NewOverlayStatus ...
 func (h *XBMCHost) NewOverlayStatus() *OverlayStatus {
 	retVal := ""
-	h.executeJSONRPCEx("OverlayStatus_Create", &retVal, Args{})
+	h.executeJSONRPCExTimeout("OverlayStatus_Create", &retVal, Args{}, dialogCreateTimeout)
 	if len(retVal) <= 0 {
 		return nil
 	}
@@ -120,7 +120,7 @@ func (ov *OverlayStatus) Update(percent int, line1, line2, line3 string) {
 	}
 
 	retVal := -1
-	ov.Host.executeJSONRPCEx("OverlayStatus_Update", &retVal, Args{ov.hWnd, percent, ov.Host.TranslateText(line1), ov.Host.TranslateText(line2), ov.Host.TranslateText(line3)})
+	ov.Host.executeJSONRPCExTimeout("OverlayStatus_Update", &retVal, Args{ov.hWnd, percent, ov.Host.TranslateText(line1), ov.Host.TranslateText(line2), ov.Host.TranslateText(line3)}, dialogRPCTimeout)
 }
 
 // Show ...
@@ -130,7 +130,7 @@ func (ov *OverlayStatus) Show() {
 	}
 
 	retVal := -1
-	ov.Host.executeJSONRPCEx("OverlayStatus_Show", &retVal, Args{ov.hWnd})
+	ov.Host.executeJSONRPCExTimeout("OverlayStatus_Show", &retVal, Args{ov.hWnd}, dialogRPCTimeout)
 }
 
 // Hide ...
@@ -140,7 +140,7 @@ func (ov *OverlayStatus) Hide() {
 	}
 
 	retVal := -1
-	ov.Host.executeJSONRPCEx("OverlayStatus_Hide", &retVal, Args{ov.hWnd})
+	ov.Host.executeJSONRPCExTimeout("OverlayStatus_Hide", &retVal, Args{ov.hWnd}, dialogRPCTimeout)
 }
 
 // Close ...
@@ -150,7 +150,7 @@ func (ov *OverlayStatus) Close() {
 	}
 
 	retVal := -1
-	ov.Host.executeJSONRPCEx("OverlayStatus_Close", &retVal, Args{ov.hWnd})
+	ov.Host.executeJSONRPCExTimeout("OverlayStatus_Close", &retVal, Args{ov.hWnd}, dialogRPCTimeout)
 }
 
 // Notify ...

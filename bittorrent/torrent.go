@@ -75,6 +75,7 @@ type Torrent struct {
 	BufferPiecesLength     int64
 	BufferPiecesProgress   map[int]float64
 	MemorySize             int64
+	bufferWatch            bufferWatch
 
 	IsMoveInProgress         atomic.Bool
 	IsMarkedToMove           atomic.Bool
@@ -92,7 +93,7 @@ type Torrent struct {
 	DBItem *database.BTItem
 
 	mu        *sync.Mutex
-	muBuffer  *sync.RWMutex
+	muBuffer  *sync.RWMutex // guards the Buffer* fields and bufferWatch
 	muReaders *sync.Mutex
 	muStatus  *sync.Mutex
 	muHandle  *sync.RWMutex
@@ -269,17 +270,20 @@ func (t *Torrent) bufferTickerEvent() {
 		thisProgress := t.GetBufferProgress()
 
 		t.muBuffer.Lock()
-		defer t.muBuffer.Unlock()
 
 		piecesStatus := bytebufferpool.Get()
 		defer bytebufferpool.Put(piecesStatus)
 
 		piecesStatus.WriteString("[")
 		piecesKeys := slices.Sorted(maps.Keys(t.BufferPiecesProgress))
+		missing := []int{}
 
 		for _, k := range piecesKeys {
 			if piecesStatus.Len() > 1 {
 				piecesStatus.WriteString(", ")
+			}
+			if t.BufferPiecesProgress[k] < 1 {
+				missing = append(missing, k)
 			}
 
 			piecesStatus.WriteString(fmt.Sprintf("%d:%d", k, int(t.BufferPiecesProgress[k]*100)))
@@ -307,7 +311,39 @@ func (t *Torrent) bufferTickerEvent() {
 				t.BufferProgressPrevious = t.BufferProgress
 			}
 		}
+
+		urge, reannounce := t.bufferWatch.update(thisProgress, time.Now())
+		t.muBuffer.Unlock()
+
+		if urge && len(missing) > 0 {
+			t.urgeBuffer(missing, reannounce)
+		}
 	}
+}
+
+// urgeBuffer makes the missing buffer pieces time critical. In strict end-game mode libtorrent lets an idle peer take
+// over a block requested from another one only when every wanted piece is already downloading. One other wanted piece
+// that is not downloading prevents that: a slow peer then keeps its blocks until the request times out, up to a minute,
+// and the buffer waits just below 100% while other seeds idle. A deadline lifts this restriction.
+// The deadline also turns on a piece that memory storage has dropped, which sets its priority to 0.
+func (t *Torrent) urgeBuffer(pieces []int, reannounce bool) {
+	if !t.IsBuffering.Load() || t.GetState() == StatusChecking {
+		return
+	}
+
+	t.withHandle(func(th lt.TorrentHandle) {
+		for _, piece := range pieces {
+			th.SetPieceDeadline(piece, 0)
+		}
+
+		if reannounce {
+			log.Warningf("Buffer makes no progress, looking for more peers. Missing pieces: %v", pieces)
+			th.ForceReannounce()
+			if !config.Get().DisableDHT {
+				th.ForceDhtAnnounce()
+			}
+		}
+	})
 }
 
 // GetConnections returns connected and overall number of peers
@@ -441,6 +477,7 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 	t.IsBufferingFinished.Store(false)
 	t.BufferProgress = 0
 	t.BufferProgressPrevious = 0
+	t.bufferWatch = bufferWatch{}
 	t.BufferLength = preBufferSize + postBufferSize
 
 	for i := preBufferStart; i <= preBufferEnd; i++ {
@@ -1637,6 +1674,11 @@ func (t *Torrent) HasMetadata() bool {
 
 // WaitForMetadata waits for getting torrent information or cancels if torrent is closed
 func (t *Torrent) WaitForMetadata(host ui.Host, infoHash string) (err error) {
+	return t.waitForMetadata(host, infoHash, nil, false)
+}
+
+// waitForMetadata returns ErrCancelled once cancel is closed or, when cancelable, the user cancels the dialog.
+func (t *Torrent) waitForMetadata(host ui.Host, infoHash string, cancel <-chan struct{}, cancelable bool) (err error) {
 	sc := t.Service.Closer.C()
 	tc := t.Closer.C()
 	mc := t.GotInfo()
@@ -1644,8 +1686,12 @@ func (t *Torrent) WaitForMetadata(host ui.Host, infoHash string) (err error) {
 	defer to.Stop()
 
 	log.Infof("Waiting for information fetched for torrent: %s", infoHash)
-	dialog := host.Progress(ui.Progress{Title: "Elementum", Message: "LOCALIZE[30583]", Background: true})
+	dialog := host.Progress(ui.Progress{Title: "Elementum", Message: "LOCALIZE[30583]", Background: !cancelable})
 	defer dialog.Close()
+
+	stop := make(chan struct{})
+	defer close(stop) // before the dialog closes
+	canceled := watchCanceled(dialog, stop)
 
 	for {
 		select {
@@ -1653,6 +1699,14 @@ func (t *Torrent) WaitForMetadata(host ui.Host, infoHash string) (err error) {
 			err = fmt.Errorf("Expired timeout for resolving magnet link for %d seconds", config.Get().MagnetResolveTimeout)
 			log.Error(err)
 			return err
+
+		case <-cancel:
+			log.Infof("Cancelled waiting for torrent metadata: %s", infoHash)
+			return ErrCancelled
+
+		case <-canceled:
+			log.Infof("User cancelled waiting for torrent metadata: %s", infoHash)
+			return ErrCancelled
 
 		case <-sc:
 			log.Warningf("Cancelling waiting for torrent metadata due to service closing: %s", infoHash)
@@ -2449,6 +2503,9 @@ func (t *Torrent) GetOldTorrent() (*TorrentFile, error) {
 
 // ResetBuffering resets all fields related to buffering
 func (t *Torrent) ResetBuffering() {
+	t.muBuffer.Lock()
+	defer t.muBuffer.Unlock()
+
 	t.IsBuffering.Store(false)
 	t.IsBufferingFinished.Store(false)
 	t.BufferLength = 0
