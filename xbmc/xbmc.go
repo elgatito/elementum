@@ -33,6 +33,20 @@ func (h *XBMCHost) Refresh() (retVal string) {
 	return
 }
 
+// RefreshAfterPlayback lets the add-on wait until Kodi can reload the listing.
+func (h *XBMCHost) RefreshAfterPlayback() {
+	var result string
+	if err := h.executeJSONRPCEx("RefreshAfterPlayback", &result, nil); err != nil {
+		// Only retry a method rejected by an older bjsonrpc server. A lost
+		// response could mean the add-on already scheduled the refresh.
+		if err.Error() == "Unknown method 'RefreshAfterPlayback'" {
+			h.Refresh()
+			return
+		}
+		log.Warningf("Could not schedule playback refresh: %v", err)
+	}
+}
+
 // VideoLibraryScan ...
 func (h *XBMCHost) VideoLibraryScan() (retVal string) {
 	h.executeJSONRPC("VideoLibrary.Scan", &retVal, nil)

@@ -2,8 +2,11 @@ package bittorrent
 
 import (
 	"context"
+	"encoding/json"
+	"net"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/RoaringBitmap/roaring/v2"
 	"github.com/anacrolix/sync"
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/xbmc"
 )
 
 // Record calls at the actual SWIG boundary, without simulating peer speeds.
@@ -198,6 +202,64 @@ func TestPlaybackDisconnectAtBoundary(t *testing.T) {
 	n, err := r.Read(buf)
 	if n != 1 || buf[0] != 1 || err != context.Canceled {
 		t.Fatalf("n=%d err=%v data=%v", n, err, buf)
+	}
+}
+
+func TestPlaybackDirectoryRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name, rpcError string
+		want           []string
+	}{
+		{"scheduled", "", []string{"RefreshAfterPlayback"}},
+		{"old addon", "Unknown method 'RefreshAfterPlayback'", []string{"RefreshAfterPlayback", "Refresh"}},
+		{"handler failed", "InternalServerError", []string{"RefreshAfterPlayback"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			old := xbmc.XBMCExJSONRPCPort
+			defer func() { xbmc.XBMCExJSONRPCPort = old }()
+			_, xbmc.XBMCExJSONRPCPort, _ = net.SplitHostPort(ln.Addr().String())
+			calls := make(chan string, 8)
+			go serveAddonRefresh(ln, calls, tc.rpcError)
+			p := &Player{chosenFile: &File{Path: "06.mkv", Size: 1642977119}, p: &PlayerParams{WatchedProgress: 99.96, ContentType: episodeType, TraktScrobbled: true}}
+			p.UpdateWatched() // external player without Kodi
+			p.xbmcHost = &xbmc.XBMCHost{Host: "127.0.0.1"}
+			p.UpdateWatched()
+			var got []string
+			for len(calls) > 0 {
+				got = append(got, <-calls)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("RPC calls %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func serveAddonRefresh(ln net.Listener, calls chan<- string, rpcError string) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		var req struct {
+			Method string
+			ID     uint64
+		}
+		if json.NewDecoder(conn).Decode(&req) == nil {
+			calls <- req.Method
+			reply := map[string]any{"id": req.ID, "result": ""}
+			if req.Method == "RefreshAfterPlayback" && rpcError != "" {
+				reply["error"] = rpcError
+				reply["result"] = nil
+			}
+			_ = json.NewEncoder(conn).Encode(reply)
+		}
+		conn.Close()
 	}
 }
 

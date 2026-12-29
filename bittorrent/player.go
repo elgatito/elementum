@@ -1151,9 +1151,8 @@ func (btp *Player) UpdateWatched() {
 			}
 		}
 	}
-	time.Sleep(200 * time.Millisecond)
 	if btp.xbmcHost != nil {
-		btp.xbmcHost.Refresh()
+		btp.xbmcHost.RefreshAfterPlayback()
 	}
 }
 
