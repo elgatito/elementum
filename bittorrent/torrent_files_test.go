@@ -86,6 +86,50 @@ func TestAlmostFullBufferIsUrged(t *testing.T) {
 	}
 }
 
+// A buffer that stops filling is urged too, at any level: many stuck peers can hold it well below 90%.
+func TestStalledBufferIsUrged(t *testing.T) {
+	tor := newTestTorrent(t)
+	for i := 0; tor.GetState() == StatusChecking; i++ {
+		if i == 100 {
+			t.Fatal("torrent is still checking")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	for _, c := range []struct {
+		name     string
+		playing  bool
+		progress []float64
+		want     int // tick that urges, 0 for none
+	}{
+		{"stalled", false, []float64{0.5, 0.5, 0.5, 0.5, 0.5}, 4},
+		{"filling again", false, []float64{0.5, 0.5, 0.5, 0.6, 0.6, 0.6, 0.6}, 7},
+		{"slow but filling", false, []float64{0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.4}, 0},
+		{"not started", false, make([]float64, 12), 10},
+		{"preload", true, []float64{0.5, 0.5, 0.5, 0.5, 0.5, 0.5}, 0},
+	} {
+		tor.ResetBuffering()
+		tor.IsPlaying.Store(c.playing)
+		tor.IsBuffering.Store(true)
+		tor.withHandle(func(th lt.TorrentHandle) { th.PiecePriority(0, 3) })
+
+		got := 0
+		for i, progress := range c.progress {
+			tor.BufferPiecesProgress = map[int]float64{0: progress}
+			tor.bufferTickerEvent()
+			prio := 0
+			tor.withHandle(func(th lt.TorrentHandle) { prio = th.PiecePriority(0).(int) })
+			if prio == 7 {
+				got = i + 1
+				break
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s: urged at tick %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
 // A file that downloads without being chosen, as after fastresume data, is listed and can be switched off.
 func TestDownloadingFiles(t *testing.T) {
 	tor := newTestTorrent(t)

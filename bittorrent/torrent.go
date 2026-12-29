@@ -72,6 +72,7 @@ type Torrent struct {
 	BufferLength           int64
 	BufferProgress         float64
 	BufferProgressPrevious float64
+	bufferStalled          int // seconds without a gain
 	BufferPiecesLength     int64
 	BufferPiecesProgress   map[int]float64
 	MemorySize             int64
@@ -301,22 +302,36 @@ func (t *Torrent) bufferTickerEvent() {
 			t.bufferFinished <- struct{}{}
 		} else {
 			t.IsBufferingFinished.Store(false)
-			if t.BufferProgressPrevious > t.BufferProgress {
+			if t.BufferProgressPrevious >= t.BufferProgress {
 				t.BufferProgress = t.BufferProgressPrevious
+				if t.GetState() != StatusChecking {
+					t.bufferStalled++
+				}
 			} else {
 				t.BufferProgressPrevious = t.BufferProgress
+				t.bufferStalled = 0
 			}
 		}
 
+		stallLimit := bufferUrgeStall
+		if t.BufferProgressPrevious <= 0 {
+			stallLimit = bufferUrgeStart
+		}
 		// The preload of the next file must not outrank the pieces of the file that is playing
-		if thisProgress >= bufferUrgeProgress && !t.IsPlaying.Load() {
+		if (thisProgress >= bufferUrgeProgress || t.bufferStalled >= stallLimit) && !t.IsPlaying.Load() {
 			t.urgeBuffer()
 		}
 	}
 }
 
-// bufferUrgeProgress is when almost everything is requested, and what is left waits for the slowest peers.
-const bufferUrgeProgress = 90
+const (
+	// Almost everything is requested by then, and what is left waits for the slowest peers.
+	bufferUrgeProgress = 90
+	// Seconds without a gain, when many peers hold blocks and send nothing.
+	bufferUrgeStall = 3
+	// The same for a buffer still at 0%: peers need time to connect and unchoke.
+	bufferUrgeStart = 10
+)
 
 // urgeBuffer sets a deadline on the missing buffer pieces, muBuffer must be locked.
 // With strict_end_game_mode an idle peer takes over a block that a slow peer holds only when every wanted piece is
@@ -463,6 +478,7 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 	t.IsBufferingFinished.Store(false)
 	t.BufferProgress = 0
 	t.BufferProgressPrevious = 0
+	t.bufferStalled = 0
 	t.BufferLength = preBufferSize + postBufferSize
 
 	for i := preBufferStart; i <= preBufferEnd; i++ {
@@ -2497,6 +2513,7 @@ func (t *Torrent) ResetBuffering() {
 	t.BufferLength = 0
 	t.BufferProgress = 0
 	t.BufferProgressPrevious = 0
+	t.bufferStalled = 0
 	t.BufferPiecesLength = 0
 
 	t.BufferPiecesProgress = map[int]float64{}
