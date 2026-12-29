@@ -301,9 +301,15 @@ func (h *XBMCHost) PlayerGetPlayingFile() string {
 
 // PlayerIsPlaying ...
 func (h *XBMCHost) PlayerIsPlaying() bool {
-	retVal := 0
-	h.executeJSONRPCEx("Player_IsPlaying", &retVal, nil)
-	return retVal != 0
+	playing, _ := h.PlayerPlayingStatus()
+	return playing
+}
+
+// PlayerPlayingStatus distinguishes a stopped player from a failed RPC.
+func (h *XBMCHost) PlayerPlayingStatus() (bool, error) {
+	var playing int
+	err := h.executeJSONRPCEx("Player_IsPlaying", &playing, nil)
+	return playing != 0, err
 }
 
 // PlayerSeek ...

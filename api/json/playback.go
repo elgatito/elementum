@@ -511,13 +511,6 @@ func keepAlive(ctx context.Context, sess *session) {
 // streamFS is the file system GetStream serves from: the torrents, as for /files/.
 var streamFS = func(r *http.Request) http.FileSystem { return bittorrent.NewTorrentFS(sessions.bts, r) }
 
-// videoTypes are set explicitly: Go's MIME table lacks most video types and sniffing calls Matroska "video/webm".
-var videoTypes = map[string]string{
-	".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/x-m4v", ".avi": "video/x-msvideo",
-	".webm": "video/webm", ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".mov": "video/quicktime",
-	".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg", ".flv": "video/x-flv",
-}
-
 // GetStream serves the session's chosen file to a valid signed link, with the same Range-capable handler as
 // /files/ (GET and HEAD). Every rejection is the same 403.
 func (Server) GetStream(c *gin.Context, id SessionIdParam, fileIndex int, p GetStreamParams) {
@@ -538,13 +531,9 @@ func (Server) GetStream(c *gin.Context, id SessionIdParam, fileIndex int, p GetS
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 	go keepAlive(ctx, seen)
-	if ct := videoTypes[strings.ToLower(filepath.Ext(path))]; ct != "" {
-		c.Header("Content-Type", ct) // else FileServer picks one by extension or content
-	}
-	c.Header("Connection", "close") // as /files/
 	r := c.Request.Clone(c.Request.Context())
 	r.URL.Path, r.URL.RawPath = "/"+filepath.ToSlash(path), ""
-	http.FileServer(streamFS(r)).ServeHTTP(c.Writer, r)
+	bittorrent.TorrentFileServer(streamFS(r)).ServeHTTP(c.Writer, r)
 }
 
 var torrentFileName = regexp.MustCompile(`^[0-9a-f]{40}\.torrent$`)

@@ -300,8 +300,7 @@ func main() {
 	http.Handle("/", api.Routes(s, shutdown, fileLogger))
 
 	http.Handle("/files/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Connection", "close")
-		handler := http.StripPrefix("/files/", http.FileServer(bittorrent.NewTorrentFS(s, r)))
+		handler := http.StripPrefix("/files/", bittorrent.TorrentFileServer(bittorrent.NewTorrentFS(s, r)))
 		handler.ServeHTTP(w, r)
 	}))
 

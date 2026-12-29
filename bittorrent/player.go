@@ -83,7 +83,7 @@ type Player struct {
 	xbmcHost             *xbmc.XBMCHost
 	dialogProgress       ui.ProgressHandle
 	overlayStatus        *xbmc.OverlayStatus
-	kodiItem             *xbmc.PlayerItemInfo // Kodi's library item while it played our file, see isPlayingOwnFile
+	kodiItem             *xbmc.PlayerItemInfo // Kodi's library item while it played our file, see ownFileStatus
 	next                 NextEpisode
 	scrobble             bool
 	overlayStatusEnabled bool
@@ -951,38 +951,50 @@ func (btp *Player) findExtracted(destPath string) {
 	}
 }
 
-func (btp *Player) updateWatchTimes() {
-	ret := btp.xbmcHost.GetWatchTimes()
-	if ret["error"] != "" {
-		return
+// updateWatchTimes is called after confirming ownership. Kodi can advance
+// the playlist during the RPC, so verify ownership again before committing.
+func (btp *Player) updateWatchTimes() fileStatus {
+	sample, status := readWatchSample(btp.xbmcHost.GetWatchTimes, btp.ownFileStatus)
+	if status == fileCurrent {
+		btp.p.WatchedTime = sample.position
+		btp.p.VideoDuration = sample.duration
+		btp.p.WatchedProgress = sample.position / sample.duration * 100
+	} else if status == fileChanged {
+		log.Debugf("Playback changed during sample, retaining %.2f%%", btp.p.WatchedProgress)
 	}
-	btp.p.WatchedTime, _ = strconv.ParseFloat(ret["watchedTime"], 64)
-	btp.p.VideoDuration, _ = strconv.ParseFloat(ret["videoDuration"], 64)
-	if btp.p.VideoDuration > 0 {
-		btp.p.WatchedProgress = btp.p.WatchedTime / btp.p.VideoDuration * 100
-	}
+	return status
 }
 
-// isPlayingOwnFile reports whether Kodi plays this player's file, not just anything:
-// on playlist next Kodi switches items without a stop, so the old player must notice the switch itself.
-func (btp *Player) isPlayingOwnFile() bool {
-	if !btp.xbmcHost.PlayerIsPlaying() {
-		return false
+func (btp *Player) ownFileStatus() fileStatus {
+	active, err := btp.xbmcHost.PlayerPlayingStatus()
+	if err != nil {
+		return fileUnknown
+	}
+	if !active {
+		return fileChanged
 	}
 	playing := btp.xbmcHost.PlayerGetPlayingFile()
 	if playing == "" {
-		// Unknown answer (RPC error), keep relying on IsPlaying only
-		return true
+		return fileUnknown
 	}
 	if isFileURL(playing, btp.PlayURL()) {
 		if btp.kodiItem == nil {
 			btp.kodiItem = btp.playingKodiItem()
 		}
-		return true
+		return fileCurrent
 	}
 	// A library update of the playing item (e.g. VideoLibrary.SetMovieDetails from the tracker sync)
 	// makes Kodi report the item's library path instead of our URL, but the item keeps its database id.
-	return btp.kodiItem != nil && btp.kodiItem.Info.ID > 0 && sameKodiItem(btp.playingKodiItem(), btp.kodiItem)
+	if btp.kodiItem != nil && btp.kodiItem.Info.ID > 0 {
+		item := btp.playingKodiItem()
+		if item == nil {
+			return fileUnknown
+		}
+		if sameKodiItem(item, btp.kodiItem) {
+			return fileCurrent
+		}
+	}
+	return fileChanged
 }
 
 func (btp *Player) playingKodiItem() *xbmc.PlayerItemInfo {
@@ -1048,7 +1060,7 @@ func (btp *Player) kodiPlayback() bool {
 	lastActive := time.Now()
 	externalReported := false
 
-	for !btp.p.Background && btp.xbmcHost != nil && !btp.isPlayingOwnFile() {
+	for !btp.p.Background && btp.xbmcHost != nil && btp.ownFileStatus() != fileCurrent {
 		// External players (e.g. "Play using" on Android) are invisible to Kodi, so open readers count as playback
 		if btp.t.HasReaders() {
 			lastActive = time.Now()
@@ -1068,7 +1080,9 @@ func (btp *Player) kodiPlayback() bool {
 	overlayStatusActive := false
 	playing := true
 
-	btp.updateWatchTimes()
+	if btp.p.Background || btp.xbmcHost == nil || btp.updateWatchTimes() == fileChanged {
+		return false
+	}
 	btp.findNextFile()
 
 	log.Infof("Got playback: %fs / %fs", btp.p.WatchedTime, btp.p.VideoDuration)
@@ -1079,14 +1093,28 @@ func (btp *Player) kodiPlayback() bool {
 
 	btp.t.IsPlaying.Store(true)
 
+	lastActive = time.Now()
 playbackLoop:
 	for {
-		if btp.p.Background || btp.xbmcHost == nil || !btp.isPlayingOwnFile() {
-			btp.t.IsPlaying.Store(false)
+		<-oneSecond.C
+		if btp.p.Background || btp.xbmcHost == nil {
 			break playbackLoop
 		}
-		<-oneSecond.C
-		btp.updateWatchTimes()
+		status := btp.ownFileStatus()
+		if status == fileCurrent {
+			lastActive = time.Now()
+			status = btp.updateWatchTimes()
+		}
+		switch status {
+		case fileUnknown:
+			if time.Since(lastActive) > playbackTimeout {
+				log.Warningf("Unable to confirm Kodi playback for %s", playbackTimeout)
+				break playbackLoop
+			}
+			continue
+		case fileChanged:
+			break playbackLoop
+		}
 
 		// Trigger UpNext notification if Player is done with initialization
 		if btp.p.VideoDuration > 0 && !btp.p.UpNextSent {
@@ -1134,6 +1162,7 @@ playbackLoop:
 		}
 	}
 
+	btp.t.IsPlaying.Store(false)
 	return true
 }
 
@@ -1243,9 +1272,8 @@ func (btp *Player) UpdateWatched() {
 			}
 		}
 	}
-	time.Sleep(200 * time.Millisecond)
 	if btp.xbmcHost != nil {
-		btp.xbmcHost.Refresh()
+		btp.xbmcHost.RefreshAfterPlayback()
 	}
 }
 
