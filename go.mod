@@ -3,7 +3,7 @@ module github.com/elgatito/elementum
 go 1.27.4
 
 require (
-	github.com/ElementumOrg/libtorrent-go v0.0.0-20261214201917-9065d8d8cb19
+	github.com/ElementumOrg/libtorrent-go v0.0.0-20261229120435-18882edcd081
 	github.com/RoaringBitmap/roaring/v2 v2.32.1
 	github.com/anacrolix/missinggo/perf v1.0.0
 	github.com/anacrolix/sync v0.6.0
@@ -28,8 +28,8 @@ require (
 	github.com/ncruces/go-dns v1.3.4
 	github.com/oapi-codegen/runtime v1.9.1
 	github.com/op/go-logging v0.0.0-20160315200505-970db520ece7
-	github.com/pion/mdns/v2 v2.2.2
 	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58
+	github.com/pion/mdns/v2 v2.2.2
 	github.com/radovskyb/watcher v1.0.7
 	github.com/sanity-io/litter v1.5.8
 	github.com/saucesteals/mimic v1.1.0-beta.4
