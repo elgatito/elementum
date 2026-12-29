@@ -14,7 +14,6 @@ import (
 
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
-	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util/ident"
@@ -217,456 +216,88 @@ func Authorized() error {
 	return nil
 }
 
-// PaginatedRequest is a general proxy for collecting all pages requests.
-// ret must be a pointer to a slice (e.g., &[]*WatchedMovie). Results from
-// each page are appended into the slice that ret points to.
-func PaginatedRequest[T any](endPoint string, params napping.Params, isWithAuth bool, isUpdateNeeded bool, isCachePages bool, cacheExpiration time.Duration) ([]T, error) {
-	pageCurrent := 1
-	pageTotal := 1
-	pageLimit := 250
-	if params["limit"] != "" {
-		pageLimit, _ = strconv.Atoi(params["limit"])
-	}
-
-	var ret []T
-
+// PaginatedRequest reads all pages of a list of the account, without empty entries, and caches them together until expire or a refresh.
+func PaginatedRequest[T any](endPoint string, params napping.Params, refresh bool, expire time.Duration) ([]*T, error) {
 	cacheStore := cache.NewDBStore()
-
-	// Form a cache key for this type of request
 	paramsEncoded, _ := url.QueryUnescape(params.AsUrlValues().Encode())
 	cacheKey := fmt.Sprintf(cache.TraktPaginatedRequestKey, endPoint, paramsEncoded)
 
-	// If we don't need to cache each page separately - try to fetch full list of items instead.
-	if !isCachePages {
-		if !isUpdateNeeded {
-			if err := cacheStore.Get(cacheKey, &ret); err == nil {
-				return ret, nil
-			}
+	var ret []*T
+	if !refresh {
+		if err := cacheStore.Get(cacheKey, &ret); err == nil {
+			return ret, nil
 		}
 	}
 
-	for pageCurrent <= pageTotal {
-		params["page"] = strconv.Itoa(pageCurrent)
-		params["limit"] = strconv.Itoa(pageLimit)
+	for page, pages := 1, 1; page <= pages; page++ {
+		params["page"] = strconv.Itoa(page)
 
-		// Create a new pointer to an empty slice of the same element type
-		var pageResult []T
-		req, err := prepareRequest(endPoint, params, isWithAuth, isUpdateNeeded, isCachePages, cacheExpiration, &pageResult)
+		var items []*T
+		headers, err := request(endPoint, params, refresh, false, 0, &items)
 		if err != nil {
 			return nil, err
 		}
-
-		if err := req.Do(); err != nil {
-			return nil, err
-		}
-
-		if pageCurrent == 1 {
-			pagination := getPagination(req.ResponseHeader)
-			if pagination.PageCount > 0 {
-				pageTotal = pagination.PageCount
-			}
+		if page == 1 {
+			pagination := getPagination(headers)
+			pages = max(pagination.PageCount, 1)
 			if pagination.Limit > 0 {
-				pageLimit = pagination.Limit
+				params["limit"] = strconv.Itoa(pagination.Limit)
 			}
 		}
-
-		ret = append(ret, pageResult...)
-
-		pageCurrent++
+		ret = append(ret, slices.DeleteFunc(items, func(i *T) bool { return i == nil })...)
 	}
+	log.Debugf("%d items of %s retrieved from Trakt", len(ret), endPoint)
 
-	// Cache collected list of items if we don't need to cache each page separately. If we do - each page is cached in the req.Do() call.
-	if !isCachePages {
-		defer cacheStore.Set(cacheKey, &ret, cache.TraktPaginatedRequestExpire)
-	}
-
+	defer cacheStore.Set(cacheKey, &ret, expire)
 	return ret, nil
 }
 
-// Request is a general proxy for making requests
-func Request(endPoint string, params napping.Params, isWithAuth bool, isUpdateNeeded bool, cacheExpiration time.Duration, ret any) error {
-	req, err := prepareRequest(endPoint, params, isWithAuth, isUpdateNeeded, true, cacheExpiration, ret)
-	if err != nil {
-		return err
-	}
-
-	if err := req.Do(); err != nil {
-		return err
-	}
-
-	return nil
+// Request reads something of the account into ret.
+func Request(endPoint string, params napping.Params, refresh, cached bool, expire time.Duration, ret any) error {
+	_, err := request(endPoint, params, refresh, cached, expire, ret)
+	return err
 }
 
-// prepareRequest is a helper function to prepare a reqapi.Request with the given parameters.
-func prepareRequest(endPoint string, params napping.Params, isWithAuth bool, isUpdateNeeded bool, isCacheEnabled bool, cacheExpiration time.Duration, ret any) (reqapi.Request, error) {
-	if isWithAuth {
-		if err := Authorized(); err != nil {
-			return reqapi.Request{}, err
-		}
+func request(endPoint string, params napping.Params, refresh, cached bool, expire time.Duration, ret any) (http.Header, error) {
+	if err := Authorized(); err != nil {
+		return nil, err
 	}
-
-	header := GetHeader()
-	if isWithAuth {
-		header = GetAuthenticatedHeader()
-	}
-
 	req := reqapi.Request{
 		API:    reqapi.TraktAPI,
 		URL:    endPoint,
-		Header: header,
+		Header: GetAuthenticatedHeader(),
 		Params: params.AsUrlValues(),
 		Result: ret,
 
-		Cache:            isCacheEnabled,
-		CacheExpire:      cacheExpiration,
-		CacheForceExpire: isUpdateNeeded,
+		Cache:            cached,
+		CacheExpire:      expire,
+		CacheForceExpire: refresh,
 	}
-
-	return req, nil
-}
-
-// SyncAddedItem adds item (movie/show) to watchlist or collection
-func SyncAddedItem(itemType string, tmdbID string, location int) (req *reqapi.Request, err error) {
-	list := config.Get().TraktSyncAddedMoviesList
-	if itemType == "shows" {
-		list = config.Get().TraktSyncAddedShowsList
-	}
-
-	if location == 0 {
-		return AddToCollection(itemType, tmdbID)
-	} else if location == 1 {
-		return AddToWatchlist(itemType, tmdbID)
-	} else if location == 2 && list != 0 {
-		return AddToUserlist(list, itemType, tmdbID)
-	}
-
-	return
-}
-
-// SyncRemovedItem removes item (movie/show) from watchlist or collection
-func SyncRemovedItem(itemType string, tmdbID string, location int) (req *reqapi.Request, err error) {
-	list := config.Get().TraktSyncRemovedMoviesList
-	if itemType == "shows" {
-		list = config.Get().TraktSyncRemovedShowsList
-	}
-
-	if location == 0 {
-		return RemoveFromCollection(itemType, tmdbID)
-	} else if location == 1 {
-		return RemoveFromWatchlist(itemType, tmdbID)
-	} else if location == 2 && list != 0 {
-		return RemoveFromUserlist(list, itemType, tmdbID)
-	}
-
-	return
-}
-
-// AddToWatchlist ...
-func AddToWatchlist(itemType string, tmdbID string) (req *reqapi.Request, err error) {
-	if err := Authorized(); err != nil {
-		return nil, err
-	}
-
-	req = &reqapi.Request{
-		API:         reqapi.TraktAPI,
-		Method:      "POST",
-		URL:         "sync/watchlist",
-		Header:      GetAuthenticatedHeader(),
-		Params:      napping.Params{}.AsUrlValues(),
-		Payload:     bytes.NewBufferString(fmt.Sprintf(`{"%s": [{"ids": {"tmdb": %s}}]}`, itemType, tmdbID)),
-		Description: "add to watchlist",
-	}
-
-	return req, req.Do()
-}
-
-// AddToUserlist ...
-func AddToUserlist(listID int, itemType string, tmdbID string) (req *reqapi.Request, err error) {
-	if err := Authorized(); err != nil {
-		return nil, err
-	}
-
-	id, _ := strconv.Atoi(tmdbID)
-	endPoint := fmt.Sprintf("/users/%s/lists/%s/items", config.Get().TraktUsername, strconv.Itoa(listID))
-	payload := ListItemsPayload{}
-	if itemType == "movies" {
-		i := &Movie{}
-		i.IDs = &IDs{TMDB: id}
-		payload.Movies = append(payload.Movies, i)
-	} else if itemType == "shows" {
-		i := &Show{}
-		i.IDs = &IDs{TMDB: id}
-		payload.Shows = append(payload.Shows, i)
-	}
-
-	payloadJSON, _ := json.Marshal(payload)
-	req = &reqapi.Request{
-		API:         reqapi.TraktAPI,
-		Method:      "POST",
-		URL:         endPoint,
-		Header:      GetAuthenticatedHeader(),
-		Params:      napping.Params{}.AsUrlValues(),
-		Payload:     bytes.NewBuffer(payloadJSON),
-		Description: "add to userlist",
-	}
-
-	return req, req.Do()
-}
-
-// RemoveFromUserlist ...
-func RemoveFromUserlist(listID int, itemType string, tmdbID string) (req *reqapi.Request, err error) {
-	if err := Authorized(); err != nil {
-		return nil, err
-	}
-
-	id, _ := strconv.Atoi(tmdbID)
-	endPoint := fmt.Sprintf("/users/%s/lists/%s/items/remove", config.Get().TraktUsername, strconv.Itoa(listID))
-	payload := ListItemsPayload{}
-	if itemType == "movies" {
-		i := &Movie{}
-		i.IDs = &IDs{TMDB: id}
-		payload.Movies = append(payload.Movies, i)
-	} else if itemType == "shows" {
-		i := &Show{}
-		i.IDs = &IDs{TMDB: id}
-		payload.Shows = append(payload.Shows, i)
-	}
-
-	payloadJSON, _ := json.Marshal(payload)
-	req = &reqapi.Request{
-		API:         reqapi.TraktAPI,
-		Method:      "POST",
-		URL:         endPoint,
-		Header:      GetAuthenticatedHeader(),
-		Params:      napping.Params{}.AsUrlValues(),
-		Payload:     bytes.NewBuffer(payloadJSON),
-		Description: "remove from userlist",
-	}
-
-	return req, req.Do()
-}
-
-// RemoveFromWatchlist ...
-func RemoveFromWatchlist(itemType string, tmdbID string) (req *reqapi.Request, err error) {
-	if err := Authorized(); err != nil {
-		return nil, err
-	}
-
-	req = &reqapi.Request{
-		API:         reqapi.TraktAPI,
-		Method:      "POST",
-		URL:         "sync/watchlist/remove",
-		Header:      GetAuthenticatedHeader(),
-		Params:      napping.Params{}.AsUrlValues(),
-		Payload:     bytes.NewBufferString(fmt.Sprintf(`{"%s": [{"ids": {"tmdb": %s}}]}`, itemType, tmdbID)),
-		Description: "remove from watchlist",
-	}
-
-	return req, req.Do()
-}
-
-// AddToCollection ...
-func AddToCollection(itemType string, tmdbID string) (req *reqapi.Request, err error) {
-	if err := Authorized(); err != nil {
-		return nil, err
-	}
-
-	req = &reqapi.Request{
-		API:         reqapi.TraktAPI,
-		Method:      "POST",
-		URL:         "sync/collection",
-		Header:      GetAuthenticatedHeader(),
-		Params:      napping.Params{}.AsUrlValues(),
-		Payload:     bytes.NewBufferString(fmt.Sprintf(`{"%s": [{"ids": {"tmdb": %s}}]}`, itemType, tmdbID)),
-		Description: "add to collection",
-	}
-
-	return req, req.Do()
-}
-
-// RemoveFromCollection ...
-func RemoveFromCollection(itemType string, tmdbID string) (req *reqapi.Request, err error) {
-	if err := Authorized(); err != nil {
-		return nil, err
-	}
-
-	req = &reqapi.Request{
-		API:         reqapi.TraktAPI,
-		Method:      "POST",
-		URL:         "sync/collection/remove",
-		Header:      GetAuthenticatedHeader(),
-		Params:      napping.Params{}.AsUrlValues(),
-		Payload:     bytes.NewBufferString(fmt.Sprintf(`{"%s": [{"ids": {"tmdb": %s}}]}`, itemType, tmdbID)),
-		Description: "remove from collection",
-	}
-
-	return req, req.Do()
-}
-
-// SetWatched adds and removes from watched history
-func SetWatched(item *WatchedItem) (req *reqapi.Request, err error) {
-	if err := Authorized(); err != nil {
-		return nil, err
-	}
-
-	pre := `{"movies": [`
-	post := `]}`
-	if item.Movie == 0 {
-		pre = `{"shows": [`
-	}
-
-	query := item.String()
-	endPoint := "sync/history"
-	if !item.Watched {
-		endPoint = "sync/history/remove"
-	}
-
-	req = &reqapi.Request{
-		API:         reqapi.TraktAPI,
-		Method:      "POST",
-		URL:         endPoint,
-		Header:      GetAuthenticatedHeader(),
-		Params:      napping.Params{}.AsUrlValues(),
-		Payload:     bytes.NewBufferString(pre + query + post),
-		Description: "set watched",
-	}
-
-	return req, req.Do()
-}
-
-// SetMultipleWatched adds and removes from watched history
-func SetMultipleWatched(items []*WatchedItem) (*HistoryResponse, error) {
-	if err := Authorized(); err != nil || len(items) == 0 {
-		return nil, err
-	}
-
-	pre := `{"movies": [`
-	post := `]}`
-	if items[0].Movie == 0 {
-		pre = `{"shows": [`
-	}
-
-	queries := []string{}
-	for _, item := range items {
-		if item == nil {
-			continue
-		}
-		queries = append(queries, item.String())
-	}
-	query := strings.Join(queries, ", ")
-
-	endPoint := "sync/history"
-	if !items[0].Watched {
-		endPoint = "sync/history/remove"
-	}
-
-	cache.NewDBStore().Delete(fmt.Sprintf(cache.TraktKey+"%ss.watched", items[0].MediaType))
-
-	log.Debugf("Setting watch state at %s for %d %s items", endPoint, len(items), items[0].MediaType)
-
-	stats := HistoryResponse{}
-	req := &reqapi.Request{
-		API:         reqapi.TraktAPI,
-		Method:      "POST",
-		URL:         endPoint,
-		Header:      GetAuthenticatedHeader(),
-		Params:      napping.Params{}.AsUrlValues(),
-		Payload:     bytes.NewBufferString(pre + query + post),
-		Result:      &stats,
-		Description: "set multiple watched",
-	}
-
 	err := req.Do()
-	if err != nil {
-		log.Warningf("Error getting watched items: %s", err)
-		return nil, err
-	} else {
-		log.Infof("Statistics for watch state at %s for %d %s items: Added: %#v, Deleted: %#v", endPoint, len(items), items[0].MediaType, stats.Added, stats.Deleted)
-	}
-
-	return &stats, err
+	return req.ResponseHeader, err
 }
 
-func (item *WatchedItem) String() (query string) {
-	watchedAt := fmt.Sprintf(`"watched_at": "%s",`, time.Now().UTC().Format("20060102-15:04:05.000"))
-	if !item.WatchedAt.IsZero() {
-		watchedAt = fmt.Sprintf(`"watched_at": "%s",`, item.WatchedAt.Format("20060102-15:04:05.000"))
-	}
-
-	if item.Movie != 0 {
-		query = fmt.Sprintf(`{ %s "ids": {"tmdb": %d }}`, watchedAt, item.Movie)
-	} else if item.Episode != 0 && item.Season != 0 && item.Show != 0 {
-		query = fmt.Sprintf(`{ "ids": {"tmdb": %d}, "seasons": [{ "number": %d, "episodes": [{%s "number": %d }]}]}`, item.Show, item.Season, watchedAt, item.Episode)
-	} else if item.Season != 0 && item.Show != 0 {
-		query = fmt.Sprintf(`{ "ids": {"tmdb": %d}, "seasons": [{ %s "number": %d }]}`, item.Show, watchedAt, item.Season)
-	} else {
-		query = fmt.Sprintf(`{ "ids": {"tmdb": %d}}`, item.Show)
-	}
-
-	return
-}
-
-// This is commented for future use (if needed)
-// // SetMultipleWatched adds and removes list from watched history
-// func SetMultipleWatched(watched bool, itemType string, tmdbID []string) (resp *napping.Response, err error) {
-// 	if err := Authorized(); err != nil {
-// 		return nil, err
-// 	}
-//
-// 	endPoint := "sync/history"
-// 	if !watched {
-// 		endPoint = "sync/history/remove"
-// 	}
-//
-// 	buf := bytes.NewBuffer([]byte(""))
-// 	buf.WriteString(fmt.Sprintf(`{"%ss": [`, itemType))
-// 	for _, i := range tmdbID {
-// 		buf.WriteString(fmt.Sprintf(`{"ids": {"tmdb": %s}}`, i))
-// 	}
-// 	buf.WriteString(`]}`)
-// 	return Post(endPoint, buf)
-// }
-
-// Scrobble ...
-func Scrobble(action string, contentType string, tmdbID int, watched float64, runtime float64) {
+// post sends a change of the account to Trakt. ignore has the error statuses that are fine.
+func post(endPoint string, body, result any, ignore ...int) error {
 	if err := Authorized(); err != nil {
-		return
+		return err
 	}
-
-	if runtime < 1 || contentType == "search" {
-		return
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
 	}
-
-	progress := watched / runtime * 100
-
-	log.Noticef("%s %s: %f%%, watched: %fs, duration: %fs", action, contentType, progress, watched, runtime)
-
-	endPoint := fmt.Sprintf("scrobble/%s", action)
-	payload := fmt.Sprintf(`{"%s": {"ids": {"tmdb": %d}}, "progress": %f, "app_version": "%s"}`,
-		contentType, tmdbID, progress, ident.GetVersion())
-
 	req := &reqapi.Request{
-		API:         reqapi.TraktAPI,
-		Method:      "POST",
-		URL:         endPoint,
-		Header:      GetAuthenticatedHeader(),
-		Params:      napping.Params{}.AsUrlValues(),
-		Payload:     bytes.NewBufferString(payload),
-		Description: endPoint,
-
-		// Ignoring 201 and 409 as they inform that it was already scrobbled
-		ResponseIgnore: []int{201, 409},
+		API:            reqapi.TraktAPI,
+		Method:         "POST",
+		URL:            endPoint,
+		Header:         GetAuthenticatedHeader(),
+		Params:         napping.Params{}.AsUrlValues(),
+		Payload:        bytes.NewBuffer(payload),
+		Result:         result,
+		Description:    endPoint,
+		ResponseIgnore: ignore,
 	}
-
-	if err := req.Do(); err != nil {
-		log.Errorf("Scrobble failed: %s", err)
-		// TODO: Check what is the real error source (if there is an error)
-		// if xbmcHost, _ := xbmc.GetLocalXBMCHost(); xbmcHost != nil {
-		// 	xbmcHost.Notify("Elementum", "Scrobble failed, check your logs.", config.AddonIcon())
-		// }
-	} else if !slices.Contains([]int{200, 201, 409}, req.ResponseStatusCode) {
-		log.Errorf("Failed to scrobble %s #%d to %s at %f: %d", contentType, tmdbID, action, progress, req.ResponseStatusCode)
-	}
+	return req.Do()
 }
 
 // GetLastActivities ...
@@ -695,158 +326,6 @@ func GetLastActivities() (ret *UserActivities, err error) {
 	return
 }
 
-// DiffWatchedShows ...
-func DiffWatchedShows(current, previous []*WatchedShow) (diff []*WatchedShow) {
-	if current == nil || len(previous) == 0 || len(current) == 0 {
-		return
-	}
-
-	foundShow := false
-	foundSeason := false
-	foundEpisode := false
-
-	var show *WatchedShow
-	var season *WatchedSeason
-
-	for _, previousShow := range previous {
-		if previousShow == nil || previousShow.Show == nil || previousShow.Show.IDs == nil {
-			continue
-		}
-
-		foundShow = false
-		foundSeason = false
-		foundEpisode = false
-
-		show = nil
-
-		for _, currentShow := range current {
-			if currentShow == nil || currentShow.Show == nil || currentShow.Show.IDs == nil {
-				continue
-			}
-
-			season = nil
-
-			if previousShow.Show.IDs.Trakt == currentShow.Show.IDs.Trakt {
-				foundShow = true
-
-				for _, previousSeason := range previousShow.Seasons {
-					foundSeason = false
-					foundEpisode = false
-
-					for _, currentSeason := range currentShow.Seasons {
-						if previousSeason.Number == currentSeason.Number {
-							foundSeason = true
-
-							for _, previousEpisode := range previousSeason.Episodes {
-								foundEpisode = false
-
-								for _, currentEpisode := range currentSeason.Episodes {
-									if previousEpisode.Number == currentEpisode.Number {
-										foundEpisode = true
-									}
-								}
-
-								if !foundEpisode {
-									if season == nil {
-										season = &WatchedSeason{Number: previousSeason.Number}
-									}
-
-									season.Episodes = append(season.Episodes, previousEpisode)
-								}
-							}
-						}
-					}
-
-					if !foundSeason {
-						season = previousSeason
-					}
-					if season != nil {
-						if show == nil {
-							show = &WatchedShow{Show: previousShow.Show}
-						}
-
-						show.Seasons = append(show.Seasons, season)
-					}
-				}
-			}
-		}
-
-		if !foundShow {
-			diff = append(diff, previousShow)
-		}
-		if show != nil {
-			diff = append(diff, show)
-		}
-	}
-
-	return
-}
-
-// DiffWatchedMovies ...
-func DiffWatchedMovies(previous, current []*WatchedMovie, checkDate bool) []*WatchedMovie {
-	ret := make([]*WatchedMovie, 0, len(current))
-	found := false
-	for _, ce := range current {
-		if ce == nil || ce.Movie == nil || ce.Movie.IDs == nil {
-			continue
-		}
-
-		found = false
-		for _, pr := range previous {
-			if pr == nil || pr.Movie == nil || pr.Movie.IDs == nil {
-				continue
-			}
-
-			if pr.Movie.IDs.Trakt == ce.Movie.IDs.Trakt && (!checkDate || !ce.LastWatchedAt.After(pr.LastWatchedAt)) {
-				found = true
-				break
-			}
-		}
-
-		if !found {
-			ret = append(ret, ce)
-		}
-	}
-
-	return ret
-}
-
-// DiffMovies ...
-func DiffMovies(previous, current []*Movies) []*Movies {
-	ret := make([]*Movies, 0, len(current))
-	found := false
-	for _, ce := range current {
-		if ce == nil || ce.Movie == nil || ce.Movie.IDs == nil {
-			continue
-		}
-
-		found = false
-		for _, pr := range previous {
-			if pr == nil || pr.Movie == nil || pr.Movie.IDs == nil {
-				continue
-			}
-
-			if pr.Movie.IDs.Trakt == ce.Movie.IDs.Trakt {
-				found = true
-				break
-			}
-		}
-
-		if found {
-			ret = append(ret, ce)
-		}
-	}
-
-	return ret
-}
-
-// previousCached reads a cached slice of T stored under key.
-func previousCached[T any](key string) ([]T, error) {
-	var items []T
-	err := cache.NewDBStore().Get(key, &items)
-	return items, err
-}
-
 // NotifyLocked ...
 func NotifyLocked() {
 	cacheStore := cache.NewDBStore()
@@ -858,13 +337,4 @@ func NotifyLocked() {
 	cacheStore.Set(cache.TraktLockedAccountKey, checked, cache.TraktLockedAccountExpire)
 
 	ui.Background().Confirm(context.Background(), ui.Question{Title: "LOCALIZE[30616]", Message: "LOCALIZE[30617]", Style: ui.ConfirmPlain})
-}
-
-func (id *IDs) ToUniqueIDs() *uid.UniqueIDs {
-	return &uid.UniqueIDs{
-		Trakt: id.Trakt,
-		IMDB:  id.IMDB,
-		TMDB:  id.TMDB,
-		TVDB:  id.TVDB,
-	}
 }

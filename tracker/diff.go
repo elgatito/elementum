@@ -1,26 +1,5 @@
 package tracker
 
-// DiffItems returns items of other that are missing in base.
-func DiffItems(base, other []*Item) []*Item {
-	known := make(map[string]struct{}, len(base))
-	for _, i := range base {
-		if i != nil {
-			known[i.Key()] = struct{}{}
-		}
-	}
-
-	ret := make([]*Item, 0)
-	for _, i := range other {
-		if i == nil {
-			continue
-		}
-		if _, ok := known[i.Key()]; !ok {
-			ret = append(ret, i)
-		}
-	}
-	return ret
-}
-
 // DiffWatchedMovies returns movies of other that are missing in base.
 // With checkDate a movie also counts as missing when other has a newer watch than base.
 func DiffWatchedMovies(base, other []*WatchedItem, checkDate bool) []*WatchedItem {

@@ -14,28 +14,6 @@ type Object struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// MovieSearchResults ...
-type MovieSearchResults []struct {
-	Type  string `json:"type"`
-	Score any    `json:"score"`
-	Movie *Movie `json:"movie"`
-}
-
-// ShowSearchResults ...
-type ShowSearchResults []struct {
-	Type  string `json:"type"`
-	Score any    `json:"score"`
-	Show  *Show  `json:"show"`
-}
-
-// EpisodeSearchResults ...
-type EpisodeSearchResults []struct {
-	Type    string `json:"type"`
-	Score   any    `json:"score"`
-	Episode *Episode
-	Show    *Show
-}
-
 // Movie ...
 type Movie struct {
 	Object
@@ -119,94 +97,6 @@ type Airs struct {
 	Timezone string `json:"timezone"`
 }
 
-// Movies ...
-type Movies struct {
-	Watchers int    `json:"watchers"`
-	Movie    *Movie `json:"movie"`
-}
-
-// Shows ...
-type Shows struct {
-	Watchers int   `json:"watchers"`
-	Show     *Show `json:"show"`
-}
-
-// Watchlist ...
-type Watchlist struct {
-	Movies   []*Movie   `json:"movies"`
-	Shows    []*Show    `json:"shows"`
-	Episodes []*Episode `json:"episodes"`
-}
-
-// WatchlistMovie ...
-type WatchlistMovie struct {
-	ListedAt time.Time `json:"listed_at"`
-	Type     string    `json:"type"`
-	Movie    *Movie    `json:"movie"`
-}
-
-// WatchlistShow ...
-type WatchlistShow struct {
-	ListedAt time.Time `json:"listed_at"`
-	Type     string    `json:"type"`
-	Show     *Show     `json:"show"`
-}
-
-// WatchlistSeason ...
-type WatchlistSeason struct {
-	ListedAt time.Time `json:"listed_at"`
-	Type     string    `json:"type"`
-	Season   *Object   `json:"season"`
-	Show     *Object   `json:"show"`
-}
-
-// WatchlistEpisode ...
-type WatchlistEpisode struct {
-	ListedAt time.Time `json:"listed_at"`
-	Type     string    `json:"type"`
-	Episode  *Episode  `json:"episode"`
-	Show     *Object   `json:"show"`
-}
-
-// CollectionMovie ...
-type CollectionMovie struct {
-	CollectedAt time.Time `json:"collected_at"`
-	Movie       *Movie    `json:"movie"`
-}
-
-// CollectionShow ...
-type CollectionShow struct {
-	CollectedAt time.Time          `json:"last_collected_at"`
-	Show        *Show              `json:"show"`
-	Seasons     []*CollectedSeason `json:"seasons"`
-}
-
-// CollectedSeason ...
-type CollectedSeason struct {
-	Number   int                 `json:"number"`
-	Episodes []*CollectedEpisode `json:"episodes"`
-}
-
-// CollectedEpisode ...
-type CollectedEpisode struct {
-	CollectedAt time.Time `json:"collected_at"`
-	Number      int       `json:"number"`
-}
-
-// HiddenShow ...
-type HiddenShow struct {
-	HiddenAt time.Time `json:"hidden_at"`
-	Type     string    `json:"type"`
-	Show     *Show     `json:"show"`
-}
-
-// Sizes ...
-type Sizes struct {
-	Full      string `json:"full"`
-	Medium    string `json:"medium"`
-	Thumbnail string `json:"thumb"`
-}
-
 // IDs ...
 type IDs struct {
 	Trakt  int    `json:"trakt"`
@@ -233,15 +123,6 @@ type Token struct {
 	ExpiresIn    int    `json:"expires_in"`
 	RefreshToken string `json:"refresh_token"`
 	Scope        string `json:"scope"`
-}
-
-// TokenRefresh ...
-type TokenRefresh struct {
-	RefreshToken string `json:"refresh_token"`
-	ClientID     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
-	RedirectURI  string `json:"redirect_uri"`
-	GrantType    string `json:"grant_type"`
 }
 
 // ListContainer ...
@@ -272,15 +153,13 @@ type List struct {
 	User           *User     `json:"User"`
 }
 
-// ListItem ...
+// ListItem is an entry of a chart, watchlist, collection, user list or hidden list: a movie or show, with the dates that list has.
 type ListItem struct {
-	Rank     int       `json:"rank"`
-	ListedAt time.Time `json:"listed_at"`
-	Type     string    `json:"type"`
-	Movie    *Movie    `json:"movie"`
-	Show     *Show     `json:"show"`
-	// Season    *Season  `json:"season"`
-	// Episode   *Episode `json:"episode"`
+	ListedAt        time.Time `json:"listed_at"`
+	CollectedAt     time.Time `json:"collected_at"`      // movies
+	LastCollectedAt time.Time `json:"last_collected_at"` // shows
+	Movie           *Movie    `json:"movie"`
+	Show            *Show     `json:"show"`
 }
 
 // CalendarShow ...
@@ -331,19 +210,6 @@ type PausedEpisode struct {
 	Type     string    `json:"type"`
 	Episode  *Episode  `json:"episode"`
 	Show     *Show     `json:"show"`
-}
-
-// WatchedItem represents possible watched add/delete item
-type WatchedItem struct {
-	MediaType string
-	KodiID    int
-	KodiKey   uint64
-	Movie     int
-	Show      int
-	Season    int
-	Episode   int
-	Watched   bool
-	WatchedAt time.Time
 }
 
 // WatchedMovie ...
@@ -465,12 +331,6 @@ type UserActivities struct {
 	} `json:"notes"`
 }
 
-// ListItemsPayload describes items to add/remove from userlists
-type ListItemsPayload struct {
-	Movies []*Movie `json:"movies,omitempty"`
-	Shows  []*Show  `json:"shows,omitempty"`
-}
-
 // HistoryResponseStats refrects stats for each action type
 type HistoryResponseStats struct {
 	Movies   int `json:"movies"`
@@ -497,6 +357,3 @@ type HistoryResponse struct {
 		Ids []int `json:"ids"`
 	} `json:"not_found"`
 }
-
-type WatchedMoviesType []*WatchedMovie
-type WatchedShowsType []*WatchedShow

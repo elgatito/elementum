@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -68,6 +69,12 @@ func (s *ActivityState) Changed(b Bucket) bool {
 		return true
 	}
 	return s.Current.Buckets[b].After(s.Previous.Buckets[b])
+}
+
+// Changed reports whether one of the buckets of p moved since source asked before. Unknown state counts as changed.
+func Changed(p Provider, source string, buckets ...Bucket) bool {
+	activities, err := GetActivities(p, source)
+	return err != nil || slices.ContainsFunc(buckets, activities.Changed)
 }
 
 // Any reports whether any bucket moved since the last sync.

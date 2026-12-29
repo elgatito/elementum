@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -217,103 +216,9 @@ func CalendarShows(ctx *gin.Context) {
 }
 
 func renderShows(ctx *gin.Context, shows tmdb.Shows, page int, total int, nameSort bool) {
-	hasNextPage := 0
-	if page > 0 {
-		if page*config.Get().ResultsPerPage < total {
-			hasNextPage = 1
-		}
-	}
-
-	itemsCount := 0
-	for _, show := range shows {
-		if show != nil {
-			itemsCount++
-		}
-	}
-
-	items := make(xbmc.ListItems, itemsCount+hasNextPage)
-	wg := sync.WaitGroup{}
-	wg.Add(itemsCount)
-
-	index := -1
-	for _, show := range shows {
-		if show == nil {
-			continue
-		}
-
-		index++
-
-		go func(idx int, show *tmdb.Show) {
-			defer wg.Done()
-
-			item := show.ToListItem()
-			item.Path = URLForXBMC("/show/%d/seasons", show.ID)
-
-			tmdbID := strconv.Itoa(show.ID)
-			libraryActions := [][]string{}
-			if uid.IsDuplicateShow(tmdbID) || uid.IsAddedToLibrary(tmdbID, library.ShowType) || library.IsInLibrary(show.ID, library.ShowType) {
-				libraryActions = append(libraryActions, []string{"LOCALIZE[30283]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/library/show/add/%d?force=true", show.ID))})
-				libraryActions = append(libraryActions, []string{"LOCALIZE[30253]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/library/show/remove/%d", show.ID))})
-			} else {
-				libraryActions = append(libraryActions, []string{"LOCALIZE[30252]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/library/show/add/%d", show.ID))})
-			}
-
-			toggleWatchedAction := []string{"LOCALIZE[30667]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/show/%d/watched", show.ID))}
-			if item.Info.PlayCount > 0 {
-				toggleWatchedAction = []string{"LOCALIZE[30668]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/show/%d/unwatched", show.ID))}
-			}
-
-			watchlistAction := []string{"LOCALIZE[30255]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/show/%d/watchlist/add", show.ID))}
-			if inShowsWatchlist(show.ID) {
-				watchlistAction = []string{"LOCALIZE[30256]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/show/%d/watchlist/remove", show.ID))}
-			}
-
-			collectionAction := []string{"LOCALIZE[30258]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/show/%d/collection/add", show.ID))}
-			if inShowsCollection(show.ID) {
-				collectionAction = []string{"LOCALIZE[30259]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/show/%d/collection/remove", show.ID))}
-			}
-
-			item.ContextMenu = [][]string{
-				{"LOCALIZE[30619];;LOCALIZE[30215]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/"))},
-				toggleWatchedAction,
-				watchlistAction,
-				collectionAction,
-				{"LOCALIZE[30035]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/tvshows"))},
-			}
-			item.ContextMenu = trackerContextMenu(item.ContextMenu)
-			item.ContextMenu = append(libraryActions, item.ContextMenu...)
-
-			if config.Get().Platform.Kodi < 17 {
-				item.ContextMenu = append(item.ContextMenu,
-					[]string{"LOCALIZE[30203]", "Action(Info)"},
-					[]string{"LOCALIZE[30268]", "Action(ToggleWatched)"},
-				)
-			}
-			items[idx] = item
-		}(index, show)
-	}
-	wg.Wait()
-
-	if page >= 0 && hasNextPage > 0 {
-		query := ctx.Request.URL.Query()
-		query.Set("page", strconv.Itoa(page+1))
-		nextPath := URLForXBMC("%s", ctx.Request.URL.Path+"?"+query.Encode())
-		next := &xbmc.ListItem{
-			Label:      "LOCALIZE[30415];;" + strconv.Itoa(page+1),
-			Path:       nextPath,
-			Thumbnail:  config.AddonResource("img", "nextpage.png"),
-			Properties: &xbmc.ListItemProperties{SpecialSort: "bottom"},
-		}
-		items[index+1] = next
-	}
-
-	if nameSort {
-		slices.SortFunc(items, func(a, b *xbmc.ListItem) int {
-			return cmp.Compare(a.Label, b.Label)
-		})
-	}
-
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "tvshows", filterListItems(items)))
+	renderTMDB(ctx, "tvshows", shows, page, total, nameSort, func(show *tmdb.Show) *xbmc.ListItem {
+		return setShowItem(show.ToListItem(), show.ID)
+	})
 }
 
 // PopularShows ...
@@ -581,43 +486,7 @@ func ShowEpisodes(ctx *gin.Context) {
 					item.Info.Title = item.Label
 				}
 
-				thisURL := URLForXBMC("/show/%d/season/%d/episode/%d/",
-					show.ID,
-					seasonNumber,
-					item.Info.Episode,
-				) + "%s/%s"
-				contextLabel := playLabel
-				contextTitle := fmt.Sprintf("%s S%02dE%02d", show.OriginalName, seasonNumber, item.Info.Episode)
-				contextURL := contextPlayOppositeURL(thisURL, contextTitle, false)
-				if config.Get().ChooseStreamAutoShow {
-					contextLabel = linksLabel
-				}
-
-				item.Path = contextPlayURL(thisURL, contextTitle, false)
-				setEpisodeItemProgress(xbmcHost, item.Path, show.ID, seasonNumber, item.Info.Episode)
-
-				libraryActions := [][]string{
-					{contextLabel, fmt.Sprintf("PlayMedia(%s)", contextURL)},
-				}
-
-				toggleWatchedAction := []string{"LOCALIZE[30667]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/show/%d/season/%d/episode/%d/watched", show.ID, seasonNumber, item.Info.Episode))}
-				if item.Info.PlayCount > 0 {
-					toggleWatchedAction = []string{"LOCALIZE[30668]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/show/%d/season/%d/episode/%d/unwatched", show.ID, seasonNumber, item.Info.Episode))}
-				}
-
-				item.ContextMenu = [][]string{
-					toggleWatchedAction,
-					{"LOCALIZE[30037]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/episodes"))},
-				}
-				item.ContextMenu = append(libraryActions, item.ContextMenu...)
-
-				if config.Get().Platform.Kodi < 17 {
-					item.ContextMenu = append(item.ContextMenu,
-						[]string{"LOCALIZE[30203]", "Action(Info)"},
-						[]string{"LOCALIZE[30268]", "Action(ToggleWatched)"},
-					)
-				}
-				item.IsPlayable = true
+				setEpisodeItem(xbmcHost, item, show.ID, seasonNumber, item.Info.Episode, show.OriginalName)
 			}
 
 			episodesCollection[idx] = items

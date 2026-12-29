@@ -66,7 +66,7 @@ func TestCacheMsgpNamedSlice(t *testing.T) {
 }
 
 func TestCacheMsgpUnnamedSlice(t *testing.T) {
-	var shows, cached []*trakt.HiddenShow
+	var shows, cached []*trakt.ListItem
 	c := roundtrip(t, &shows, &cached, `[{"type":"show","show":{"title":"Lost","year":2004}},null]`, 200)
 	if c.Result == nil || c.Body != nil || len(cached) != 2 || cached[0].Show.Title != "Lost" || cached[1] != nil {
 		t.Fatalf("expected msgpack result for unnamed slice, got %+v / %+v", c, cached)

@@ -25,13 +25,6 @@ func TestItemKey(t *testing.T) {
 	}
 }
 
-func TestDiffItems(t *testing.T) {
-	got := DiffItems([]*Item{movie(1), movie(2)}, []*Item{movie(2), movie(3), nil})
-	if len(got) != 1 || got[0].IDs.TMDB != 3 {
-		t.Fatalf("DiffItems = %+v, want only movie 3", got)
-	}
-}
-
 func TestDiffWatchedMovies(t *testing.T) {
 	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	base := []*WatchedItem{{Item: *movie(1), LastWatchedAt: day}}

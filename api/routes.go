@@ -11,12 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/elgatito/elementum/api/json"
+	jsonapi "github.com/elgatito/elementum/api/json"
 	"github.com/elgatito/elementum/api/repository"
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tracker"
+	"github.com/elgatito/elementum/trakt"
 
 	"github.com/dustin/go-humanize"
 	"github.com/gin-gonic/gin"
@@ -252,40 +253,40 @@ func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer
 
 		trackerGroup := movies.Group("/tracker")
 		{
-			trackerGroup.GET("/watchlist", trackerView(WatchlistMovies, trackerListView(tracker.KindWatchlist, tracker.MovieType, tracker.MoviesWatchlisted)))
-			trackerGroup.GET("/collection", trackerView(CollectionMovies, trackerListView(tracker.KindCollection, tracker.MovieType, tracker.MoviesCollected)))
+			trackerGroup.GET("/watchlist", trackerView(traktMoviesWatchlist, trackerListView(tracker.KindWatchlist, tracker.MovieType, tracker.MoviesWatchlisted)))
+			trackerGroup.GET("/collection", trackerView(traktMoviesCollection, trackerListView(tracker.KindCollection, tracker.MovieType, tracker.MoviesCollected)))
 			trackerGroup.GET("/lists/", trackerView(MoviesTraktLists, trackerListsView(movieType)))
 			trackerGroup.GET("/lists/:listId", trackerListView(tracker.KindList, tracker.MovieType, tracker.ListsUpdated))
 		}
 
-		trakt := movies.Group("/trakt")
+		traktGroup := movies.Group("/trakt")
 		{
-			trakt.GET("/watchlist", WatchlistMovies)
-			trakt.GET("/collection", CollectionMovies)
-			trakt.GET("/popular", TraktPopularMovies)
-			trakt.GET("/recommendations", TraktRecommendationsMovies)
-			trakt.GET("/trending", TraktTrendingMovies)
-			trakt.GET("/toplists", TopTraktLists)
-			trakt.GET("/played", TraktMostPlayedMovies)
-			trakt.GET("/watched", TraktMostWatchedMovies)
-			trakt.GET("/collected", TraktMostCollectedMovies)
-			trakt.GET("/anticipated", TraktMostAnticipatedMovies)
-			trakt.GET("/boxoffice", TraktBoxOffice)
-			trakt.GET("/history", TraktHistoryMovies)
+			traktGroup.GET("/watchlist", traktMoviesWatchlist)
+			traktGroup.GET("/collection", traktMoviesCollection)
+			traktGroup.GET("/popular", traktChart(trakt.TopMovies, "popular", renderTraktMovies))
+			traktGroup.GET("/recommendations", traktTopOf(trakt.TopMovies, "recommendations", 5, renderTraktMovies))
+			traktGroup.GET("/trending", traktChart(trakt.TopMovies, "trending", renderTraktMovies))
+			traktGroup.GET("/toplists", TopTraktLists)
+			traktGroup.GET("/played", traktChart(trakt.TopMovies, "played", renderTraktMovies))
+			traktGroup.GET("/watched", traktChart(trakt.TopMovies, "watched", renderTraktMovies))
+			traktGroup.GET("/collected", traktChart(trakt.TopMovies, "collected", renderTraktMovies))
+			traktGroup.GET("/anticipated", traktChart(trakt.TopMovies, "anticipated", renderTraktMovies))
+			traktGroup.GET("/boxoffice", traktTopOf(trakt.TopMovies, "boxoffice", 1, renderTraktMovies))
+			traktGroup.GET("/history", traktHistory(traktSynced(trakt.HistoryMovies, "HistoryMovies", tracker.MoviesWatched), renderTraktMovies))
 
-			lists := trakt.Group("/lists")
+			lists := traktGroup.Group("/lists")
 			{
 				lists.GET("/", MoviesTraktLists)
-				lists.GET("/:user/:listId", UserlistMovies)
+				lists.GET("/:user/:listId", traktUserList(trakt.ListItemsMovies, renderTraktMovies))
 			}
 
-			calendars := trakt.Group("/calendars")
+			calendars := traktGroup.Group("/calendars")
 			{
 				calendars.GET("/", CalendarMovies)
-				calendars.GET("/movies", TraktMyMovies)
-				calendars.GET("/releases", TraktMyReleases)
-				calendars.GET("/allmovies", TraktAllMovies)
-				calendars.GET("/allreleases", TraktAllReleases)
+				calendars.GET("/movies", traktCalendar(trakt.CalendarMovies, "my/movies", renderCalendarMovies(false)))
+				calendars.GET("/releases", traktCalendar(trakt.CalendarMovies, "my/dvd", renderCalendarMovies(true)))
+				calendars.GET("/allmovies", traktCalendar(trakt.CalendarMovies, "all/movies", renderCalendarMovies(false)))
+				calendars.GET("/allreleases", traktCalendar(trakt.CalendarMovies, "all/dvd", renderCalendarMovies(true)))
 			}
 		}
 	}
@@ -344,42 +345,42 @@ func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer
 
 		trackerGroup := shows.Group("/tracker")
 		{
-			trackerGroup.GET("/watchlist", trackerView(WatchlistShows, trackerListView(tracker.KindWatchlist, tracker.ShowType, tracker.ShowsWatchlisted)))
-			trackerGroup.GET("/collection", trackerView(CollectionShows, trackerListView(tracker.KindCollection, tracker.ShowType, tracker.EpisodesCollected)))
-			trackerGroup.GET("/progress", trackerView(TraktProgressShows, trackerProgressView))
+			trackerGroup.GET("/watchlist", trackerView(traktShowsWatchlist, trackerListView(tracker.KindWatchlist, tracker.ShowType, tracker.ShowsWatchlisted)))
+			trackerGroup.GET("/collection", trackerView(traktShowsCollection, trackerListView(tracker.KindCollection, tracker.ShowType, tracker.EpisodesCollected)))
+			trackerGroup.GET("/progress", trackerView(traktShowsProgress, trackerProgressView))
 			trackerGroup.GET("/lists/", trackerView(TVTraktLists, trackerListsView(showType)))
 			trackerGroup.GET("/lists/:listId", trackerListView(tracker.KindList, tracker.ShowType, tracker.ListsUpdated))
 		}
 
-		trakt := shows.Group("/trakt")
+		traktGroup := shows.Group("/trakt")
 		{
-			trakt.GET("/watchlist", WatchlistShows)
-			trakt.GET("/collection", CollectionShows)
-			trakt.GET("/popular", TraktPopularShows)
-			trakt.GET("/recommendations", TraktRecommendationsShows)
-			trakt.GET("/trending", TraktTrendingShows)
-			trakt.GET("/played", TraktMostPlayedShows)
-			trakt.GET("/watched", TraktMostWatchedShows)
-			trakt.GET("/collected", TraktMostCollectedShows)
-			trakt.GET("/anticipated", TraktMostAnticipatedShows)
-			trakt.GET("/progress", TraktProgressShows)
-			trakt.GET("/history", TraktHistoryShows)
+			traktGroup.GET("/watchlist", traktShowsWatchlist)
+			traktGroup.GET("/collection", traktShowsCollection)
+			traktGroup.GET("/popular", traktChart(trakt.TopShows, "popular", renderTraktShows))
+			traktGroup.GET("/recommendations", traktTopOf(trakt.TopShows, "recommendations", 5, renderTraktShows))
+			traktGroup.GET("/trending", traktChart(trakt.TopShows, "trending", renderTraktShows))
+			traktGroup.GET("/played", traktChart(trakt.TopShows, "played", renderTraktShows))
+			traktGroup.GET("/watched", traktChart(trakt.TopShows, "watched", renderTraktShows))
+			traktGroup.GET("/collected", traktChart(trakt.TopShows, "collected", renderTraktShows))
+			traktGroup.GET("/anticipated", traktChart(trakt.TopShows, "anticipated", renderTraktShows))
+			traktGroup.GET("/progress", traktShowsProgress)
+			traktGroup.GET("/history", traktHistory(traktSynced(trakt.HistoryShows, "HistoryShows", tracker.EpisodesWatched), renderTraktShows))
 
-			lists := trakt.Group("/lists")
+			lists := traktGroup.Group("/lists")
 			{
 				lists.GET("/", TVTraktLists)
-				lists.GET("/:user/:listId", UserlistShows)
+				lists.GET("/:user/:listId", traktUserList(trakt.ListItemsShows, renderTraktShows))
 			}
 
-			calendars := trakt.Group("/calendars")
+			calendars := traktGroup.Group("/calendars")
 			{
 				calendars.GET("/", CalendarShows)
-				calendars.GET("/shows", TraktMyShows)
-				calendars.GET("/newshows", TraktMyNewShows)
-				calendars.GET("/premieres", TraktMyPremieres)
-				calendars.GET("/allshows", TraktAllShows)
-				calendars.GET("/allnewshows", TraktAllNewShows)
-				calendars.GET("/allpremieres", TraktAllPremieres)
+				calendars.GET("/shows", traktCalendar(trakt.CalendarShows, "my/shows", renderCalendarShows))
+				calendars.GET("/newshows", traktCalendar(trakt.CalendarShows, "my/shows/new", renderCalendarShows))
+				calendars.GET("/premieres", traktCalendar(trakt.CalendarShows, "my/shows/premieres", renderCalendarShows))
+				calendars.GET("/allshows", traktCalendar(trakt.CalendarShows, "all/shows", renderCalendarShows))
+				calendars.GET("/allnewshows", traktCalendar(trakt.CalendarShows, "all/shows/new", renderCalendarShows))
+				calendars.GET("/allpremieres", traktCalendar(trakt.CalendarShows, "all/shows/premieres", renderCalendarShows))
 			}
 		}
 	}

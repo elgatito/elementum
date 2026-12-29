@@ -4,13 +4,11 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
-	"strconv"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/tracker"
@@ -115,19 +113,19 @@ func (Server) ListTraktChart(c *gin.Context, media MediaParam, list TraktChartNa
 	var total int
 	var err error
 	if movies {
-		var ms []*trakt.Movies
-		ms, total, err = trakt.TopMovies(string(list), strconv.Itoa(page), limit)
+		var ms []*trakt.Movie
+		ms, total, err = trakt.TopMovies(string(list), page, limit)
 		for _, m := range ms {
-			if m != nil && m.Movie != nil && m.Movie.IDs != nil {
-				refs = append(refs, ref{m.Movie.IDs.TMDB, m.Movie.IDs.IMDB})
+			if m.IDs != nil {
+				refs = append(refs, ref{m.IDs.TMDB, m.IDs.IMDB})
 			}
 		}
 	} else {
-		var ss []*trakt.Shows
-		ss, total, err = trakt.TopShows(string(list), strconv.Itoa(page), limit)
+		var ss []*trakt.Show
+		ss, total, err = trakt.TopShows(string(list), page, limit)
 		for _, s := range ss {
-			if s != nil && s.Show != nil && s.Show.IDs != nil {
-				refs = append(refs, ref{s.Show.IDs.TMDB, s.Show.IDs.IMDB})
+			if s.IDs != nil {
+				refs = append(refs, ref{s.IDs.TMDB, s.IDs.IMDB})
 			}
 		}
 	}
@@ -139,19 +137,15 @@ func (Server) ListTraktChart(c *gin.Context, media MediaParam, list TraktChartNa
 	c.JSON(http.StatusOK, listPage(mediaItems(refs, movies, lang), total, page, limit))
 }
 
-// traktCalendar is one of Trakt's calendars, as in Kodi.
-type traktCalendar struct {
-	path, activity string // activity is set for the account's own: the name its changes are kept under, shared with the Kodi view
-}
-
-var traktCalendars = map[MediaKind]map[TraktCalendarName]traktCalendar{
+// traktCalendars has the path of each of Trakt's calendars, as in Kodi.
+var traktCalendars = map[MediaKind]map[TraktCalendarName]string{
 	MediaKindMovies: {
-		TraktCalendarNameMy: {"my/movies", "MyMovies"}, TraktCalendarNameMyReleases: {"my/dvd", "MyReleases"},
-		TraktCalendarNameAll: {"all/movies", ""}, TraktCalendarNameAllReleases: {"all/dvd", ""},
+		TraktCalendarNameMy: "my/movies", TraktCalendarNameMyReleases: "my/dvd",
+		TraktCalendarNameAll: "all/movies", TraktCalendarNameAllReleases: "all/dvd",
 	},
 	MediaKindShows: {
-		TraktCalendarNameMy: {"my/shows", "MyShows"}, TraktCalendarNameMyNew: {"my/shows/new", "MyNewShows"}, TraktCalendarNameMyPremieres: {"my/shows/premieres", "MyPremieres"},
-		TraktCalendarNameAll: {"all/shows", ""}, TraktCalendarNameAllNew: {"all/shows/new", ""}, TraktCalendarNameAllPremieres: {"all/shows/premieres", ""},
+		TraktCalendarNameMy: "my/shows", TraktCalendarNameMyNew: "my/shows/new", TraktCalendarNameMyPremieres: "my/shows/premieres",
+		TraktCalendarNameAll: "all/shows", TraktCalendarNameAllNew: "all/shows/new", TraktCalendarNameAllPremieres: "all/shows/premieres",
 	},
 }
 
@@ -163,12 +157,12 @@ type calendarEntry struct {
 
 func (Server) ListTraktCalendar(c *gin.Context, media MediaParam, name TraktCalendarName, p ListTraktCalendarParams) {
 	page, _, lang, f := args(p.Page, nil, p.Lang, media, name)
-	cal, known := traktCalendars[media][name]
+	path, known := traktCalendars[media][name]
 	switch {
 	case f != nil:
 	case !known:
 		f = bad("no such calendar for " + string(media))
-	case cal.activity != "" && !tracker.IsActive("trakt"):
+	case trakt.IsMyCalendar(path) && !tracker.IsActive("trakt"):
 		f = notLinked
 	}
 	if f != nil {
@@ -176,9 +170,9 @@ func (Server) ListTraktCalendar(c *gin.Context, media MediaParam, name TraktCale
 		return
 	}
 	limit := max(config.Get().ResultsPerPage, 1) // what the trakt package asks for
-	entries, total, err := calendarEntries(media, cal, page)
+	entries, total, err := calendarEntries(media, path, page)
 	if err != nil {
-		log.Warningf("Trakt calendar %s failed: %v", cal.path, err)
+		log.Warningf("Trakt calendar %s failed: %v", path, err)
 		fail(c, trackerDown)
 		return
 	}
@@ -208,16 +202,7 @@ func (Server) ListTraktCalendar(c *gin.Context, media MediaParam, name TraktCale
 }
 
 // calendarEntries fetches a page of a calendar without the entries of the days before today, which a cached answer may still have.
-func calendarEntries(media MediaKind, cal traktCalendar, page int) (entries []calendarEntry, total int, err error) {
-	refresh := false
-	if cal.activity != "" {
-		a, err := trakt.GetActivities(cal.activity)
-		if media == MediaKindMovies {
-			refresh = err != nil || a.MoviesWatchlisted() || a.MoviesCollected()
-		} else {
-			refresh = err != nil || a.ShowsWatchlisted() || a.EpisodesWatchlisted() || a.EpisodesCollected() || a.EpisodesWatched()
-		}
-	}
+func calendarEntries(media MediaKind, path string, page int) (entries []calendarEntry, total int, err error) {
 	now := time.Now()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	add := func(ids *trakt.IDs, day time.Time, item CalendarItem) {
@@ -227,12 +212,8 @@ func calendarEntries(media MediaKind, cal traktCalendar, page int) (entries []ca
 		}
 	}
 	if media == MediaKindMovies {
-		expire := cache.TraktMoviesCalendarAllExpire
-		if cal.activity != "" {
-			expire = cache.TraktMoviesCalendarMyExpire
-		}
 		var movies []*trakt.CalendarMovie
-		movies, total, err = trakt.CalendarMovies(cal.path, strconv.Itoa(page), expire, refresh)
+		movies, total, err = trakt.CalendarMovies(path, page)
 		for _, m := range movies {
 			if m == nil || m.Movie == nil {
 				continue
@@ -243,12 +224,8 @@ func calendarEntries(media MediaKind, cal traktCalendar, page int) (entries []ca
 		}
 		return
 	}
-	expire := cache.TraktShowsCalendarAllExpire
-	if cal.activity != "" {
-		expire = cache.TraktShowsCalendarMyExpire
-	}
 	var shows []*trakt.CalendarShow
-	shows, total, err = trakt.CalendarShows(cal.path, strconv.Itoa(page), expire, refresh)
+	shows, total, err = trakt.CalendarShows(path, page)
 	for _, s := range shows {
 		if s == nil || s.Show == nil || s.Episode == nil {
 			continue
@@ -352,8 +329,7 @@ func (Server) ListTrackerProgress(c *gin.Context, params ListTrackerProgressPara
 		return
 	}
 	// as the Kodi progress view does
-	activities, err := tracker.GetActivities(p, "view.progress")
-	items, err := pr.Progress(err != nil || activities.Changed(tracker.EpisodesWatched))
+	items, err := pr.Progress(tracker.Changed(p, "view.progress", tracker.EpisodesWatched))
 	if err != nil {
 		fail(c, trackerFailure(p, err))
 		return

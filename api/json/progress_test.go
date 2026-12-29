@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/trakt"
 	"github.com/elgatito/elementum/util/reqapi"
 )
@@ -35,7 +36,7 @@ func TestWatchedShowsProgressFetchesOnlyChanges(t *testing.T) {
 	before := 0
 	check := func(step string, episodes []int, fetched ...string) {
 		t.Helper()
-		shows, err := trakt.WatchedShowsProgress()
+		shows, err := trakt.WatchedShowsProgress(tracker.Changed(trakt.NewProvider(), "test", tracker.EpisodesWatched))
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
@@ -84,5 +85,31 @@ func TestFailedWatchlistIsNotKept(t *testing.T) {
 	down = false
 	if movies, err := trakt.WatchlistMovies(false); err != nil || len(movies) != 1 {
 		t.Errorf("after Trakt is back: %d movies, %v", len(movies), err)
+	}
+}
+
+// Reading the movies of a changed list must not make its shows look up to date.
+func TestListChangeIsSeenByMoviesAndShows(t *testing.T) {
+	token := config.Get().TraktToken
+	config.Get().TraktToken = "t"
+	t.Cleanup(func() { config.Get().TraktToken = token })
+
+	day := 1
+	stubAPI(t, reqapi.TraktAPI, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/movies"):
+			fmt.Fprintf(w, `[{"movie": {"year": %d}}]`, day)
+		case strings.HasSuffix(r.URL.Path, "/shows"):
+			fmt.Fprintf(w, `[{"show": {"year": %d}}]`, day)
+		default:
+			fmt.Fprintf(w, `{"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-%02dT00:00:00Z"}`, day)
+		}
+	})
+	for day = 1; day <= 2; day++ {
+		movies, _ := trakt.ListItemsMovies("me", "5")
+		shows, _ := trakt.ListItemsShows("me", "5")
+		if len(movies) != 1 || len(shows) != 1 || movies[0].Year != day || shows[0].Year != day {
+			t.Errorf("day %d: old entries", day)
+		}
 	}
 }

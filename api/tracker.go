@@ -58,21 +58,11 @@ func trackerListView(kind tracker.ListKind, t tracker.MediaType, bucket tracker.
 		}
 
 		page, _ := strconv.Atoi(ctx.DefaultQuery("page", "0"))
-		// Trakt views render from TMDB ids, so tracker items reuse them through minimal Trakt objects
 		if t == tracker.MovieType {
-			movies := make([]*trakt.Movies, 0, len(items))
-			for _, i := range items {
-				movies = append(movies, &trakt.Movies{Movie: &trakt.Movie{Object: trakt.Object{Title: i.Title, Year: i.Year, IDs: &trakt.IDs{TMDB: i.IDs.TMDB, IMDB: i.IDs.IMDB, TVDB: i.IDs.TVDB}}}})
-			}
-			renderTraktMovies(ctx, movies, -1, page)
-			return
+			renderTraktMovies(ctx, trakt.MoviesOf(items), -1, page)
+		} else {
+			renderTraktShows(ctx, trakt.ShowsOf(items), -1, page)
 		}
-
-		shows := make([]*trakt.Shows, 0, len(items))
-		for _, i := range items {
-			shows = append(shows, &trakt.Shows{Show: &trakt.Show{Object: trakt.Object{Title: i.Title, Year: i.Year, IDs: &trakt.IDs{TMDB: i.IDs.TMDB, IMDB: i.IDs.IMDB, TVDB: i.IDs.TVDB}}}})
-		}
-		renderTraktShows(ctx, shows, -1, page)
 	}
 }
 
@@ -129,21 +119,11 @@ func trackerProgressView(ctx *gin.Context) {
 		return
 	}
 
-	activities, err := tracker.GetActivities(p, "view.progress")
-	items, err := pr.Progress(err != nil || activities.Changed(tracker.EpisodesWatched))
+	items, err := pr.Progress(tracker.Changed(p, "view.progress", tracker.EpisodesWatched))
 	if err != nil {
 		notifyTrackerError(xbmcHost, p, err)
 	}
-
-	// the progress renderer reads TMDB ids and episode numbers, so items travel as minimal Trakt objects
-	shows := make([]*trakt.ProgressShow, 0, len(items))
-	for _, i := range items {
-		shows = append(shows, &trakt.ProgressShow{
-			Show:    &trakt.Show{Object: trakt.Object{Title: i.Title, Year: i.Year, IDs: &trakt.IDs{TMDB: i.IDs.TMDB, IMDB: i.IDs.IMDB, TVDB: i.IDs.TVDB}}},
-			Episode: &trakt.Episode{Season: i.Season, Number: i.Episode, IDs: &trakt.IDs{TMDB: i.EpisodeTMDB}},
-		})
-	}
-	renderProgressShows(ctx, shows, -1, 0)
+	renderProgressShows(ctx, trakt.ProgressOf(items), -1, 0)
 }
 
 // notifyTrackerError tells the user why a tracker view is empty.

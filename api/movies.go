@@ -262,14 +262,7 @@ func TopTraktLists(ctx *gin.Context) {
 		items = append(items, item)
 	}
 	if hasNextPage {
-		path := ctx.Request.URL.Path
-		nextpage := &xbmc.ListItem{
-			Label:      "LOCALIZE[30415];;" + strconv.Itoa(page+1),
-			Path:       URLForXBMC("%s", fmt.Sprintf("%s?page=%d", path, page+1)),
-			Thumbnail:  config.AddonResource("img", "nextpage.png"),
-			Properties: &xbmc.ListItemProperties{SpecialSort: "bottom"},
-		}
-		items = append(items, nextpage)
+		items = append(items, nextPageItem(ctx, page))
 	}
 
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies", filterListItems(items)))
@@ -292,120 +285,24 @@ func renderMovies(ctx *gin.Context, movies tmdb.Movies, page int, total int, nam
 	defer perf.ScopeTimer()()
 
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
+	renderTMDB(ctx, "movies", movies, page, total, nameSort, func(movie *tmdb.Movie) *xbmc.ListItem {
+		item := movie.ToListItem()
+		return setMovieItem(xbmcHost, item, movie.ID, item.Info.Year)
+	})
+}
 
-	hasNextPage := 0
-	if page > 0 {
-		if page*config.Get().ResultsPerPage < total {
-			hasNextPage = 1
-		}
+// renderTMDB answers a page of a TMDB list; entries has only that page.
+func renderTMDB[T any](ctx *gin.Context, view string, entries []*T, page, total int, nameSort bool, toItem func(*T) *xbmc.ListItem) {
+	items := listItems(entries, toItem)
+	if page > 0 && page*config.Get().ResultsPerPage < total {
+		items = append(items, nextPageItem(ctx, page))
 	}
-
-	itemsCount := 0
-	for _, movie := range movies {
-		if movie != nil {
-			itemsCount++
-		}
-	}
-
-	items := make(xbmc.ListItems, itemsCount+hasNextPage)
-	wg := sync.WaitGroup{}
-	wg.Add(itemsCount)
-
-	index := -1
-	for _, movie := range movies {
-		if movie == nil {
-			continue
-		}
-
-		index++
-
-		go func(idx int, movie *tmdb.Movie) {
-			defer wg.Done()
-
-			item := movie.ToListItem()
-
-			thisURL := URLForXBMC("/movie/%d/", movie.ID) + "%s/%s"
-			contextLabel := playLabel
-			contextTitle := fmt.Sprintf("%s (%d)", item.Info.OriginalTitle, item.Info.Year)
-			contextURL := contextPlayOppositeURL(thisURL, contextTitle, false)
-			if config.Get().ChooseStreamAutoMovie {
-				contextLabel = linksLabel
-			}
-
-			item.Path = contextPlayURL(thisURL, contextTitle, false)
-			setMovieItemProgress(xbmcHost, item.Path, movie.ID)
-
-			tmdbID := strconv.Itoa(movie.ID)
-
-			libraryActions := [][]string{
-				{contextLabel, fmt.Sprintf("PlayMedia(%s)", contextURL)},
-			}
-			if uid.IsDuplicateMovie(tmdbID) || uid.IsAddedToLibrary(tmdbID, library.MovieType) || library.IsInLibrary(movie.ID, library.MovieType) {
-				libraryActions = append(libraryActions, []string{"LOCALIZE[30283]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/library/movie/add/%d?force=true", movie.ID))})
-				libraryActions = append(libraryActions, []string{"LOCALIZE[30253]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/library/movie/remove/%d", movie.ID))})
-			} else {
-				libraryActions = append(libraryActions, []string{"LOCALIZE[30252]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/library/movie/add/%d", movie.ID))})
-			}
-
-			toggleWatchedAction := []string{"LOCALIZE[30667]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/movie/%d/watched", movie.ID))}
-			// TODO: maybe there is a better way to determine if item was watched.
-			if item.Info.PlayCount > 0 {
-				toggleWatchedAction = []string{"LOCALIZE[30668]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/movie/%d/unwatched", movie.ID))}
-			}
-
-			watchlistAction := []string{"LOCALIZE[30255]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/movie/%d/watchlist/add", movie.ID))}
-			if inMoviesWatchlist(movie.ID) {
-				watchlistAction = []string{"LOCALIZE[30256]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/movie/%d/watchlist/remove", movie.ID))}
-			}
-
-			collectionAction := []string{"LOCALIZE[30258]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/movie/%d/collection/add", movie.ID))}
-			if inMoviesCollection(movie.ID) {
-				collectionAction = []string{"LOCALIZE[30259]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/movie/%d/collection/remove", movie.ID))}
-			}
-
-			item.ContextMenu = [][]string{
-				{"LOCALIZE[30619];;LOCALIZE[30214]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/movies/"))},
-				toggleWatchedAction,
-				watchlistAction,
-				collectionAction,
-				{"LOCALIZE[30034]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/movies"))},
-			}
-			item.ContextMenu = trackerContextMenu(item.ContextMenu)
-			item.ContextMenu = append(libraryActions, item.ContextMenu...)
-
-			if config.Get().Platform.Kodi < 17 {
-				item.ContextMenu = append(item.ContextMenu,
-					[]string{"LOCALIZE[30203]", "Action(Info)"},
-					[]string{"LOCALIZE[30268]", "Action(ToggleWatched)"},
-				)
-			}
-
-			item.IsPlayable = true
-			items[idx] = item
-		}(index, movie)
-	}
-	wg.Wait()
-
-	if page >= 0 && hasNextPage > 0 {
-		query := ctx.Request.URL.Query()
-		query.Set("page", strconv.Itoa(page+1))
-		nextPath := URLForXBMC("%s", ctx.Request.URL.Path+"?"+query.Encode())
-		next := &xbmc.ListItem{
-			Label:      "LOCALIZE[30415];;" + strconv.Itoa(page+1),
-			Path:       nextPath,
-			Thumbnail:  config.AddonResource("img", "nextpage.png"),
-			Properties: &xbmc.ListItemProperties{SpecialSort: "bottom"},
-		}
-		items[index+1] = next
-	}
-
 	if nameSort {
 		slices.SortFunc(items, func(a, b *xbmc.ListItem) int {
 			return cmp.Compare(a.Label, b.Label)
 		})
 	}
-
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "movies", filterListItems(items)))
+	ctx.JSON(200, xbmc.NewViewFor(ctx, view, items))
 }
 
 // setMovieItemProgress saves the resume point in the Kodi that shows the item, it can be a remote one.
