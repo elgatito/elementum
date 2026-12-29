@@ -1,6 +1,7 @@
 package jsonapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -12,14 +13,16 @@ import (
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/tracker"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/xbmc"
 )
 
 // The actions do what the Kodi context-menu routes do (api/library.go, ToggleWatched in api/trakt.go) without
-// their dialogs, and without asking Kodi to scan: an Elementum-only library does not need that.
+// the dialogs about Kodi's own library, and without asking Kodi to scan: an Elementum-only library does not need that.
 
 var (
 	alreadyInLibrary = failed(http.StatusConflict, ErrorCodeAlreadyInLibrary, "already in the Kodi library")
+	addDeclined      = failed(http.StatusConflict, ErrorCodeDeclined, "removed from the library before, not added again")
 	libraryFailed    = failed(http.StatusInternalServerError, ErrorCodeInternalError, "library update failed")
 )
 
@@ -37,19 +40,37 @@ func libraryArgs(media MediaParam, id TmdbIdParam) (int, *failure) {
 	return library.ShowType, nil
 }
 
-func (Server) AddToLibrary(c *gin.Context, media MediaParam, tmdbID TmdbIdParam) {
+func (Server) AddToLibrary(c *gin.Context, media MediaParam, tmdbID TmdbIdParam, p AddToLibraryParams) {
 	mediaType, f := libraryArgs(media, tmdbID)
+	if f == nil && p.ClientId != nil && !ui.ClientIDRe.MatchString(*p.ClientId) {
+		f = badClientID
+	}
 	if f != nil {
 		fail(c, f)
 		return
 	}
 	id, lang := strconv.Itoa(tmdbID), config.Get().Language
 	duplicate := uid.IsDuplicateShow
-	known := func() bool { s := tmdb.GetShow(tmdbID, lang); return s != nil && s.ID != 0 }
+	title := ""
+	known := func() bool {
+		s := tmdb.GetShow(tmdbID, lang)
+		if s == nil || s.ID == 0 {
+			return false
+		}
+		title = s.GetName()
+		return true
+	}
 	add := func(force bool) error { _, err := library.AddShow(id, force); return err }
 	if mediaType == library.MovieType {
 		duplicate = uid.IsDuplicateMovie
-		known = func() bool { m := tmdb.GetMovie(tmdbID, lang); return m != nil && m.ID != 0 }
+		known = func() bool {
+			m := tmdb.GetMovie(tmdbID, lang)
+			if m == nil || m.ID == 0 {
+				return false
+			}
+			title = m.GetTitle()
+			return true
+		}
 		add = func(force bool) error { _, err := library.AddMovie(id, force); return err }
 	}
 
@@ -61,7 +82,11 @@ func (Server) AddToLibrary(c *gin.Context, media MediaParam, tmdbID TmdbIdParam)
 		f = tmdbNotFound
 	default:
 		err := add(false)
-		if errors.Is(err, library.ErrVideoRemoved) { // removed before: add it again, as the Kodi dialog's yes does
+		if errors.Is(err, library.ErrVideoRemoved) {
+			if p.ClientId != nil && !confirmAddAgain(c.Request.Context(), *p.ClientId, title) {
+				f = addDeclined
+				break
+			}
 			err = add(true)
 		}
 		if err != nil {
@@ -76,6 +101,12 @@ func (Server) AddToLibrary(c *gin.Context, media MediaParam, tmdbID TmdbIdParam)
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+// confirmAddAgain asks the client whether to add an item that was removed from the library, as Kodi is asked.
+func confirmAddAgain(ctx context.Context, client, title string) bool {
+	yes, _ := ui.ForClient(client).Confirm(ctx, ui.Question{Title: "Elementum", Message: "LOCALIZE[30279];;" + title, Style: ui.ConfirmFocused, Default: true})
+	return yes && ctx.Err() == nil // a client that left accepts nothing
 }
 
 func (Server) RemoveFromLibrary(c *gin.Context, media MediaParam, tmdbID TmdbIdParam) {

@@ -1,17 +1,25 @@
 package jsonapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/providers"
+	"github.com/elgatito/elementum/providers/burst"
+	"github.com/elgatito/elementum/ui"
+	"github.com/elgatito/elementum/xbmc"
 )
 
 func TestToStream(t *testing.T) {
@@ -130,4 +138,44 @@ func TestStreamErrors(t *testing.T) {
 func jsonString(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// The first search from a client offers it the Burst add-on's settings, and a No is remembered.
+func TestSearchOffersBurstImport(t *testing.T) {
+	conf := config.Get()
+	oldInfo, oldSource := conf.Info, conf.ProvidersSource
+	root := t.TempDir()
+	conf.Info, conf.ProvidersSource = &xbmc.AddonInfo{Profile: filepath.Join(root, "plugin.video.elementum")}, providers.SourceBuiltin
+	t.Cleanup(func() { conf.Info, conf.ProvidersSource = oldInfo, oldSource })
+	burstXML := providers.BurstSettingsPath()
+	if err := errors.Join(os.MkdirAll(providers.ProvidersDir(), 0o755), os.MkdirAll(filepath.Dir(burstXML), 0o755),
+		os.WriteFile(burstXML, []byte(`<settings><setting id="a">b</setting></settings>`), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+
+	client := "searching-tab"
+	ui.Default.PollWeb(context.Background(), client, nil, 0)
+	searched := func() bool {
+		ran := false
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		streams(c, &client, "burst-import-test", func(*xbmc.XBMCHost, string) ([]*bittorrent.TorrentFile, *failure) {
+			ran = true
+			return nil, nil
+		})
+		return ran
+	}
+	done := make(chan bool, 1)
+	go func() { done <- searched() }()
+	ev := ui.Default.PollWeb(context.Background(), client, nil, 5*time.Second)
+	if len(ev) != 1 || ev[0].Kind != ui.KindConfirm {
+		t.Fatalf("not asked: %+v", ev)
+	}
+	ui.Default.Answer(ev[0].ID, ui.Answer{Cancel: true})
+	if !<-done || burst.CanImportBurst(providers.ProvidersDir(), burstXML) {
+		t.Fatal("the search did not run, or the answer was not kept")
+	}
+	if !searched() { // would wait for an answer if asked again
+		t.Fatal("no second search")
+	}
 }

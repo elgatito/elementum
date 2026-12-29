@@ -174,8 +174,8 @@ func TestSelectInputAndCancel(t *testing.T) {
 	ev, wait = ask(func() { yes, ok = h.Confirm(context.Background(), Question{Default: true}) })
 	b.Answer(ev.ID, Answer{Cancel: true})
 	wait()
-	if ok || !yes {
-		t.Errorf("cancel should be unanswered with the default: %v %v", yes, ok)
+	if !ok || yes {
+		t.Errorf("a cancelled confirm is a No, as in Kodi: %v %v", yes, ok)
 	}
 }
 

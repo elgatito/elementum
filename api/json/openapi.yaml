@@ -129,8 +129,11 @@ paths:
       description: |
         Blocking call, bounded by Elementum's provider timeout (can take ~1 min).
         Sorted by Elementum's sorting settings. An empty array means no results.
+        The first built-in search offers `client_id` to import the settings of the Burst add-on, when there are
+        any: allow another minute for the answer.
       parameters:
         - $ref: "#/components/parameters/TmdbIdParam"
+        - $ref: "#/components/parameters/ClientIdParam"
       responses:
         "200":
           description: OK
@@ -231,6 +234,7 @@ paths:
         - $ref: "#/components/parameters/TmdbIdParam"
         - $ref: "#/components/parameters/SeasonParam"
         - $ref: "#/components/parameters/EpisodeParam"
+        - $ref: "#/components/parameters/ClientIdParam"
       responses:
         "200":
           description: OK
@@ -337,12 +341,15 @@ paths:
       operationId: addToLibrary
       summary: Add a movie or show to the Elementum library
       description: |
-        Writes the library files like the Kodi "add to library" action (a movie removed earlier is added again), and syncs the linked tracker
+        Writes the library files like the Kodi "add to library" action, and syncs the linked tracker
         when Elementum's settings ask for that. Adding an item that is already there is a no-op.
+        For an item removed earlier `client_id` is asked first (allow a minute for the answer); a No is 409
+        `declined`. Without `client_id` it is added again.
         Kodi's library scan is not triggered; an Elementum-only library does not need it.
       parameters:
         - $ref: "#/components/parameters/MediaParam"
         - $ref: "#/components/parameters/TmdbIdParam"
+        - $ref: "#/components/parameters/ClientIdParam"
       responses:
         "204": { description: Added }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -1233,7 +1240,7 @@ paths:
       summary: Answer a question, or cancel a progress dialog
       description: |
         `yes` answers a `confirm`, `selected` a `select`, `text` an `input`; `cancel` dismisses a question
-        (the server then uses its default) or stops a `progress`. `text` events are closed with any answer.
+        (a No for a `confirm`, else the server uses its default) or stops a `progress`. `text` events are closed with any answer.
         400 also covers an invalid answer (index out of range, no index, text too long); the question stays open.
         410 means another client answered first, or the request timed out.
       parameters:
@@ -1355,6 +1362,11 @@ components:
       scheme: basic
 
   parameters:
+    ClientIdParam:
+      name: client_id
+      in: query
+      description: The `/ui/events` client to ask. Without it nothing is asked.
+      schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }
     PageParam:
       name: page
       in: query
@@ -1511,7 +1523,7 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
           example: { error: { code: tracker_not_authorized, message: "no tracker account is linked" } }
     AlreadyInLibrary:
-      description: The item is already in the Kodi library, outside Elementum's own (`already_in_library`). Adding it again would duplicate it.
+      description: The item is already in the Kodi library, outside Elementum's own (`already_in_library`). Adding it again would duplicate it. Or the user chose not to add an item removed earlier (`declined`).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1550,6 +1562,7 @@ components:
         - not_found
         - tracker_not_authorized
         - already_in_library
+        - declined
         - tracker_unsupported
         - providers_unavailable
         - playback_failed

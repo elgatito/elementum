@@ -1,6 +1,6 @@
 // Package ui is the seam between Elementum and whatever shows its dialogs: Kodi, HTTP clients (the TV app)
 // or nothing. Every blocking call returns answered=false on timeout, cancel or no listener; the caller then
-// keeps the default it uses today when there is no Kodi.
+// keeps the default it uses today when there is no Kodi. A cancelled Confirm is answered: No, as in Kodi.
 package ui
 
 import (

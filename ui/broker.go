@@ -501,6 +501,9 @@ func timeoutOr(q Question, def time.Duration) time.Duration {
 func (h HTTPHost) Confirm(ctx context.Context, q Question) (bool, bool) {
 	def, _ := q.Default.(bool)
 	a, ok := h.B.ask(ctx, Event{Kind: KindConfirm, Title: q.Title, Message: q.Message, Default: def, to: h.To}, timeoutOr(q, timeoutAsk))
+	if a.Cancel {
+		return false, true // Back on Kodi's Yes/No dialog is a No too
+	}
 	if !ok {
 		return def, false
 	}

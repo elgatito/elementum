@@ -23,12 +23,12 @@ import (
 var providersUnavailable = failed(http.StatusBadGateway, ErrorCodeProvidersUnavailable, "no search provider is available: built-in search is off and Kodi is not reachable")
 
 // ListMovieStreams searches the providers for a movie.
-func (Server) ListMovieStreams(c *gin.Context, id TmdbIdParam) {
+func (Server) ListMovieStreams(c *gin.Context, id TmdbIdParam, p ListMovieStreamsParams) {
 	if id < 1 {
 		fail(c, bad("tmdb_id must be 1 or more"))
 		return
 	}
-	streams(c, strconv.Itoa(id), movieSearch(c, id))
+	streams(c, p.ClientId, strconv.Itoa(id), movieSearch(c, id))
 }
 
 func movieSearch(c *gin.Context, id int) searchFunc {
@@ -50,12 +50,12 @@ func movieSearch(c *gin.Context, id int) searchFunc {
 }
 
 // ListEpisodeStreams searches the providers for an episode.
-func (Server) ListEpisodeStreams(c *gin.Context, id TmdbIdParam, seasonNumber SeasonParam, episodeNumber EpisodeParam) {
+func (Server) ListEpisodeStreams(c *gin.Context, id TmdbIdParam, seasonNumber SeasonParam, episodeNumber EpisodeParam, p ListEpisodeStreamsParams) {
 	if id < 1 || seasonNumber < 0 || episodeNumber < 1 {
 		fail(c, bad("tmdb_id and episode must be 1 or more, season 0 or more"))
 		return
 	}
-	streams(c, providers.EpisodeCacheKey(id, seasonNumber, episodeNumber), episodeSearch(c, id, seasonNumber, episodeNumber))
+	streams(c, p.ClientId, providers.EpisodeCacheKey(id, seasonNumber, episodeNumber), episodeSearch(c, id, seasonNumber, episodeNumber))
 }
 
 func episodeSearch(c *gin.Context, id, seasonNumber, episodeNumber int) searchFunc {
@@ -75,8 +75,22 @@ func episodeSearch(c *gin.Context, id, seasonNumber, episodeNumber int) searchFu
 	}
 }
 
-// streams answers the cached results for key, else what search finds.
-func streams(c *gin.Context, key string, search searchFunc) {
+// streams answers the cached results for key, else what search finds. As in Kodi, the first search offers client
+// the import of the Burst add-on's settings.
+func streams(c *gin.Context, client *string, key string, search searchFunc) {
+	if client != nil {
+		if !ui.ClientIDRe.MatchString(*client) {
+			fail(c, badClientID)
+			return
+		}
+		plain := search
+		search = func(host *xbmc.XBMCHost, callback string) ([]*bittorrent.TorrentFile, *failure) {
+			if config.Get().ProvidersSource != providers.SourceKodi {
+				providers.OfferBurstImport(ui.ForClient(*client))
+			}
+			return plain(host, callback)
+		}
+	}
 	torrents, f := findStreams(c, key, search)
 	if f != nil {
 		fail(c, f)

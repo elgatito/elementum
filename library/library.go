@@ -1370,6 +1370,10 @@ func AddShow(tmdbID string, force bool) (*tmdb.Show, error) {
 		return show, fmt.Errorf("Show already added")
 	}
 
+	if !force && wasRemoved(ID, ShowType) { // before the row turns active, which hides the removal from writeShowStrm
+		return show, ErrVideoRemoved
+	}
+
 	if err := updateDBItem(ID, StateActive, ShowType, ID); err != nil {
 		return show, err
 	}

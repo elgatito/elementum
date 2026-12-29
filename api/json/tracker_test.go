@@ -1,6 +1,7 @@
 package jsonapi_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/library/playcount"
 	"github.com/elgatito/elementum/tracker"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
@@ -431,6 +433,53 @@ func TestLibraryAddRemoveAdd(t *testing.T) {
 		}
 		if want := step.method == "POST"; library.IsInLibrary(41, library.MovieType) != want {
 			t.Fatalf("step %d %s: in library = %v", i, step.method, !want)
+		}
+	}
+}
+
+// An item removed earlier is added again only when the client that asks says so; Back is a No.
+func TestLibraryAddAgainAsks(t *testing.T) {
+	setCreds(t, "", "")
+	stubTMDB(t)
+	conf := config.Get()
+	oldPath, oldInfo := conf.LibraryPath, conf.Info
+	conf.LibraryPath, conf.Info = t.TempDir(), &xbmc.AddonInfo{ID: "plugin.video.elementum", Profile: t.TempDir()}
+	t.Cleanup(func() {
+		conf.LibraryPath, conf.Info = oldPath, oldInfo
+		database.GetStormDB().Drop(&database.LibraryItem{})
+	})
+	e, ctx := newEngine(), context.Background()
+	ui.Default.PollWeb(ctx, "adding-tab", nil, 0)
+	for media, mediaType := range map[string]int{"movies": library.MovieType, "shows": library.ShowType} {
+		path := "/api/library/" + media + "/43"
+		for _, method := range []string{"POST", "DELETE"} {
+			if w := do(e, request{method: method, path: path + "?client_id=adding-tab"}); w.Code != 204 {
+				t.Fatalf("%s %s: %d %s", method, media, w.Code, w.Body)
+			}
+		}
+		for _, tc := range []struct {
+			answer ui.Answer
+			want   int
+		}{{ui.Answer{Cancel: true}, 409}, {ui.Answer{}, 409}, {ui.Answer{Yes: true}, 204}} {
+			done := make(chan int, 1)
+			go func() { done <- do(e, request{method: "POST", path: path + "?client_id=adding-tab"}).Code }()
+			for asked := false; !asked; {
+				ev := ui.Default.PollWeb(ctx, "adding-tab", nil, 5*time.Second)
+				if len(ev) == 0 {
+					t.Fatalf("%s: not asked", media)
+				}
+				for _, q := range ev {
+					if q.Kind == ui.KindConfirm {
+						asked = true
+						if err := ui.Default.Answer(q.ID, tc.answer); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			if code := <-done; code != tc.want || library.IsInLibrary(43, mediaType) != (tc.want == 204) {
+				t.Errorf("%s, answer %+v: %d, in library %v", media, tc.answer, code, library.IsInLibrary(43, mediaType))
+			}
 		}
 	}
 }

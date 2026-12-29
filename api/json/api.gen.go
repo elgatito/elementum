@@ -17,6 +17,7 @@ import (
 const (
 	ErrorCodeAlreadyInLibrary     ErrorCode = "already_in_library"
 	ErrorCodeBadRequest           ErrorCode = "bad_request"
+	ErrorCodeDeclined             ErrorCode = "declined"
 	ErrorCodeForbidden            ErrorCode = "forbidden"
 	ErrorCodeInternalError        ErrorCode = "internal_error"
 	ErrorCodeNotFound             ErrorCode = "not_found"
@@ -35,6 +36,8 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeAlreadyInLibrary:
 		return true
 	case ErrorCodeBadRequest:
+		return true
+	case ErrorCodeDeclined:
 		return true
 	case ErrorCodeForbidden:
 		return true
@@ -1856,6 +1859,9 @@ type WatchedRequest struct {
 	TmdbId int `json:"tmdb_id"`
 }
 
+// ClientIdParam defines model for ClientIdParam.
+type ClientIdParam = string
+
 // EpisodeParam Example: 1
 type EpisodeParam = int
 
@@ -2036,6 +2042,12 @@ type ListLibraryFiltersParams struct {
 	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
 }
 
+// AddToLibraryParams defines parameters for AddToLibrary.
+type AddToLibraryParams struct {
+	// ClientId The `/ui/events` client to ask. Without it nothing is asked.
+	ClientId *ClientIdParam `form:"client_id,omitempty" json:"client_id,omitempty"`
+}
+
 // ListMovieGenresParams defines parameters for ListMovieGenres.
 type ListMovieGenresParams struct {
 	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
@@ -2068,6 +2080,12 @@ type GetMovieParams struct {
 	// Images, logos and videos are also requested in this language first, then Elementum's second
 	// language, English, and no language.
 	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+}
+
+// ListMovieStreamsParams defines parameters for ListMovieStreams.
+type ListMovieStreamsParams struct {
+	// ClientId The `/ui/events` client to ask. Without it nothing is asked.
+	ClientId *ClientIdParam `form:"client_id,omitempty" json:"client_id,omitempty"`
 }
 
 // GetPersonParams defines parameters for GetPerson.
@@ -2183,6 +2201,12 @@ type GetSeasonParams struct {
 	// Images, logos and videos are also requested in this language first, then Elementum's second
 	// language, English, and no language.
 	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+}
+
+// ListEpisodeStreamsParams defines parameters for ListEpisodeStreams.
+type ListEpisodeStreamsParams struct {
+	// ClientId The `/ui/events` client to ask. Without it nothing is asked.
+	ClientId *ClientIdParam `form:"client_id,omitempty" json:"client_id,omitempty"`
 }
 
 // GetStreamParams defines parameters for GetStream.
@@ -2352,7 +2376,7 @@ type ServerInterface interface {
 	RemoveFromLibrary(c *gin.Context, media MediaParam, tmdbId TmdbIdParam)
 	// AddToLibrary Add a movie or show to the Elementum library
 	// (POST /library/{media}/{tmdb_id})
-	AddToLibrary(c *gin.Context, media MediaParam, tmdbId TmdbIdParam)
+	AddToLibrary(c *gin.Context, media MediaParam, tmdbId TmdbIdParam, params AddToLibraryParams)
 	// ListMovieGenres Movie genres
 	// (GET /movies/genres)
 	ListMovieGenres(c *gin.Context, params ListMovieGenresParams)
@@ -2364,7 +2388,7 @@ type ServerInterface interface {
 	GetMovie(c *gin.Context, tmdbId TmdbIdParam, params GetMovieParams)
 	// ListMovieStreams Search providers for a movie
 	// (GET /movies/{tmdb_id}/streams)
-	ListMovieStreams(c *gin.Context, tmdbId TmdbIdParam)
+	ListMovieStreams(c *gin.Context, tmdbId TmdbIdParam, params ListMovieStreamsParams)
 	// GetPerson Person details
 	// (GET /people/{tmdb_id})
 	GetPerson(c *gin.Context, tmdbId TmdbIdParam, params GetPersonParams)
@@ -2433,7 +2457,7 @@ type ServerInterface interface {
 	GetSeason(c *gin.Context, tmdbId TmdbIdParam, season SeasonParam, params GetSeasonParams)
 	// ListEpisodeStreams Search providers for an episode
 	// (GET /shows/{tmdb_id}/seasons/{season}/episodes/{episode}/streams)
-	ListEpisodeStreams(c *gin.Context, tmdbId TmdbIdParam, season SeasonParam, episode EpisodeParam)
+	ListEpisodeStreams(c *gin.Context, tmdbId TmdbIdParam, season SeasonParam, episode EpisodeParam, params ListEpisodeStreamsParams)
 	// GetStream Media bytes of a session file (supports Range)
 	// (GET /stream/{id}/{file_index})
 	GetStream(c *gin.Context, id SessionIdParam, fileIndex int, params GetStreamParams)
@@ -3011,6 +3035,17 @@ func (siw *ServerInterfaceWrapper) AddToLibrary(c *gin.Context) {
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AddToLibraryParams
+
+	// ------------- Optional query parameter "client_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "client_id", c.Request.URL.Query(), &params.ClientId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter client_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -3018,7 +3053,7 @@ func (siw *ServerInterfaceWrapper) AddToLibrary(c *gin.Context) {
 		}
 	}
 
-	siw.Handler.AddToLibrary(c, media, tmdbId)
+	siw.Handler.AddToLibrary(c, media, tmdbId, params)
 }
 
 // ListMovieGenres operation middleware
@@ -3167,6 +3202,17 @@ func (siw *ServerInterfaceWrapper) ListMovieStreams(c *gin.Context) {
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListMovieStreamsParams
+
+	// ------------- Optional query parameter "client_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "client_id", c.Request.URL.Query(), &params.ClientId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter client_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -3174,7 +3220,7 @@ func (siw *ServerInterfaceWrapper) ListMovieStreams(c *gin.Context) {
 		}
 	}
 
-	siw.Handler.ListMovieStreams(c, tmdbId)
+	siw.Handler.ListMovieStreams(c, tmdbId, params)
 }
 
 // GetPerson operation middleware
@@ -3878,6 +3924,17 @@ func (siw *ServerInterfaceWrapper) ListEpisodeStreams(c *gin.Context) {
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListEpisodeStreamsParams
+
+	// ------------- Optional query parameter "client_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "client_id", c.Request.URL.Query(), &params.ClientId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter client_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -3885,7 +3942,7 @@ func (siw *ServerInterfaceWrapper) ListEpisodeStreams(c *gin.Context) {
 		}
 	}
 
-	siw.Handler.ListEpisodeStreams(c, tmdbId, season, episode)
+	siw.Handler.ListEpisodeStreams(c, tmdbId, season, episode, params)
 }
 
 // GetStream operation middleware

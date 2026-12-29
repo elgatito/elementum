@@ -165,7 +165,8 @@ func knownTorrent(ctx context.Context, b *PlaybackRequest) *bittorrent.TorrentFi
 	}
 	host := ui.ForClient(*b.ClientId)
 	if active != nil {
-		yes := config.Get().SilentStreamStart
+		// As in Kodi, nothing to ask about a torrent that plays already or was prepared as the next episode.
+		yes := config.Get().SilentStreamStart || active.IsPlaying.Load() || (active.IsNextFile.Load() && config.Get().SmartEpisodeChoose)
 		if !yes {
 			yes, _ = host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30608];;[B]%s[/B]", active.Title()), Style: ui.ConfirmFocused, Default: true})
 		}

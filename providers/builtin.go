@@ -67,17 +67,17 @@ func BurstSettingsPath() string {
 	return filepath.Join(filepath.Dir(filepath.Dir(dir)), "script.elementum.burst", "settings.xml")
 }
 
-// ImportBurstSettings takes over the settings of the Burst add-on and tells Kodi how it went.
+// ImportBurstSettings takes over the settings of the Burst add-on and tells how it went.
 func ImportBurstSettings(host ui.Host) {
 	if enabled, imported := burst.ImportBurst(ProvidersDir(), BurstSettingsPath()); imported {
 		ui.ToastOn(host, ui.Localized("Burst settings imported, %d providers enabled", enabled))
 	}
 }
 
-// OfferBurstImport asks in Kodi, on the first run of the built-in search, whether to take over the
+// OfferBurstImport asks, on the first run of the built-in search, whether to take over the
 // settings of the Burst add-on: enabled providers, logins, mirrors, filters and the cookie sync. The
 // answer is final (closing the dialog counts as no): afterwards the built-in search has its own settings
-// file. Without a Kodi to ask nothing happens, and it is offered on the next search from Kodi.
+// file. Without an answer nothing happens, and it is offered on the next search.
 func OfferBurstImport(host ui.Host) {
 	dir := ProvidersDir()
 	if dir == "" {
