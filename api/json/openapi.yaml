@@ -48,6 +48,25 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
 
+  /system/language:
+    put:
+      tags: [system]
+      operationId: setAppLanguage
+      summary: Choose the language of every app connected to this Elementum
+      description: |
+        Kept by Elementum. Apps read it from `app_language` of `/system/info` when they start, and from the
+        `X-UI-Language` header of `/ui/events` while they run. Kodi and the language of metadata there are not changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppLanguage" }
+      responses:
+        "204": { description: Saved }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
   /system/changelog:
     get:
       tags: [system]
@@ -1222,6 +1241,7 @@ paths:
           description: One or more events
           headers:
             X-UI-Epoch: { $ref: "#/components/headers/UIEpoch" }
+            X-UI-Language: { $ref: "#/components/headers/UILanguage" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UIEventBatch" }
@@ -1229,6 +1249,7 @@ paths:
           description: Nothing happened within `wait`
           headers:
             X-UI-Epoch: { $ref: "#/components/headers/UIEpoch" }
+            X-UI-Language: { $ref: "#/components/headers/UILanguage" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
@@ -1468,6 +1489,9 @@ components:
       schema: { type: integer, minimum: 1870, maximum: 2100, example: 1999 }
 
   headers:
+    UILanguage:
+      description: The language chosen for the apps, as `app_language` of `/system/info`; missing until one is chosen.
+      schema: { type: string }
     UIEpoch:
       description: Random id of the Elementum process. When it changes Elementum restarted; drop `since` and start from 0.
       schema: { type: string }
@@ -1627,6 +1651,14 @@ components:
           type: array
           items: { type: string }
 
+    AppLanguage:
+      type: object
+      required: [language]
+      properties:
+        language:
+          type: string
+          description: "`ll` or `ll-CC`, or `auto`: every app follows its own device."
+          example: de-DE
     SystemInfo:
       type: object
       required: [version, auth_required, language, tracker, kodi_connected, settings_source]
@@ -1637,6 +1669,10 @@ components:
           type: string
           description: Elementum's default metadata language (ISO 639-1).
           example: de
+        app_language:
+          type: string
+          description: The language chosen for the apps (`/system/language`); missing until one is chosen.
+          example: de-DE
         kodi_connected:
           type: boolean
           description: Kodi answers. Without it provider search, dialogs and Kodi-launched playback are unavailable.

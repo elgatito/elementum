@@ -649,6 +649,14 @@ func (e ListIptvChannelsParamsSort) Valid() bool {
 	}
 }
 
+// AppLanguage defines model for AppLanguage.
+type AppLanguage struct {
+	// Language `ll` or `ll-CC`, or `auto`: every app follows its own device.
+	//
+	// Example: de-DE
+	Language string `json:"language"`
+}
+
 // CastMember defines model for CastMember.
 type CastMember struct {
 	// Character Example: Neo
@@ -1587,6 +1595,11 @@ type StreamRip string
 
 // SystemInfo defines model for SystemInfo.
 type SystemInfo struct {
+	// AppLanguage The language chosen for the apps (`/system/language`); missing until one is chosen.
+	//
+	// Example: de-DE
+	AppLanguage *string `json:"app_language,omitempty"`
+
 	// AuthRequired Example: true
 	AuthRequired bool `json:"auth_required"`
 
@@ -2327,6 +2340,9 @@ type SaveSettingsJSONRequestBody = SettingsChange
 // RunSettingActionJSONRequestBody defines body for RunSettingAction for application/json ContentType.
 type RunSettingActionJSONRequestBody = SettingAction
 
+// SetAppLanguageJSONRequestBody defines body for SetAppLanguage for application/json ContentType.
+type SetAppLanguageJSONRequestBody = AppLanguage
+
 // SetTorrentFileJSONRequestBody defines body for SetTorrentFile for application/json ContentType.
 type SetTorrentFileJSONRequestBody = TorrentFileChange
 
@@ -2467,6 +2483,9 @@ type ServerInterface interface {
 	// GetSystemInfo Server info; also the "test connection" call
 	// (GET /system/info)
 	GetSystemInfo(c *gin.Context)
+	// SetAppLanguage Choose the language of every app connected to this Elementum
+	// (PUT /system/language)
+	SetAppLanguage(c *gin.Context)
 	// ListTorrents Active torrents (the same ones Kodi's torrent list shows)
 	// (GET /torrents)
 	ListTorrents(c *gin.Context)
@@ -4045,6 +4064,19 @@ func (siw *ServerInterfaceWrapper) GetSystemInfo(c *gin.Context) {
 	siw.Handler.GetSystemInfo(c)
 }
 
+// SetAppLanguage operation middleware
+func (siw *ServerInterfaceWrapper) SetAppLanguage(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SetAppLanguage(c)
+}
+
 // ListTorrents operation middleware
 func (siw *ServerInterfaceWrapper) ListTorrents(c *gin.Context) {
 
@@ -4821,6 +4853,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	}
 
 	router.GET(options.BaseURL+"/system/info", wrapper.GetSystemInfo)
+	router.PUT(options.BaseURL+"/system/language", wrapper.SetAppLanguage)
 	router.GET(options.BaseURL+"/system/changelog", wrapper.GetChangelog)
 	router.GET(options.BaseURL+"/movies/lists/:list", wrapper.ListMovies)
 	router.GET(options.BaseURL+"/movies/genres", wrapper.ListMovieGenres)

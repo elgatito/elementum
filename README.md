@@ -67,7 +67,7 @@ The contract lives in `api/json/openapi.yaml`; regenerate its Go bindings with `
 
 | Group | Paths |
 |---|---|
-| system | `/system/info` (version, `auth_required`, language, tracker, `kodi_connected`, `settings_source`) |
+| system | `/system/language`, `/system/info` (version, `auth_required`, language, tracker, `kodi_connected`, `settings_source`) |
 | catalog, search | `/movies/lists/{list}`, `/movies/genres`, `/movies/{tmdb_id}`, `/shows/...` (seasons, episodes), `/search` |
 | library | `/library/movies`, `/library/shows`, `/library/{media}/{tmdb_id}`, `/watched/{kind}` |
 | tracker, Trakt | `/trakt/{media}/lists/{list}`, `/tracker/{media}/watchlist`, `/tracker/{media}/collection`, `/tracker/shows/progress`, `/tracker/lists`, `/tracker/lists/{list_id}/items` |
@@ -128,6 +128,7 @@ Elementum's dialogs, notifications, confirmations, lists, text prompts and progr
 - A question goes to every connected client and the first answer wins (`410` for the others). Elementum asks Kodi only when no client is connected.
 - The Web UI (built into the binary by `make bundle` from [elementum-tv](https://github.com/ElementumOrg/elementum-tv), the TV app) uses the whole JSON API under `/webui` instead of `/api`: the same calls, but behind the browser's Basic auth login and refused to other web sites. Every request of a Web UI tab carries `X-Elementum-UI-Client: <client_id>`, so the dialogs of its own actions go to that tab (to Kodi when the tab is gone). Other questions go to an app first, then Kodi, and to the Web UI only when neither is there. Toasts go to everyone.
 - `GET /api/settings` returns the add-on's settings.xml with the current values (passwords and keys are never sent) and `PUT /api/settings` (`{"values": {"id": "value"}}`) saves them where Elementum reads them: in Kodi with one add-on call (`SetSettings`, no reload per key), or in the settings file. Elementum reloads after saving. `POST /api/settings/action` runs a settings button; its dialogs come to the client in `client_id`.
+- `PUT /api/system/language` (`{"language": "de-DE"}`, or `auto`) chooses the language of all connected apps. They read it from `app_language` of `/api/system/info`, and changes from the `X-UI-Language` header of `/api/ui/events`.
 - Texts are translated on the server, into the client's `lang`. The translations are built into the binary (the addon's strings, fetched by `make bundle`), so they are there without the addon; when the addon folder is present its own files are used.
 
 ## Settings from a file

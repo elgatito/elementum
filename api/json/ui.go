@@ -42,6 +42,9 @@ func getUiEvents(c *gin.Context, p GetUiEventsParams, poll pollFunc) {
 	events := poll(c.Request.Context(), p.ClientId, ui.Default.SinceFor(derefOr(p.Epoch), p.Since), time.Duration(wait)*time.Second)
 	epoch := ui.Default.Epoch()
 	c.Header("X-UI-Epoch", epoch)
+	if l := appLanguage(); l != "" {
+		c.Header("X-UI-Language", l)
+	}
 	if len(events) == 0 {
 		c.Status(http.StatusNoContent)
 		return

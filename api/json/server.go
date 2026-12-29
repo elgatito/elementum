@@ -6,16 +6,19 @@ package jsonapi
 import (
 	"crypto/subtle"
 	_ "embed"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
 
+	"github.com/asdine/storm/v3"
 	"github.com/gin-gonic/gin"
 	"github.com/op/go-logging"
 
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/util/ident"
 )
@@ -158,10 +161,43 @@ func (Server) GetSystemInfo(c *gin.Context) {
 		KodiConnected:  config.KodiConnected(),
 		SettingsSource: SystemInfoSettingsSource(config.SettingsSource()),
 	}
+	if l := appLanguage(); l != "" {
+		info.AppLanguage = &l
+	}
 	if p := tracker.Selected(); p != nil {
 		info.Tracker = trackerInfo(p)
 	}
 	c.JSON(http.StatusOK, info)
+}
+
+// The apps' language is in the main database: clearing the cache must not reset it.
+const appBucket, appLanguageKey = "Apps", "language"
+
+// appLanguage is the language chosen for the apps, "auto" when each follows its device, "" when none was chosen yet.
+func appLanguage() (lang string) {
+	if err := database.GetStormDB().Get(appBucket, appLanguageKey, &lang); err != nil && !errors.Is(err, storm.ErrNotFound) {
+		log.Warningf("Could not read the language of the apps: %s", err)
+	}
+	return lang
+}
+
+// SetAppLanguage keeps the language for all connected apps.
+func (Server) SetAppLanguage(c *gin.Context) {
+	b := body[AppLanguage](c)
+	if b == nil {
+		return
+	}
+	if b.Language != "auto" {
+		if _, f := langArg(&b.Language); f != nil {
+			fail(c, f)
+			return
+		}
+	}
+	if err := database.GetStormDB().Set(appBucket, appLanguageKey, b.Language); err != nil {
+		fail(c, failed(http.StatusInternalServerError, ErrorCodeInternalError, err.Error()))
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 // trackerInfo only checks stored tokens/keys (Authorized); trakt.Authorized() would start a login.

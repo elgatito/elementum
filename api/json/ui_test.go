@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/elgatito/elementum/api/json"
+	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/ui"
 )
 
@@ -77,5 +78,35 @@ func TestUIEventsAndAnswers(t *testing.T) {
 	}
 	if !<-done {
 		t.Error("the question did not get the yes")
+	}
+}
+
+// The language chosen in one app reaches the others: at their start and with their polls.
+func TestAppLanguage(t *testing.T) {
+	setCreds(t, "", "")
+	r := newEngine()
+	t.Cleanup(func() { database.GetStormDB().Delete("Apps", "language") })
+	read := func() (string, string) {
+		var info jsonapi.SystemInfo
+		if err := json.Unmarshal(do(r, request{path: "/api/system/info"}).Body.Bytes(), &info); err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if info.AppLanguage != nil {
+			got = *info.AppLanguage
+		}
+		return got, do(r, request{path: "/webui/ui/events?client_id=lang-tab&wait=0"}).Header().Get("X-UI-Language")
+	}
+	if info, header := read(); info != "" || header != "" {
+		t.Fatalf("chosen before the choice: %q %q", info, header)
+	}
+	for _, tc := range []struct {
+		lang, want string
+		code       int
+	}{{"de-DE", "de-DE", 204}, {"deutsch", "de-DE", 400}, {"", "de-DE", 400}, {"auto", "auto", 204}} {
+		w := do(r, request{method: http.MethodPut, path: "/api/system/language", body: `{"language":"` + tc.lang + `"}`})
+		if info, header := read(); w.Code != tc.code || info != tc.want || header != tc.want {
+			t.Errorf("%q: %d, info %q, header %q", tc.lang, w.Code, info, header)
+		}
 	}
 }
