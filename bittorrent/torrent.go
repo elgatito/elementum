@@ -57,7 +57,8 @@ type Torrent struct {
 	infoHash           string
 	readers            map[int64]*TorrentFSEntry
 	reservedPieces     []int
-	lastPrioritization string
+	muPriorities       sync.Mutex
+	lastPrioritization []int
 	trackers           sync.Map
 
 	awaitingPieces   *roaring.Bitmap
@@ -592,29 +593,25 @@ func (t *Torrent) getBufferSize(fileOffset int64, off, length int64) (startPiece
 	return
 }
 
-// PrioritizePiece gives deadlines to piece, which a reader has waited for since waited ago, and to the two pieces after it.
-// It is called again while the reader waits: libtorrent drops the deadline of a piece set to priority 0, which
-// PrioritizePieces and memory storage do, so the awaited piece gets its deadline every time.
+// PrioritizePiece reissues deadlines even when the reader is already waiting.
+// Eviction and filtering can remove deadlines independently of awaitingPieces.
 func (t *Torrent) PrioritizePiece(piece int, waited time.Duration) {
-	t.muAwaitingPieces.Lock()
-	defer t.muAwaitingPieces.Unlock()
+	t.muPriorities.Lock()
+	defer t.muPriorities.Unlock()
 
-	if t.IsBuffering.Load() || t.th == nil || t.Closer.IsSet() {
+	if piece < 0 || piece >= t.pieceCount || t.th == nil || t.Closer.IsSet() {
 		return
 	}
-
-	defer perf.ScopeTimer()()
+	t.muAwaitingPieces.Lock()
+	t.awaitingPieces.AddInt(piece)
+	t.muAwaitingPieces.Unlock()
 
 	for i := piece; i < min(piece+3, t.pieceCount); i++ {
-		if (i != piece && t.awaitingPieces.ContainsInt(i)) || t.hasPiece(i) {
-			continue
+		if !t.hasPiece(i) {
+			t.withHandle(func(th lt.TorrentHandle) {
+				th.SetPieceDeadline(i, pieceDeadline(piece, i, waited))
+			})
 		}
-
-		t.awaitingPieces.AddInt(i)
-
-		t.withHandle(func(th lt.TorrentHandle) {
-			th.SetPieceDeadline(i, pieceDeadline(piece, i, waited))
-		})
 	}
 }
 
@@ -627,6 +624,8 @@ func pieceDeadline(piece, i int, waited time.Duration) int {
 
 // ClearDeadlines ...
 func (t *Torrent) ClearDeadlines() {
+	t.muPriorities.Lock()
+	defer t.muPriorities.Unlock()
 	t.muAwaitingPieces.Lock()
 	t.awaitingPieces.Clear()
 	t.muAwaitingPieces.Unlock()
@@ -638,6 +637,8 @@ func (t *Torrent) ClearDeadlines() {
 
 // PrioritizePieces ...
 func (t *Torrent) PrioritizePieces() {
+	t.muPriorities.Lock()
+	defer t.muPriorities.Unlock()
 	t.muDemandPieces.RLock()
 	defer t.muDemandPieces.RUnlock()
 
@@ -655,16 +656,7 @@ func (t *Torrent) PrioritizePieces() {
 
 	numPieces := t.pieceCount
 
-	priorities := [][]int{
-		{},
-		{},
-		{},
-		{},
-		{},
-		{},
-		{},
-		{},
-	}
+	deadlines := make(map[int]int)
 	readerProgress := map[int]float64{}
 	readerPieces := make([]int, numPieces)
 
@@ -678,13 +670,20 @@ func (t *Torrent) PrioritizePieces() {
 	t.muAwaitingPieces.RLock()
 	for _, r := range t.readers {
 		pr := r.ReaderPiecesRange()
-		log.Debugf("Reader range: %+v, last: %s", pr, r.lastUsed.Format(time.RFC3339))
+		active := r.IsActive() && !r.IsHead()
+		log.Debugf("Reader range: %+v, active: %v", pr, active)
 
-		for curPiece := pr.Begin; curPiece <= pr.End; curPiece++ {
+		for curPiece := max(0, pr.Begin); curPiece <= pr.End && curPiece < numPieces; curPiece++ {
+			pos := curPiece - pr.Begin
+			if pos < 3 && active {
+				if old, ok := deadlines[curPiece]; !ok || pos*100 < old {
+					deadlines[curPiece] = pos * 100
+				}
+			}
+			previous := readerPieces[curPiece]
 			if t.awaitingPieces.ContainsInt(curPiece) {
 				readerPieces[curPiece] = 7
 			} else {
-				pos := curPiece - pr.Begin
 				switch {
 				case pos <= 0:
 					readerPieces[curPiece] = 6
@@ -698,7 +697,7 @@ func (t *Torrent) PrioritizePieces() {
 					readerPieces[curPiece] = 2
 				}
 			}
-			priorities[readerPieces[curPiece]] = append(priorities[readerPieces[curPiece]], curPiece)
+			readerPieces[curPiece] = max(previous, readerPieces[curPiece])
 
 			readerProgress[curPiece] = 0
 		}
@@ -793,7 +792,6 @@ func (t *Torrent) PrioritizePieces() {
 		})
 	}
 
-	defaultPriority := 0
 	if !t.IsMemoryStorage() {
 		for _, f := range t.ChosenFiles {
 			for i := f.PieceStart; i <= f.PieceEnd; i++ {
@@ -804,40 +802,25 @@ func (t *Torrent) PrioritizePieces() {
 		}
 	}
 
-	minPiece, minPriority, maxPiece, maxPriority, countPiece := -1, 0, -1, 0, 0
-
-	// Splitting to first set priorities, then deadlines,
-	// so that latest set deadline is the nearest piece number
-	for curPiece := range numPieces {
-		if priority := readerPieces[curPiece]; priority > 0 {
-			readerVector.Add(curPiece)
+	changed := !slices.Equal(readerPieces, t.lastPrioritization)
+	if changed {
+		for _, priority := range readerPieces {
 			piecesPriorities.Add(priority)
-
-			if curPiece < minPiece || minPiece == -1 {
-				minPiece = curPiece
-				minPriority = priority
-			}
-			if curPiece > maxPiece {
-				maxPiece = curPiece
-				maxPriority = priority
-			}
-			countPiece++
-		} else {
-			piecesPriorities.Add(defaultPriority)
 		}
 	}
 
-	status := fmt.Sprintf("%d:%d;%d:%d;%d", minPiece, minPriority, maxPiece, maxPriority, countPiece)
-	if status == t.lastPrioritization {
-		log.Debugf("Skipping prioritization due to stale priorities")
-		return
-	} else if t.Closer.IsSet() {
-		return
-	}
-
-	t.lastPrioritization = status
+	// Filtering can clear deadlines. Apply the vector first, then refresh
+	// the missing pieces at the front of each active reader once per tick.
 	t.withHandle(func(th lt.TorrentHandle) {
-		th.PrioritizePieces(piecesPriorities)
+		if changed {
+			th.PrioritizePieces(piecesPriorities)
+			t.lastPrioritization = readerPieces
+		}
+		for piece, delay := range deadlines {
+			if readerProgress[piece] < 1 {
+				th.SetPieceDeadline(piece, delay)
+			}
+		}
 	})
 }
 

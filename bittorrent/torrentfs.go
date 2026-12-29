@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	lt "github.com/ElementumOrg/libtorrent-go"
@@ -49,9 +50,10 @@ type TorrentFSEntry struct {
 	readahead   int64
 	storageType int
 
-	lastUsed time.Time
-	isActive bool
-	isHead   bool
+	activityMu sync.Mutex
+	lastUsed   time.Time
+	isActive   bool
+	isHead     bool
 }
 
 // PieceRange ...
@@ -388,6 +390,7 @@ func (tf *TorrentFSEntry) torrentOffset(readerPos int64) int64 {
 
 // Returns the range of pieces [begin, end) that contains the extent of bytes.
 func (tf *TorrentFSEntry) byteRegionPieces(off, size int64) (pr PieceRange) {
+	pr.End = -1 // Empty ranges must not schedule piece zero.
 	if off >= tf.totalLength {
 		return
 	}
@@ -408,6 +411,8 @@ func (tf *TorrentFSEntry) byteRegionPieces(off, size int64) (pr PieceRange) {
 
 // IsIdle ...
 func (tf *TorrentFSEntry) IsIdle() bool {
+	tf.activityMu.Lock()
+	defer tf.activityMu.Unlock()
 	return tf.lastUsed.Before(time.Now().Add(time.Minute * -1))
 }
 
@@ -418,11 +423,15 @@ func (tf *TorrentFSEntry) IsHead() bool {
 
 // IsActive ...
 func (tf *TorrentFSEntry) IsActive() bool {
+	tf.activityMu.Lock()
+	defer tf.activityMu.Unlock()
 	return tf.isActive
 }
 
 // SetActive ...
 func (tf *TorrentFSEntry) SetActive(is bool) (res bool) {
+	tf.activityMu.Lock()
+	defer tf.activityMu.Unlock()
 	res = is != tf.isActive
 
 	if is {
