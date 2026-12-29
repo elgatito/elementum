@@ -209,6 +209,9 @@ func LeftoversFile(ctx *gin.Context) {
 	}
 	defer root.Close()
 
+	// A downloaded page must not run as one of Elementum's own
+	ctx.Header("Content-Security-Policy", "sandbox")
+	ctx.Header("X-Content-Type-Options", "nosniff")
 	ctx.FileFromFS(ctx.Param("path"), http.FS(root.FS()))
 }
 

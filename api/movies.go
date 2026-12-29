@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -86,7 +85,7 @@ func MoviesIndex(ctx *gin.Context) {
 		{Label: "TMDB > LOCALIZE[30236]", Path: URLForXBMC("/movies/recent"), Thumbnail: config.AddonResource("img", "clock.png")},
 		{Label: "TMDB > LOCALIZE[30811]", Path: URLForXBMC("/movies/random"), Thumbnail: config.AddonResource("img", "random.png")},
 		{Label: "TMDB > LOCALIZE[30812]", Path: URLForXBMC("/movies/people"), Thumbnail: config.AddonResource("img", "people.png")},
-		{Label: "TMDB > LOCALIZE[30213]", Path: URLForXBMC("/movies/imdb250"), Thumbnail: config.AddonResource("img", "imdb.png")},
+		{Label: "Trakt > LOCALIZE[30213]", Path: URLForXBMC("/movies/imdb250"), Thumbnail: config.AddonResource("img", "imdb.png")},
 		{Label: "TMDB > LOCALIZE[30289]", Path: URLForXBMC("/movies/genres"), Thumbnail: config.AddonResource("img", "genres.png")},
 		{Label: "TMDB > LOCALIZE[30373]", Path: URLForXBMC("/movies/languages"), Thumbnail: config.AddonResource("img", "languages.png")},
 		{Label: "TMDB > LOCALIZE[30374]", Path: URLForXBMC("/movies/countries"), Thumbnail: config.AddonResource("img", "countries.png")},
@@ -471,7 +470,7 @@ func IMDBTop250(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
 	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	movies, total := tmdb.GetIMDBList("522effe419c2955e9922fcf3", config.Get().Language, page)
+	movies, total := trakt.IMDBTop250(config.Get().Language, page, config.Get().ResultsPerPage)
 	renderMovies(ctx, movies, page, total, false)
 }
 
@@ -484,20 +483,11 @@ func MoviesMostVoted(ctx *gin.Context) {
 	renderMovies(ctx, movies, page, total, false)
 }
 
-// randomPoolSize is how many most popular titles random lists pick from, so picks stay well known
-const randomPoolSize = 1000
-
-// randomPage picks a random results page within randomPoolSize
-func randomPage() int {
-	return rand.IntN(max(1, randomPoolSize/config.Get().ResultsPerPage)) + 1
-}
-
 // RandomMovies shows a shuffled random page of popular movies, a new one on every visit
 func RandomMovies(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	movies, _ := tmdb.PopularMovies(tmdb.DiscoverFilters{}, config.Get().Language, randomPage(), config.Get().ResultsPerPage)
-	rand.Shuffle(len(movies), func(i, j int) { movies[i], movies[j] = movies[j], movies[i] })
+	movies, _ := tmdb.RandomMovies(config.Get().Language, config.Get().ResultsPerPage)
 	renderMovies(ctx, movies, -1, len(movies), false)
 }
 

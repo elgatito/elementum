@@ -3,6 +3,7 @@ package jsonapi
 import (
 	"cmp"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/trakt"
 )
 
 // The TMDB fetchers take no context and swallow their errors (a failed fetch looks like nil or a
@@ -119,6 +121,12 @@ func (Server) ListMovies(c *gin.Context, list MovieListName, p ListMoviesParams)
 			movies, total = tmdb.RecentMovies(f, lang, page, limit, tmdb.Lite)
 		case MovieListNameUpcoming:
 			movies, total = tmdb.UpcomingMovies(lang, page, limit, tmdb.Lite)
+		case MovieListNameMostVoted:
+			movies, total = tmdb.MostVotedMovies("", lang, page, limit, tmdb.Lite)
+		case MovieListNameImdbTop250:
+			movies, total = trakt.IMDBTop250(lang, page, limit)
+		case MovieListNameRandom:
+			movies, total = tmdb.RandomMovies(lang, limit, tmdb.Lite)
 		default: // popular, and by_genre with its filters
 			movies, total = tmdb.PopularMovies(f, lang, page, limit, tmdb.Lite)
 		}
@@ -137,6 +145,10 @@ func (Server) ListShows(c *gin.Context, list ShowListName, p ListShowsParams) {
 			shows, total = tmdb.TopRatedShows("", lang, page, limit, tmdb.Lite)
 		case ShowListNameOnTheAir:
 			shows, total = tmdb.RecentEpisodes(f, lang, page, limit, tmdb.Lite)
+		case ShowListNameMostVoted:
+			shows, total = tmdb.MostVotedShows("", lang, page, limit, tmdb.Lite)
+		case ShowListNameRandom:
+			shows, total = tmdb.RandomShows(lang, limit, tmdb.Lite)
 		default: // popular, and by_genre with its filters
 			shows, total = tmdb.PopularShows(f, lang, page, limit, tmdb.Lite)
 		}
@@ -158,6 +170,90 @@ func (Server) Search(c *gin.Context, p SearchParams) {
 		shows, total := tmdb.SearchShowsPerPage(p.Query, lang, page, limit, tmdb.Lite)
 		return showItems(shows), total
 	})
+}
+
+// AdvancedSearch runs the search Kodi has under the same name.
+func (Server) AdvancedSearch(c *gin.Context, media MediaParam, p AdvancedSearchParams) {
+	filters, f := searchFilters(p)
+	if f == nil {
+		f = checkParams(nil, nil, media)
+	}
+	if f != nil {
+		fail(c, f)
+		return
+	}
+	tmdbList(c, p.Page, p.Limit, p.Lang, p.Sort, false, nil, nil, func(_ tmdb.DiscoverFilters, lang string, page, limit int) ([]MediaItem, int) {
+		if media == MediaKindMovies {
+			movies, total := tmdb.FindMovies(filters, lang, page, limit, tmdb.Lite)
+			return movieItems(movies), total
+		}
+		shows, total := tmdb.FindShows(filters, lang, page, limit, tmdb.Lite)
+		return showItems(shows), total
+	})
+}
+
+var (
+	countryRe  = regexp.MustCompile(`^[A-Z]{2}$`)
+	languageRe = regexp.MustCompile(`^[a-z]{2}$`)
+)
+
+// searchFilters checks the filters and returns them as tmdb.FindMovies takes them.
+func searchFilters(p AdvancedSearchParams) (url.Values, *failure) {
+	v := url.Values{}
+	if p.Title != nil {
+		v.Set("title", strings.TrimSpace(*p.Title))
+	}
+	if p.Year != nil {
+		if _, _, ok := tmdb.ParseYearRange(*p.Year); !ok {
+			return nil, bad("year must look like 2010, 2000-2010, 2010- or -2010")
+		}
+		v.Set("year", *p.Year)
+	}
+	if p.Sort != nil {
+		v.Set("sort", string(*p.Sort))
+	}
+	for name, ids := range map[string]*[]int{"genre": p.Genre, "cast": p.Cast} {
+		for _, id := range derefOr(ids) {
+			if id < 1 {
+				return nil, bad(name + " must be 1 or more")
+			}
+			v.Add(name, strconv.Itoa(id))
+		}
+	}
+	for _, c := range derefOr(p.Country) {
+		if !countryRe.MatchString(c) {
+			return nil, bad("country must look like US")
+		}
+		v.Add("country", c)
+	}
+	for _, l := range derefOr(p.Language) {
+		if !languageRe.MatchString(l) {
+			return nil, bad("language must look like en")
+		}
+		v.Add("language", l)
+	}
+	return v, nil
+}
+
+func (Server) GetSearchFilters(c *gin.Context, p GetSearchFiltersParams) {
+	lang, f := langArg(p.Lang)
+	if f != nil {
+		fail(c, f)
+		return
+	}
+	countries, languages := tmdb.GetCountries(lang), tmdb.GetLanguages(lang)
+	if len(countries) == 0 || len(languages) == 0 {
+		fail(c, tmdbFailed)
+		return
+	}
+	out := SearchFilters{Countries: []SearchFilterOption{}, Languages: []SearchFilterOption{}}
+	for _, x := range countries {
+		out.Countries = append(out.Countries, SearchFilterOption{Value: x.Iso31661, Name: x.EnglishName})
+	}
+	for _, x := range languages {
+		out.Languages = append(out.Languages, SearchFilterOption{Value: x.Iso639_1, Name: x.Name})
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func genreList(c *gin.Context, lang *string, fetch func(string) []*tmdb.Genre) {

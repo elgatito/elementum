@@ -87,3 +87,25 @@ func TestSettingsAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestKodiButtonsNeedKodi(t *testing.T) {
+	actions := func(kodi bool) (found []string) {
+		out, err := buildSettings("en", kodi)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(out)
+		for _, a := range append([]string{"/cmd/reset_path/download"}, kodiActions...) {
+			if strings.Contains(string(b), a) {
+				found = append(found, a)
+			}
+		}
+		return found
+	}
+	if got := actions(true); len(got) != 3 {
+		t.Errorf("with Kodi: %q", got)
+	}
+	if got := actions(false); len(got) != 1 {
+		t.Errorf("without Kodi: %q", got)
+	}
+}

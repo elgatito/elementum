@@ -63,6 +63,9 @@ func actionRoute(action string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(action, pluginAction), ")")
 }
 
+// kodiActions are the buttons that work on Kodi itself: its library, and its provider add-ons.
+var kodiActions = []string{"/library/unduplicate", "/providers/diagnose"}
+
 // options lists the choices of an enum (indexes) or a select (the values themselves).
 func options(lang string, d config.SettingDef) []string {
 	if d.LValues != "" {
@@ -85,7 +88,7 @@ func settingLabel(lang, l string) string {
 	return l
 }
 
-func buildSettings(lang string) (*settingsView, error) {
+func buildSettings(lang string, kodi bool) (*settingsView, error) {
 	schema, err := config.SettingsSchema()
 	if err != nil {
 		return nil, err
@@ -99,7 +102,7 @@ func buildSettings(lang string) (*settingsView, error) {
 				continue
 			}
 			if d.Type == "action" {
-				if d.Action = actionRoute(d.Action); d.Action == "" {
+				if d.Action = actionRoute(d.Action); d.Action == "" || !kodi && slices.Contains(kodiActions, d.Action) {
 					continue
 				}
 			}
@@ -175,7 +178,8 @@ func settingsLang(lang *string) (string, *failure) {
 }
 
 func answerSettings(c *gin.Context, lang string) {
-	out, err := buildSettings(lang)
+	kodi, _ := xbmc.GetXBMCHostWithContext(c)
+	out, err := buildSettings(lang, kodi != nil)
 	if err != nil {
 		fail(c, settingsUnread(err))
 		return

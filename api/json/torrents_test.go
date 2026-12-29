@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +97,9 @@ func TestBadInfoHash(t *testing.T) {
 	if !badRequest(func(c *gin.Context) { s.RemoveTorrent(c, "x", RemoveTorrentParams{}) }) {
 		t.Error("remove")
 	}
+	if !badRequest(func(c *gin.Context) { s.RecheckTorrent(c, "x") }) {
+		t.Error("recheck")
+	}
 }
 
 func TestStopSessions(t *testing.T) {
@@ -133,5 +137,19 @@ func TestPersonBadLang(t *testing.T) {
 	}
 	if !badRequest(func(c *gin.Context) { Server{}.GetPersonCredits(c, 1, GetPersonCreditsParams{Lang: &lang}) }) {
 		t.Error("credits")
+	}
+}
+
+func TestAssignTorrentChecksTheItem(t *testing.T) {
+	for _, b := range []string{
+		`{"media_type": "show", "tmdb_id": 1}`, `{"media_type": "movie", "tmdb_id": 0}`, `{"media_type": "episode", "tmdb_id": 1}`,
+		`{"media_type": "episode", "tmdb_id": 1, "season": -1}`, `{"media_type": "episode", "tmdb_id": 1, "season": 1, "episode": 0}`,
+	} {
+		if !badRequest(func(c *gin.Context) {
+			c.Request = httptest.NewRequest(http.MethodPut, "/", strings.NewReader(b))
+			Server{}.AssignTorrent(c, "08ada5a7a6183aae1e09d831df6748d566095a10")
+		}) {
+			t.Error(b)
+		}
 	}
 }

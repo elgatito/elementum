@@ -2,11 +2,13 @@ package api
 
 import (
 	"fmt"
+	"net/http"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/asdine/storm/v3"
 	"github.com/gin-gonic/gin"
 
+	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/xbmc"
 )
@@ -25,12 +27,7 @@ func History(ctx *gin.Context) {
 	}
 
 	items := []*xbmc.ListItem{}
-	var ths []database.TorrentHistory
-	if err := database.GetStormDB().AllByIndex("Dt", &ths, storm.Reverse()); err != nil {
-		log.Infof("Could not get list of history items: %s", err)
-	}
-
-	for _, th := range ths {
+	for _, th := range torrentsHistory() {
 		items = append(items, &xbmc.ListItem{
 			Label: th.Name,
 			Path:  torrentHistoryGetXbmcURL(th.InfoHash),
@@ -50,14 +47,38 @@ func History(ctx *gin.Context) {
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "", items))
 }
 
+// torrentsHistory returns the history, newest first
+func torrentsHistory() (ths []database.TorrentHistory) {
+	if err := database.GetStormDB().AllByIndex("Dt", &ths, storm.Reverse()); err != nil {
+		log.Infof("Could not get list of history items: %s", err)
+	}
+	return
+}
+
+// HistoryWeb lists the history for the Web UI
+func HistoryWeb(ctx *gin.Context) {
+	items := []gin.H{}
+	for _, th := range torrentsHistory() {
+		items = append(items, gin.H{"info_hash": th.InfoHash, "name": th.Name, "added_at": th.Dt.Unix()})
+	}
+	ctx.JSON(http.StatusOK, gin.H{"enabled": config.Get().UseTorrentHistory, "items": items})
+}
+
+// HistoryURI answers the address to add or play a torrent from the history with
+func HistoryURI(ctx *gin.Context) {
+	torrent := InTorrentsHistory(ctx.Query("infohash"))
+	if torrent == nil {
+		ctx.String(http.StatusNotFound, "not in the history")
+		return
+	}
+	ctx.String(http.StatusOK, torrent.URI)
+}
+
 // HistoryRemove ...
 func HistoryRemove(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
+	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx) // nil for the Web UI without Kodi
 
 	infohash := ctx.DefaultQuery("infohash", "")
 
@@ -81,10 +102,7 @@ func HistoryRemove(ctx *gin.Context) {
 func HistoryClear(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
+	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx) // nil for the Web UI without Kodi
 
 	log.Debugf("Cleaning queries with torrent history")
 	if err := database.GetStormDB().Drop(&database.TorrentHistory{}); err != nil {

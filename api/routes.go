@@ -182,6 +182,10 @@ func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer
 		history.GET("/", History)
 		history.GET("/remove", HistoryRemove)
 		history.GET("/clear", HistoryClear)
+
+		// Web UI json
+		history.GET("/list", HistoryWeb)
+		history.GET("/uri", HistoryURI)
 	}
 
 	search := r.Group("/search")

@@ -445,6 +445,36 @@ func ListItemsMovies(user, listID string) (movies []*Movies, err error) {
 	return movies, err
 }
 
+// IMDBTop250 lists IMDb's Top 250 movies by rank, from the Trakt list that follows it. The total is negative when it failed.
+func IMDBTop250(language string, page, perPage int) (tmdb.Movies, int) {
+	defer perf.ScopeTimer()()
+
+	var list []*ListItem
+	req := &reqapi.Request{
+		API:         reqapi.TraktAPI,
+		URL:         "users/justin/lists/imdb-top-rated-movies/items/movies",
+		Header:      GetAvailableHeader(),
+		Params:      napping.Params{"page": strconv.Itoa(page), "limit": strconv.Itoa(perPage)}.AsUrlValues(),
+		Result:      &list,
+		Description: "IMDb Top 250",
+
+		Cache:       true,
+		CacheExpire: cache.CacheExpireLong,
+	}
+	if err := req.Do(); err != nil {
+		log.Error(err)
+		return nil, -1
+	}
+
+	ids := make([]int, 0, len(list))
+	for _, i := range list {
+		if i != nil && i.Movie != nil && i.Movie.IDs != nil && i.Movie.IDs.TMDB != 0 {
+			ids = append(ids, i.Movie.IDs.TMDB)
+		}
+	}
+	return tmdb.GetMovies(ids, language), getPagination(req.ResponseHeader).ItemCount
+}
+
 // CalendarMovies ...
 func CalendarMovies(endPoint string, page string, cacheExpire time.Duration, isUpdateNeeded bool) (movies []*CalendarMovie, total int, err error) {
 	defer perf.ScopeTimer()()
@@ -460,7 +490,7 @@ func CalendarMovies(endPoint string, page string, cacheExpire time.Duration, isU
 	req := &reqapi.Request{
 		API:    reqapi.TraktAPI,
 		URL:    "calendars/" + endPoint,
-		Header: GetAuthenticatedHeader(),
+		Header: GetAvailableHeader(),
 		Params: napping.Params{
 			"page":     page,
 			"limit":    strconv.Itoa(limit),

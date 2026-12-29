@@ -276,19 +276,6 @@ type FindResult struct {
 	TVSeasonResults  []*Entity `json:"tv_season_results"`
 }
 
-// List ...
-type List struct {
-	CreatedBy     string    `json:"created_by"`
-	Description   string    `json:"description"`
-	FavoriteCount int       `json:"favorite_count"`
-	ID            int       `json:"id"`
-	ItemCount     int       `json:"item_count"`
-	Iso639_1      string    `json:"iso_639_1"`
-	Name          string    `json:"name"`
-	PosterPath    string    `json:"poster_path"`
-	Items         []*Entity `json:"items"`
-}
-
 // Trailer ...
 type Trailer struct {
 	Name string `json:"name"`

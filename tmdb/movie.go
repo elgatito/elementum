@@ -162,47 +162,6 @@ func SearchMoviesPerPage(query string, language string, page int, perPage int, o
 	return listMovies("search/movie", napping.Params{"query": query, "language": language, "include_adult": "false"}, page, perPage, opts...)
 }
 
-// GetIMDBList ...
-func GetIMDBList(listID string, language string, page int) (movies Movies, totalResults int) {
-	defer perf.ScopeTimer()()
-
-	var results *List
-	totalResults = -1
-
-	requestPerPage := config.Get().ResultsPerPage
-	requestLimitStart := (page - 1) * requestPerPage
-	requestLimitEnd := page*requestPerPage - 1
-
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: fmt.Sprintf("/list/%s", listID),
-		Params: napping.Params{
-			"api_key": apiKey,
-		}.AsUrlValues(),
-		Result:      &results,
-		Description: "IMDB list",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
-	}
-
-	if err := req.Do(); err != nil || results == nil {
-		return
-	}
-
-	tmdbIds := make([]int, 0)
-	for i := requestLimitStart; i <= requestLimitEnd; i++ {
-		if i >= len(results.Items) || results.Items[i] == nil {
-			continue
-		}
-
-		tmdbIds = append(tmdbIds, results.Items[i].ID)
-	}
-	movies = GetMovies(tmdbIds, language)
-	totalResults = results.ItemCount
-	return
-}
-
 func listMovies(endpoint string, params napping.Params, page int, perPage int, opts ...ListOption) (Movies, int) {
 	return listEntities(endpoint, params, page, perPage, "list movies", cache.CacheExpireShort, GetMovieGenres, GetMovie,
 		func(e *Entity, g map[int]string) *Movie { return &Movie{Entity: *e.lite(g)} }, opts)

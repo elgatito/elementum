@@ -3,6 +3,7 @@ package jsonapi
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -16,6 +17,25 @@ func toPerson(p *tmdb.Person) Person {
 		Birthday: date(p.Birthday), Deathday: date(p.Deathday), PlaceOfBirth: optional(p.PlaceOfBirth),
 		KnownForDepartment: optional(p.KnownForDepartment),
 	}
+}
+
+func (Server) SearchPeople(c *gin.Context, p SearchPeopleParams) {
+	query := strings.TrimSpace(p.Query)
+	lang, f := langArg(p.Lang)
+	if query == "" {
+		f = bad("query is required")
+	}
+	if f != nil {
+		fail(c, f)
+		return
+	}
+	out := []PersonName{}
+	for _, x := range tmdb.SearchPeople(query, lang) {
+		if x != nil {
+			out = append(out, PersonName{TmdbId: x.ID, Name: x.Name})
+		}
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func (Server) GetPerson(c *gin.Context, id TmdbIdParam, params GetPersonParams) {

@@ -31,6 +31,10 @@ func TestDetailBoundsRejectBeforeUpstream(t *testing.T) {
 		"/api/shows/1/seasons/-1/episodes/1/streams",
 		"/api/shows/1/seasons/0/episodes/0/streams",
 		"/api/shows/1/seasons/0/episodes/-1/streams",
+		"/api/search/movies/advanced?year=20", "/api/search/movies/advanced?genre=0", "/api/search/movies/advanced?cast=-1",
+		"/api/search/shows/advanced?country=usa", "/api/search/shows/advanced?language=en%7Cde", "/api/search/shows/advanced?sort=random",
+		"/api/search/people/advanced", "/api/people?query=+",
+		"/api/trakt/movies/calendars/all_new", "/api/trakt/shows/calendars/all_releases", "/api/trakt/shows/calendars/nope",
 	)
 	for _, path := range invalid {
 		t.Run(path, func(t *testing.T) {
@@ -52,6 +56,7 @@ func TestInvalidLanguageRejectsBeforeUpstream(t *testing.T) {
 	r := newEngine()
 	for _, path := range []string{
 		"/api/movies/1?", "/api/shows/1?", "/api/shows/1/seasons/0?",
+		"/api/search/movies/advanced?", "/api/search/filters?", "/api/people?query=x&", "/api/trakt/shows/calendars/all?",
 		"/api/people/1?", "/api/people/1/credits?",
 		"/api/movies/genres?", "/api/shows/genres?",
 		"/api/movies/lists/popular?", "/api/shows/lists/popular?",

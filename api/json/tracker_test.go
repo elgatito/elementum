@@ -138,6 +138,63 @@ func TestTraktChart(t *testing.T) {
 	}
 }
 
+func getCalendar(t *testing.T, path string) (page jsonapi.CalendarPage) {
+	t.Helper()
+	w := do(newEngine(), request{path: path})
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("%s: status %d, %v: %s", path, w.Code, err, w.Body)
+	}
+	return
+}
+
+func TestTraktCalendar(t *testing.T) {
+	setCreds(t, "", "")
+	stubTMDB(t)
+	old := config.Get().ResultsPerPage
+	t.Cleanup(func() { config.Get().ResultsPerPage = old })
+	config.Get().ResultsPerPage = 2
+	now := time.Now()
+	stubAPI(t, reqapi.TraktAPI, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/calendars/all/shows": // paged by Trakt; two episodes of one show
+			w.Header().Set("X-Pagination-Item-Count", "5")
+			at := now.UTC().Format(time.RFC3339)
+			fmt.Fprintf(w, `[{"first_aired": %q, "episode": {"season": 2, "number": 5, "title": "e"}, "show": {"ids": {"tmdb": 7}}},
+				{"first_aired": %q, "episode": {"season": 2, "number": 6}, "show": {"ids": {"tmdb": 7}}}]`, at, at)
+		case "/calendars/all/movies": // whole, with a day that is over
+			fmt.Fprintf(w, `[{"released": "2001-01-01", "movie": {"ids": {"tmdb": 1}}}`)
+			for id := range 3 {
+				fmt.Fprintf(w, `, {"released": %q, "movie": {"ids": {"tmdb": %d}}}`, now.AddDate(0, 0, id).Format(time.DateOnly), id+2)
+			}
+			fmt.Fprint(w, "]")
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	p := getCalendar(t, "/api/trakt/shows/calendars/all?page=2")
+	if len(p.Items) != 2 || p.TotalPages != 3 || p.Page != 2 {
+		t.Fatalf("shows = %+v", p)
+	}
+	if i := p.Items[1]; i.Item.Title != "s7" || *i.Season != 2 || *i.Episode != 6 || i.Title != nil || i.Date.String() != now.Format(time.DateOnly) {
+		t.Errorf("episode = %+v", i)
+	}
+
+	p = getCalendar(t, "/api/trakt/movies/calendars/all")
+	if len(p.Items) != 2 || p.TotalPages != 2 || p.Items[0].Item.TmdbId != 2 || p.Items[0].Season != nil {
+		t.Errorf("movies = %+v", p)
+	}
+	if p = getCalendar(t, "/api/trakt/movies/calendars/all?page=2"); len(p.Items) != 1 || p.Items[0].Item.TmdbId != 4 {
+		t.Errorf("movies, second page = %+v", p)
+	}
+
+	// The account's own calendars need Trakt itself, not just any tracker.
+	useTracker(t, fakeTracker{authorized: true})
+	if w := do(newEngine(), request{path: "/api/trakt/movies/calendars/my"}); w.Code != http.StatusConflict {
+		t.Errorf("my calendar with another tracker: status %d: %s", w.Code, w.Body)
+	}
+}
+
 // fakeTracker has a watchlist and progress, but no collection or custom lists.
 type fakeTracker struct{ authorized bool }
 

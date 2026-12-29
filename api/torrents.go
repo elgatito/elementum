@@ -130,22 +130,8 @@ func AssignTorrent(s *bittorrent.Service) gin.HandlerFunc {
 
 		log.Infof("AssignTorrent %s to tmdbID %s", torrentID, tmdbID)
 
-		// make old torrent disappear from "found in active torrents" dialog in runtime
 		tmdbInt, _ := strconv.Atoi(tmdbID)
-		var ti database.TorrentAssignItem
-		if err := database.GetStormDB().One("TmdbID", tmdbInt, &ti); err == nil {
-			// check that old torrent is not equal to chosen torrent
-			oldInfoHash := ti.InfoHash
-			if oldInfoHash != infoHash {
-				oldTorrent := s.GetTorrentByHash(oldInfoHash)
-				if oldTorrent != nil {
-					oldTorrent.DBItem.ID = 0
-					oldTorrent.DBItem.ShowID = 0
-				}
-			}
-		}
-
-		database.GetStorm().AddTorrentLink(tmdbID, infoHash, metadata, false)
+		s.LinkTorrent(tmdbInt, infoHash, metadata)
 
 		// TODO: if we will pass media type and season/episode number to this func, then we also can
 		// update torrent's DBItem in queue so it will be used in "found in active torrents" dialog in runtime
@@ -525,8 +511,10 @@ func AddTorrent(s *bittorrent.Service) gin.HandlerFunc {
 			}
 		}
 
-		// Create initial BTItem entry
-		database.GetStorm().UpdateBTItem(t.InfoHash(), 0, "", []string{}, t.Name(), 0, 0, 0)
+		// Create initial BTItem entry, unless the torrent is here already, with the movie or episode it is for
+		if database.GetStorm().GetBTItem(t.InfoHash()) == nil {
+			database.GetStorm().UpdateBTItem(t.InfoHash(), 0, "", []string{}, t.Name(), 0, 0, 0)
+		}
 
 		torrentsLog.Infof("Downloading %s", uri)
 		if allFiles == "1" {

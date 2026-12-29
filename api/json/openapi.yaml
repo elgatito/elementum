@@ -292,6 +292,66 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
 
+  /search/{media}/advanced:
+    get:
+      tags: [search]
+      operationId: advancedSearch
+      summary: TMDB movies or shows that match all the filters
+      parameters:
+        - $ref: "#/components/parameters/MediaParam"
+        - name: title
+          in: query
+          description: Only the first 100 titles TMDB finds are filtered.
+          schema: { type: string, example: "dead" }
+        - name: year
+          in: query
+          description: "A year or a range: `2010`, `2000-2010`, `2010-` or `-2010`."
+          schema: { type: string, example: "2000-2010" }
+        - name: genre
+          in: query
+          description: All of them; ids as in `listMovieGenres` and `listShowGenres`.
+          schema: { type: array, items: { type: integer, minimum: 1 } }
+        - name: country
+          in: query
+          description: Any of them; values as in `getSearchFilters`.
+          schema: { type: array, items: { type: string, pattern: "^[A-Z]{2}$" } }
+        - name: language
+          in: query
+          description: Any of them; values as in `getSearchFilters`.
+          schema: { type: array, items: { type: string, pattern: "^[a-z]{2}$" } }
+        - name: cast
+          in: query
+          description: All of them; ids as in `searchPeople`. Movies only, TMDB can't filter shows by it.
+          schema: { type: array, items: { type: integer, minimum: 1 } }
+        - name: sort
+          in: query
+          schema: { $ref: "#/components/schemas/SearchSort" }
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/LangParam"
+      responses:
+        "200": { $ref: "#/components/responses/MediaItemPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /search/filters:
+    get:
+      tags: [search]
+      operationId: getSearchFilters
+      summary: Countries and languages for the advanced search
+      parameters:
+        - $ref: "#/components/parameters/LangParam"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SearchFilters" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
   /library/movies:
     get:
       tags: [library]
@@ -445,6 +505,33 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/MediaItemPage" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /trakt/{media}/calendars/{calendar}:
+    get:
+      tags: [trakt]
+      operationId: listTraktCalendar
+      summary: What Trakt's calendar has for the next days
+      description: |
+        `my_*` holds what the linked Trakt account follows, `all_*` needs no account. The page size is Elementum's
+        "results per page" setting.
+      parameters:
+        - $ref: "#/components/parameters/MediaParam"
+        - name: calendar
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/TraktCalendarName" }
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LangParam"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CalendarPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/TrackerUnavailable" }
         default: { $ref: "#/components/responses/Error" }
 
   /tracker/{media}/watchlist:
@@ -944,6 +1031,40 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         default: { $ref: "#/components/responses/Error" }
 
+  /torrents/{info_hash}/recheck:
+    post:
+      tags: [torrents]
+      operationId: recheckTorrent
+      summary: Check the downloaded files of a torrent again
+      parameters:
+        - $ref: "#/components/parameters/InfoHashParam"
+      responses:
+        "204": { description: Started }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /torrents/{info_hash}/item:
+    put:
+      tags: [torrents]
+      operationId: assignTorrent
+      summary: Tell Elementum what a torrent is for
+      description: Playing that movie, season or episode then uses this torrent instead of searching.
+      parameters:
+        - $ref: "#/components/parameters/InfoHashParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TorrentItem" }
+      responses:
+        "204": { description: Assigned }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
+
   /torrents/{info_hash}:
     delete:
       tags: [torrents]
@@ -1103,6 +1224,29 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /people:
+    get:
+      tags: [people]
+      operationId: searchPeople
+      summary: People by name, most popular first
+      parameters:
+        - name: query
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, example: "keanu" }
+        - $ref: "#/components/parameters/LangParam"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PersonName" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
 
   /people/{tmdb_id}:
@@ -1726,16 +1870,54 @@ components:
     MovieListName:
       type: string
       description: |
-        `now_playing` = recently released, `by_genre` = popular in `genre` (optionally in `year`).
-      enum: [popular, trending, top_rated, now_playing, upcoming, by_genre]
+        `now_playing` = recently released, `by_genre` = popular in `genre` (optionally in `year`), `random` = one page of
+        popular movies, others on each call.
+      enum: [popular, trending, top_rated, now_playing, upcoming, by_genre, most_voted, imdb_top250, random]
     ShowListName:
       type: string
       description: |
-        `on_the_air` = shows with episodes aired in the last days, `by_genre` = popular in `genre` (optionally in `year`).
-      enum: [popular, trending, top_rated, on_the_air, by_genre]
+        `on_the_air` = shows with episodes aired in the last days, `by_genre` = popular in `genre` (optionally in `year`),
+        `random` = one page of popular shows, others on each call.
+      enum: [popular, trending, top_rated, on_the_air, by_genre, most_voted, random]
     TraktChartName:
       type: string
       enum: [trending, popular, anticipated, watched, played]
+    TraktCalendarName:
+      type: string
+      description: |
+        `new` = first episodes of shows, `premieres` = first episodes of seasons (shows only); `releases` = on disc (movies only).
+      enum: [my, my_new, my_premieres, my_releases, all, all_new, all_premieres, all_releases]
+    CalendarItem:
+      type: object
+      required: [date, item]
+      properties:
+        date: { type: string, format: date, description: In Elementum's time zone. }
+        item: { $ref: "#/components/schemas/MediaItem" }
+        season: { type: integer, description: Shows only. }
+        episode: { type: integer, description: Shows only. }
+        title: { type: string, description: "Of the episode, when known." }
+    CalendarPage:
+      type: object
+      required: [items, page, total_pages]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/CalendarItem" } }
+        page: { type: integer, minimum: 1, example: 1 }
+        total_pages: { type: integer, minimum: 0, example: 1 }
+    SearchSort:
+      type: string
+      enum: [popularity, rating, votes, newest, oldest, title]
+    SearchFilters:
+      type: object
+      required: [countries, languages]
+      properties:
+        countries: { type: array, items: { $ref: "#/components/schemas/SearchFilterOption" } }
+        languages: { type: array, items: { $ref: "#/components/schemas/SearchFilterOption" } }
+    SearchFilterOption:
+      type: object
+      required: [value, name]
+      properties:
+        value: { type: string, example: US }
+        name: { type: string, example: United States }
     SearchType:
       type: string
       enum: [movie, show]
@@ -2285,6 +2467,14 @@ components:
         season: { type: integer, description: Episodes only; 0 is specials. }
         episode: { type: integer, description: "Episodes only, when known." }
         has_player: { type: boolean, description: A Kodi or API player is attached. }
+    TorrentItem:
+      type: object
+      required: [media_type, tmdb_id]
+      properties:
+        media_type: { type: string, enum: [movie, episode] }
+        tmdb_id: { type: integer, minimum: 1, description: Of the movie or the show. }
+        season: { type: integer, minimum: 0, description: "Required for an episode; 0 is specials." }
+        episode: { type: integer, minimum: 1, description: The whole season when left out. }
     TorrentState:
       type: string
       enum: [queued, checking, finding, downloading, finished, seeding, allocating, stalled, paused, buffering, playing]
@@ -2301,6 +2491,12 @@ components:
         deathday: { type: string, format: date, nullable: true }
         place_of_birth: { type: string, nullable: true }
         known_for_department: { type: string, nullable: true, example: Acting }
+    PersonName:
+      type: object
+      required: [tmdb_id, name]
+      properties:
+        tmdb_id: { type: integer, example: 6384 }
+        name: { type: string, example: Keanu Reeves }
     PersonCredits:
       type: object
       required: [movies, shows]

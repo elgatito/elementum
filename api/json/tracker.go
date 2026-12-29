@@ -6,9 +6,11 @@ import (
 	"regexp"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/tracker"
@@ -135,6 +137,127 @@ func (Server) ListTraktChart(c *gin.Context, media MediaParam, list TraktChartNa
 		return
 	}
 	c.JSON(http.StatusOK, listPage(mediaItems(refs, movies, lang), total, page, limit))
+}
+
+// traktCalendar is one of Trakt's calendars, as in Kodi.
+type traktCalendar struct {
+	path, activity string // activity is set for the account's own: the name its changes are kept under, shared with the Kodi view
+}
+
+var traktCalendars = map[MediaKind]map[TraktCalendarName]traktCalendar{
+	MediaKindMovies: {
+		TraktCalendarNameMy: {"my/movies", "MyMovies"}, TraktCalendarNameMyReleases: {"my/dvd", "MyReleases"},
+		TraktCalendarNameAll: {"all/movies", ""}, TraktCalendarNameAllReleases: {"all/dvd", ""},
+	},
+	MediaKindShows: {
+		TraktCalendarNameMy: {"my/shows", "MyShows"}, TraktCalendarNameMyNew: {"my/shows/new", "MyNewShows"}, TraktCalendarNameMyPremieres: {"my/shows/premieres", "MyPremieres"},
+		TraktCalendarNameAll: {"all/shows", ""}, TraktCalendarNameAllNew: {"all/shows/new", ""}, TraktCalendarNameAllPremieres: {"all/shows/premieres", ""},
+	},
+}
+
+// calendarEntry is an entry of a calendar before its movie or show is looked up.
+type calendarEntry struct {
+	ref  ref
+	item CalendarItem
+}
+
+func (Server) ListTraktCalendar(c *gin.Context, media MediaParam, name TraktCalendarName, p ListTraktCalendarParams) {
+	page, _, lang, f := args(p.Page, nil, p.Lang, media, name)
+	cal, known := traktCalendars[media][name]
+	switch {
+	case f != nil:
+	case !known:
+		f = bad("no such calendar for " + string(media))
+	case cal.activity != "" && !tracker.IsActive("trakt"):
+		f = notLinked
+	}
+	if f != nil {
+		fail(c, f)
+		return
+	}
+	limit := max(config.Get().ResultsPerPage, 1) // what the trakt package asks for
+	entries, total, err := calendarEntries(media, cal, page)
+	if err != nil {
+		log.Warningf("Trakt calendar %s failed: %v", cal.path, err)
+		fail(c, trackerDown)
+		return
+	}
+	if len(entries) > limit || total < len(entries) { // Trakt sent the whole calendar, not a page of it
+		total = len(entries)
+		entries = window(entries, page, limit)
+	}
+
+	refs := make([]ref, 0, len(entries))
+	for _, e := range entries {
+		refs = append(refs, e.ref)
+	}
+	movies := media == MediaKindMovies
+	byID := map[int]MediaItem{}
+	for _, i := range mediaItems(refs, movies, lang) {
+		byID[i.TmdbId] = i
+	}
+	out := CalendarPage{Items: []CalendarItem{}, Page: page}
+	out.TotalPages, _ = pageTotals(total, page, limit)
+	for _, e := range entries {
+		if item, ok := byID[tmdbID(e.ref, movies)]; ok {
+			e.item.Item = item
+			out.Items = append(out.Items, e.item)
+		}
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// calendarEntries fetches a page of a calendar without the entries of the days before today, which a cached answer may still have.
+func calendarEntries(media MediaKind, cal traktCalendar, page int) (entries []calendarEntry, total int, err error) {
+	refresh := false
+	if cal.activity != "" {
+		a, err := trakt.GetActivities(cal.activity)
+		if media == MediaKindMovies {
+			refresh = err != nil || a.MoviesWatchlisted() || a.MoviesCollected()
+		} else {
+			refresh = err != nil || a.ShowsWatchlisted() || a.EpisodesWatchlisted() || a.EpisodesCollected() || a.EpisodesWatched()
+		}
+	}
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	add := func(ids *trakt.IDs, day time.Time, item CalendarItem) {
+		if day = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC); ids != nil && !day.Before(today) {
+			item.Date.Time = day
+			entries = append(entries, calendarEntry{ref{ids.TMDB, ids.IMDB}, item})
+		}
+	}
+	if media == MediaKindMovies {
+		expire := cache.TraktMoviesCalendarAllExpire
+		if cal.activity != "" {
+			expire = cache.TraktMoviesCalendarMyExpire
+		}
+		var movies []*trakt.CalendarMovie
+		movies, total, err = trakt.CalendarMovies(cal.path, strconv.Itoa(page), expire, refresh)
+		for _, m := range movies {
+			if m == nil || m.Movie == nil {
+				continue
+			}
+			if day, err := time.Parse(time.DateOnly, m.Released); err == nil {
+				add(m.Movie.IDs, day, CalendarItem{})
+			}
+		}
+		return
+	}
+	expire := cache.TraktShowsCalendarAllExpire
+	if cal.activity != "" {
+		expire = cache.TraktShowsCalendarMyExpire
+	}
+	var shows []*trakt.CalendarShow
+	shows, total, err = trakt.CalendarShows(cal.path, strconv.Itoa(page), expire, refresh)
+	for _, s := range shows {
+		if s == nil || s.Show == nil || s.Episode == nil {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, s.FirstAired); err == nil {
+			add(s.Show.IDs, at.Local(), CalendarItem{Season: ptr(s.Episode.Season), Episode: ptr(s.Episode.Number), Title: optional(s.Episode.Title)})
+		}
+	}
+	return
 }
 
 // trackerList answers a page of a watchlist, collection or custom list of the linked tracker.

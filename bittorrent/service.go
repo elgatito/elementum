@@ -1929,6 +1929,19 @@ func (s *Service) HasTorrentByID(tmdbID int) *Torrent {
 	return nil
 }
 
+// LinkTorrent makes playback of a TMDB movie, season or episode use this torrent, and takes the item from the
+// active torrent that had it.
+func (s *Service) LinkTorrent(tmdbID int, infoHash string, metadata []byte) {
+	var link database.TorrentAssignItem
+	if err := database.GetStormDB().One("TmdbID", tmdbID, &link); err == nil && link.InfoHash != infoHash {
+		if old := s.GetTorrentByHash(link.InfoHash); old != nil && old.DBItem != nil {
+			old.DBItem.ID = 0
+			old.DBItem.ShowID = 0
+		}
+	}
+	database.GetStorm().AddTorrentLink(strconv.Itoa(tmdbID), infoHash, metadata, false)
+}
+
 // HasTorrentByQuery checks whether there is active torrent with searches query
 func (s *Service) HasTorrentByQuery(query string) *Torrent {
 	s.mu.Lock()

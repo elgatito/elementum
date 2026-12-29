@@ -10,7 +10,9 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/elgatito/elementum/bittorrent"
+	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
+	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/ui"
 )
 
@@ -140,6 +142,84 @@ func (Server) ResumeTorrent(c *gin.Context, hash InfoHashParam) {
 		}
 		t.Resume()
 	})
+}
+
+func (Server) RecheckTorrent(c *gin.Context, hash InfoHashParam) {
+	torrentAction(c, hash, (*bittorrent.Torrent).ForceRecheck)
+}
+
+// AssignTorrent also changes what the torrent is known to be for, which its files are played, listed and moved by.
+func (Server) AssignTorrent(c *gin.Context, hash InfoHashParam) {
+	b := body[TorrentItem](c)
+	if b == nil {
+		return
+	}
+	episode := b.MediaType == TorrentItemMediaTypeEpisode
+	f := checkParams(nil, nil, b.MediaType)
+	switch {
+	case f != nil:
+	case b.TmdbId < 1:
+		f = bad("tmdb_id must be 1 or more")
+	case episode && (b.Season == nil || *b.Season < 0):
+		f = bad("season is required for an episode")
+	case episode && b.Episode != nil && *b.Episode < 1:
+		f = bad("episode must be 1 or more")
+	}
+	var t *bittorrent.Torrent
+	if f == nil {
+		t, f = findTorrent(hash)
+	}
+	if f != nil {
+		fail(c, f)
+		return
+	}
+	if !t.HasMetadata() { // nothing to keep for playing it later
+		fail(c, bad("the torrent has no metadata yet"))
+		return
+	}
+	id, item := assignedItem(b)
+	if id == 0 {
+		fail(c, tmdbNotFound)
+		return
+	}
+	hash = t.InfoHash()
+	sessions.bts.LinkTorrent(id, hash, t.GetMetadata())
+	var files []string
+	query := ""
+	if old := database.GetStorm().GetBTItem(hash); old != nil {
+		files, query = old.Files, old.Query
+	}
+	if err := database.GetStorm().UpdateBTItem(hash, id, item.Type, files, query, item.ShowID, item.Season, item.Episode); err != nil {
+		log.Errorf("Could not assign torrent %s: %s", hash, err)
+		fail(c, failed(http.StatusInternalServerError, ErrorCodeInternalError, "could not save"))
+		return
+	}
+	t.FetchDBItem()
+	c.Status(http.StatusNoContent)
+}
+
+// assignedItem looks up the TMDB id of the movie, season or episode; 0 when there is none.
+func assignedItem(b *TorrentItem) (id int, item database.BTItem) {
+	lang := config.Get().Language
+	item.Type = string(b.MediaType)
+	switch {
+	case b.MediaType == TorrentItemMediaTypeMovie:
+		if m := tmdb.GetMovie(b.TmdbId, lang); m != nil {
+			id = m.ID
+		}
+		return
+	case b.Episode == nil:
+		if s := tmdb.GetSeason(b.TmdbId, *b.Season, lang, 0, false); s != nil {
+			id = s.ID
+		}
+	default:
+		if e := tmdb.GetEpisode(b.TmdbId, *b.Season, *b.Episode, lang); e != nil {
+			id = e.ID
+		}
+		item.Episode = *b.Episode
+	}
+	item.ShowID, item.Season = b.TmdbId, *b.Season
+	return
 }
 
 // PauseAllTorrents pauses the whole session, as Kodi's "pause all" does; a torrent's own state is kept.

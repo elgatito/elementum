@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -338,8 +337,7 @@ func PopularShows(ctx *gin.Context) {
 func RandomShows(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	shows, _ := tmdb.PopularShows(tmdb.DiscoverFilters{}, config.Get().Language, randomPage(), config.Get().ResultsPerPage)
-	rand.Shuffle(len(shows), func(i, j int) { shows[i], shows[j] = shows[j], shows[i] })
+	shows, _ := tmdb.RandomShows(config.Get().Language, config.Get().ResultsPerPage)
 	renderShows(ctx, shows, -1, len(shows), false)
 }
 

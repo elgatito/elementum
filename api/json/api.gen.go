@@ -187,8 +187,11 @@ func (e MediaType) Valid() bool {
 // Defines values for MovieListName.
 const (
 	MovieListNameByGenre    MovieListName = "by_genre"
+	MovieListNameImdbTop250 MovieListName = "imdb_top250"
+	MovieListNameMostVoted  MovieListName = "most_voted"
 	MovieListNameNowPlaying MovieListName = "now_playing"
 	MovieListNamePopular    MovieListName = "popular"
+	MovieListNameRandom     MovieListName = "random"
 	MovieListNameTopRated   MovieListName = "top_rated"
 	MovieListNameTrending   MovieListName = "trending"
 	MovieListNameUpcoming   MovieListName = "upcoming"
@@ -199,9 +202,15 @@ func (e MovieListName) Valid() bool {
 	switch e {
 	case MovieListNameByGenre:
 		return true
+	case MovieListNameImdbTop250:
+		return true
+	case MovieListNameMostVoted:
+		return true
 	case MovieListNameNowPlaying:
 		return true
 	case MovieListNamePopular:
+		return true
+	case MovieListNameRandom:
 		return true
 	case MovieListNameTopRated:
 		return true
@@ -283,6 +292,36 @@ func (e ProviderContains) Valid() bool {
 	}
 }
 
+// Defines values for SearchSort.
+const (
+	SearchSortNewest     SearchSort = "newest"
+	SearchSortOldest     SearchSort = "oldest"
+	SearchSortPopularity SearchSort = "popularity"
+	SearchSortRating     SearchSort = "rating"
+	SearchSortTitle      SearchSort = "title"
+	SearchSortVotes      SearchSort = "votes"
+)
+
+// Valid indicates whether the value is a known member of the SearchSort enum.
+func (e SearchSort) Valid() bool {
+	switch e {
+	case SearchSortNewest:
+		return true
+	case SearchSortOldest:
+		return true
+	case SearchSortPopularity:
+		return true
+	case SearchSortRating:
+		return true
+	case SearchSortTitle:
+		return true
+	case SearchSortVotes:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SearchType.
 const (
 	SearchTypeMovie SearchType = "movie"
@@ -321,11 +360,13 @@ func (e SettingsSource) Valid() bool {
 
 // Defines values for ShowListName.
 const (
-	ShowListNameByGenre  ShowListName = "by_genre"
-	ShowListNameOnTheAir ShowListName = "on_the_air"
-	ShowListNamePopular  ShowListName = "popular"
-	ShowListNameTopRated ShowListName = "top_rated"
-	ShowListNameTrending ShowListName = "trending"
+	ShowListNameByGenre   ShowListName = "by_genre"
+	ShowListNameMostVoted ShowListName = "most_voted"
+	ShowListNameOnTheAir  ShowListName = "on_the_air"
+	ShowListNamePopular   ShowListName = "popular"
+	ShowListNameRandom    ShowListName = "random"
+	ShowListNameTopRated  ShowListName = "top_rated"
+	ShowListNameTrending  ShowListName = "trending"
 )
 
 // Valid indicates whether the value is a known member of the ShowListName enum.
@@ -333,9 +374,13 @@ func (e ShowListName) Valid() bool {
 	switch e {
 	case ShowListNameByGenre:
 		return true
+	case ShowListNameMostVoted:
+		return true
 	case ShowListNameOnTheAir:
 		return true
 	case ShowListNamePopular:
+		return true
+	case ShowListNameRandom:
 		return true
 	case ShowListNameTopRated:
 		return true
@@ -502,6 +547,24 @@ func (e TorrentMediaType) Valid() bool {
 	}
 }
 
+// Defines values for TorrentItemMediaType.
+const (
+	TorrentItemMediaTypeEpisode TorrentItemMediaType = "episode"
+	TorrentItemMediaTypeMovie   TorrentItemMediaType = "movie"
+)
+
+// Valid indicates whether the value is a known member of the TorrentItemMediaType enum.
+func (e TorrentItemMediaType) Valid() bool {
+	switch e {
+	case TorrentItemMediaTypeEpisode:
+		return true
+	case TorrentItemMediaTypeMovie:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TorrentState.
 const (
 	TorrentStateAllocating  TorrentState = "allocating"
@@ -541,6 +604,42 @@ func (e TorrentState) Valid() bool {
 	case TorrentStateSeeding:
 		return true
 	case TorrentStateStalled:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TraktCalendarName.
+const (
+	TraktCalendarNameAll          TraktCalendarName = "all"
+	TraktCalendarNameAllNew       TraktCalendarName = "all_new"
+	TraktCalendarNameAllPremieres TraktCalendarName = "all_premieres"
+	TraktCalendarNameAllReleases  TraktCalendarName = "all_releases"
+	TraktCalendarNameMy           TraktCalendarName = "my"
+	TraktCalendarNameMyNew        TraktCalendarName = "my_new"
+	TraktCalendarNameMyPremieres  TraktCalendarName = "my_premieres"
+	TraktCalendarNameMyReleases   TraktCalendarName = "my_releases"
+)
+
+// Valid indicates whether the value is a known member of the TraktCalendarName enum.
+func (e TraktCalendarName) Valid() bool {
+	switch e {
+	case TraktCalendarNameAll:
+		return true
+	case TraktCalendarNameAllNew:
+		return true
+	case TraktCalendarNameAllPremieres:
+		return true
+	case TraktCalendarNameAllReleases:
+		return true
+	case TraktCalendarNameMy:
+		return true
+	case TraktCalendarNameMyNew:
+		return true
+	case TraktCalendarNameMyPremieres:
+		return true
+	case TraktCalendarNameMyReleases:
 		return true
 	default:
 		return false
@@ -655,6 +754,33 @@ type AppLanguage struct {
 	//
 	// Example: de-DE
 	Language string `json:"language"`
+}
+
+// CalendarItem defines model for CalendarItem.
+type CalendarItem struct {
+	// Date In Elementum's time zone.
+	Date openapi_types.Date `json:"date"`
+
+	// Episode Shows only.
+	Episode *int      `json:"episode,omitempty"`
+	Item    MediaItem `json:"item"`
+
+	// Season Shows only.
+	Season *int `json:"season,omitempty"`
+
+	// Title Of the episode, when known.
+	Title *string `json:"title,omitempty"`
+}
+
+// CalendarPage defines model for CalendarPage.
+type CalendarPage struct {
+	Items []CalendarItem `json:"items"`
+
+	// Page Example: 1
+	Page int `json:"page"`
+
+	// TotalPages Example: 1
+	TotalPages int `json:"total_pages"`
 }
 
 // CastMember defines model for CastMember.
@@ -1097,7 +1223,8 @@ type MovieDetails struct {
 	Year *int `json:"year"`
 }
 
-// MovieListName `now_playing` = recently released, `by_genre` = popular in `genre` (optionally in `year`).
+// MovieListName `now_playing` = recently released, `by_genre` = popular in `genre` (optionally in `year`), `random` = one page of
+// popular movies, others on each call.
 type MovieListName string
 
 // NextEpisode defines model for NextEpisode.
@@ -1167,6 +1294,15 @@ type Person struct {
 type PersonCredits struct {
 	Movies []MediaItem `json:"movies"`
 	Shows  []MediaItem `json:"shows"`
+}
+
+// PersonName defines model for PersonName.
+type PersonName struct {
+	// Name Example: Keanu Reeves
+	Name string `json:"name"`
+
+	// TmdbId Example: 6384
+	TmdbId int `json:"tmdb_id"`
 }
 
 // PlaybackFile defines model for PlaybackFile.
@@ -1351,6 +1487,24 @@ type ProviderSettings struct {
 	Username  *string `json:"username,omitempty"`
 }
 
+// SearchFilterOption defines model for SearchFilterOption.
+type SearchFilterOption struct {
+	// Name Example: United States
+	Name string `json:"name"`
+
+	// Value Example: US
+	Value string `json:"value"`
+}
+
+// SearchFilters defines model for SearchFilters.
+type SearchFilters struct {
+	Countries []SearchFilterOption `json:"countries"`
+	Languages []SearchFilterOption `json:"languages"`
+}
+
+// SearchSort defines model for SearchSort.
+type SearchSort string
+
 // SearchType defines model for SearchType.
 type SearchType string
 
@@ -1532,7 +1686,8 @@ type ShowDetails struct {
 	Year *int `json:"year"`
 }
 
-// ShowListName `on_the_air` = shows with episodes aired in the last days, `by_genre` = popular in `genre` (optionally in `year`).
+// ShowListName `on_the_air` = shows with episodes aired in the last days, `by_genre` = popular in `genre` (optionally in `year`),
+// `random` = one page of popular shows, others on each call.
 type ShowListName string
 
 // Stream defines model for Stream.
@@ -1718,6 +1873,22 @@ type TorrentFiles struct {
 	Switchable bool `json:"switchable"`
 }
 
+// TorrentItem defines model for TorrentItem.
+type TorrentItem struct {
+	// Episode The whole season when left out.
+	Episode   *int                 `json:"episode,omitempty"`
+	MediaType TorrentItemMediaType `json:"media_type"`
+
+	// Season Required for an episode; 0 is specials.
+	Season *int `json:"season,omitempty"`
+
+	// TmdbId Of the movie or the show.
+	TmdbId int `json:"tmdb_id"`
+}
+
+// TorrentItemMediaType defines model for TorrentItem.MediaType.
+type TorrentItemMediaType string
+
 // TorrentState defines model for TorrentState.
 type TorrentState string
 
@@ -1767,6 +1938,9 @@ type TrackerList struct {
 	// Name Example: Weekend picks
 	Name string `json:"name"`
 }
+
+// TraktCalendarName `new` = first episodes of shows, `premieres` = first episodes of seasons (shows only); `releases` = on disc (movies only).
+type TraktCalendarName string
 
 // TraktChartName defines model for TraktChartName.
 type TraktChartName string
@@ -2101,6 +2275,16 @@ type ListMovieStreamsParams struct {
 	ClientId *ClientIdParam `form:"client_id,omitempty" json:"client_id,omitempty"`
 }
 
+// SearchPeopleParams defines parameters for SearchPeople.
+type SearchPeopleParams struct {
+	Query string `form:"query" json:"query"`
+
+	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
+	// Images, logos and videos are also requested in this language first, then Elementum's second
+	// language, English, and no language.
+	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+}
+
 // GetPersonParams defines parameters for GetPerson.
 type GetPersonParams struct {
 	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
@@ -2148,6 +2332,45 @@ type SearchParams struct {
 	Query string     `form:"query" json:"query"`
 	Type  SearchType `form:"type" json:"type"`
 	Page  *PageParam `form:"page,omitempty" json:"page,omitempty"`
+
+	// Limit Page size. Defaults to Elementum's `results_per_page` setting.
+	Limit *LimitParam `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
+	// Images, logos and videos are also requested in this language first, then Elementum's second
+	// language, English, and no language.
+	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+}
+
+// GetSearchFiltersParams defines parameters for GetSearchFilters.
+type GetSearchFiltersParams struct {
+	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
+	// Images, logos and videos are also requested in this language first, then Elementum's second
+	// language, English, and no language.
+	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+}
+
+// AdvancedSearchParams defines parameters for AdvancedSearch.
+type AdvancedSearchParams struct {
+	// Title Only the first 100 titles TMDB finds are filtered.
+	Title *string `form:"title,omitempty" json:"title,omitempty"`
+
+	// Year A year or a range: `2010`, `2000-2010`, `2010-` or `-2010`.
+	Year *string `form:"year,omitempty" json:"year,omitempty"`
+
+	// Genre All of them; ids as in `listMovieGenres` and `listShowGenres`.
+	Genre *[]int `form:"genre,omitempty" json:"genre,omitempty"`
+
+	// Country Any of them; values as in `getSearchFilters`.
+	Country *[]string `form:"country,omitempty" json:"country,omitempty"`
+
+	// Language Any of them; values as in `getSearchFilters`.
+	Language *[]string `form:"language,omitempty" json:"language,omitempty"`
+
+	// Cast All of them; ids as in `searchPeople`. Movies only, TMDB can't filter shows by it.
+	Cast *[]int      `form:"cast,omitempty" json:"cast,omitempty"`
+	Sort *SearchSort `form:"sort,omitempty" json:"sort,omitempty"`
+	Page *PageParam  `form:"page,omitempty" json:"page,omitempty"`
 
 	// Limit Page size. Defaults to Elementum's `results_per_page` setting.
 	Limit *LimitParam `form:"limit,omitempty" json:"limit,omitempty"`
@@ -2289,6 +2512,16 @@ type ListTrackerWatchlistParams struct {
 	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
 }
 
+// ListTraktCalendarParams defines parameters for ListTraktCalendar.
+type ListTraktCalendarParams struct {
+	Page *PageParam `form:"page,omitempty" json:"page,omitempty"`
+
+	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
+	// Images, logos and videos are also requested in this language first, then Elementum's second
+	// language, English, and no language.
+	Lang *LangParam `form:"lang,omitempty" json:"lang,omitempty"`
+}
+
 // ListTraktChartParams defines parameters for ListTraktChart.
 type ListTraktChartParams struct {
 	Page *PageParam `form:"page,omitempty" json:"page,omitempty"`
@@ -2345,6 +2578,9 @@ type SetAppLanguageJSONRequestBody = AppLanguage
 
 // SetTorrentFileJSONRequestBody defines body for SetTorrentFile for application/json ContentType.
 type SetTorrentFileJSONRequestBody = TorrentFileChange
+
+// AssignTorrentJSONRequestBody defines body for AssignTorrent for application/json ContentType.
+type AssignTorrentJSONRequestBody = TorrentItem
 
 // AnswerUiRequestJSONRequestBody defines body for AnswerUiRequest for application/json ContentType.
 type AnswerUiRequestJSONRequestBody = UIAnswer
@@ -2405,6 +2641,9 @@ type ServerInterface interface {
 	// ListMovieStreams Search providers for a movie
 	// (GET /movies/{tmdb_id}/streams)
 	ListMovieStreams(c *gin.Context, tmdbId TmdbIdParam, params ListMovieStreamsParams)
+	// SearchPeople People by name, most popular first
+	// (GET /people)
+	SearchPeople(c *gin.Context, params SearchPeopleParams)
 	// GetPerson Person details
 	// (GET /people/{tmdb_id})
 	GetPerson(c *gin.Context, tmdbId TmdbIdParam, params GetPersonParams)
@@ -2450,6 +2689,12 @@ type ServerInterface interface {
 	// Search Search TMDB movies or shows
 	// (GET /search)
 	Search(c *gin.Context, params SearchParams)
+	// GetSearchFilters Countries and languages for the advanced search
+	// (GET /search/filters)
+	GetSearchFilters(c *gin.Context, params GetSearchFiltersParams)
+	// AdvancedSearch TMDB movies or shows that match all the filters
+	// (GET /search/{media}/advanced)
+	AdvancedSearch(c *gin.Context, media MediaParam, params AdvancedSearchParams)
 	// GetSettings Elementum's settings, by category, with their current values
 	// (GET /settings)
 	GetSettings(c *gin.Context, params GetSettingsParams)
@@ -2504,9 +2749,15 @@ type ServerInterface interface {
 	// SetTorrentFile Download a file or not
 	// (PUT /torrents/{info_hash}/files/{index})
 	SetTorrentFile(c *gin.Context, infoHash InfoHashParam, index int)
+	// AssignTorrent Tell Elementum what a torrent is for
+	// (PUT /torrents/{info_hash}/item)
+	AssignTorrent(c *gin.Context, infoHash InfoHashParam)
 	// PauseTorrent Pause a torrent
 	// (POST /torrents/{info_hash}/pause)
 	PauseTorrent(c *gin.Context, infoHash InfoHashParam)
+	// RecheckTorrent Check the downloaded files of a torrent again
+	// (POST /torrents/{info_hash}/recheck)
+	RecheckTorrent(c *gin.Context, infoHash InfoHashParam)
 	// ResumeTorrent Resume a paused torrent
 	// (POST /torrents/{info_hash}/resume)
 	ResumeTorrent(c *gin.Context, infoHash InfoHashParam)
@@ -2540,6 +2791,9 @@ type ServerInterface interface {
 	// AddToWatchlist Add a movie or show to the linked tracker's watchlist
 	// (POST /tracker/{media}/watchlist/{tmdb_id})
 	AddToWatchlist(c *gin.Context, media MediaParam, tmdbId TmdbIdParam)
+	// ListTraktCalendar What Trakt's calendar has for the next days
+	// (GET /trakt/{media}/calendars/{calendar})
+	ListTraktCalendar(c *gin.Context, media MediaParam, calendar TraktCalendarName, params ListTraktCalendarParams)
 	// ListTraktChart Public Trakt chart (no Trakt account needed)
 	// (GET /trakt/{media}/lists/{list})
 	ListTraktChart(c *gin.Context, media MediaParam, list TraktChartName, params ListTraktChartParams)
@@ -3242,6 +3496,41 @@ func (siw *ServerInterfaceWrapper) ListMovieStreams(c *gin.Context) {
 	siw.Handler.ListMovieStreams(c, tmdbId, params)
 }
 
+// SearchPeople operation middleware
+func (siw *ServerInterfaceWrapper) SearchPeople(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SearchPeopleParams
+
+	// ------------- Required query parameter "query" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "query", c.Request.URL.Query(), &params.Query, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter query: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "lang" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "lang", c.Request.URL.Query(), &params.Lang, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lang: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SearchPeople(c, params)
+}
+
 // GetPerson operation middleware
 func (siw *ServerInterfaceWrapper) GetPerson(c *gin.Context) {
 
@@ -3665,6 +3954,141 @@ func (siw *ServerInterfaceWrapper) Search(c *gin.Context) {
 	}
 
 	siw.Handler.Search(c, params)
+}
+
+// GetSearchFilters operation middleware
+func (siw *ServerInterfaceWrapper) GetSearchFilters(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSearchFiltersParams
+
+	// ------------- Optional query parameter "lang" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "lang", c.Request.URL.Query(), &params.Lang, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lang: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetSearchFilters(c, params)
+}
+
+// AdvancedSearch operation middleware
+func (siw *ServerInterfaceWrapper) AdvancedSearch(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "media" -------------
+	var media MediaParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "media", c.Param("media"), &media, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter media: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AdvancedSearchParams
+
+	// ------------- Optional query parameter "title" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "title", c.Request.URL.Query(), &params.Title, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter title: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "year" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "year", c.Request.URL.Query(), &params.Year, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter year: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "genre" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "genre", c.Request.URL.Query(), &params.Genre, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter genre: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "country" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "country", c.Request.URL.Query(), &params.Country, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter country: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "language" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "language", c.Request.URL.Query(), &params.Language, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter language: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "cast" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cast", c.Request.URL.Query(), &params.Cast, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter cast: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", c.Request.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter sort: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "page" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "page", c.Request.URL.Query(), &params.Page, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter page: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", c.Request.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter limit: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "lang" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "lang", c.Request.URL.Query(), &params.Lang, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lang: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AdvancedSearch(c, media, params)
 }
 
 // GetSettings operation middleware
@@ -4211,6 +4635,31 @@ func (siw *ServerInterfaceWrapper) SetTorrentFile(c *gin.Context) {
 	siw.Handler.SetTorrentFile(c, infoHash, index)
 }
 
+// AssignTorrent operation middleware
+func (siw *ServerInterfaceWrapper) AssignTorrent(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "info_hash" -------------
+	var infoHash InfoHashParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "info_hash", c.Param("info_hash"), &infoHash, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter info_hash: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AssignTorrent(c, infoHash)
+}
+
 // PauseTorrent operation middleware
 func (siw *ServerInterfaceWrapper) PauseTorrent(c *gin.Context) {
 
@@ -4234,6 +4683,31 @@ func (siw *ServerInterfaceWrapper) PauseTorrent(c *gin.Context) {
 	}
 
 	siw.Handler.PauseTorrent(c, infoHash)
+}
+
+// RecheckTorrent operation middleware
+func (siw *ServerInterfaceWrapper) RecheckTorrent(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "info_hash" -------------
+	var infoHash InfoHashParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "info_hash", c.Param("info_hash"), &infoHash, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter info_hash: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RecheckTorrent(c, infoHash)
 }
 
 // ResumeTorrent operation middleware
@@ -4630,6 +5104,59 @@ func (siw *ServerInterfaceWrapper) AddToWatchlist(c *gin.Context) {
 	siw.Handler.AddToWatchlist(c, media, tmdbId)
 }
 
+// ListTraktCalendar operation middleware
+func (siw *ServerInterfaceWrapper) ListTraktCalendar(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "media" -------------
+	var media MediaParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "media", c.Param("media"), &media, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter media: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "calendar" -------------
+	var calendar TraktCalendarName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "calendar", c.Param("calendar"), &calendar, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter calendar: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListTraktCalendarParams
+
+	// ------------- Optional query parameter "page" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "page", c.Request.URL.Query(), &params.Page, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter page: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "lang" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "lang", c.Request.URL.Query(), &params.Lang, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lang: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListTraktCalendar(c, media, calendar, params)
+}
+
 // ListTraktChart operation middleware
 func (siw *ServerInterfaceWrapper) ListTraktChart(c *gin.Context) {
 
@@ -4865,6 +5392,8 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/shows/:tmdb_id/seasons/:season", wrapper.GetSeason)
 	router.GET(options.BaseURL+"/shows/:tmdb_id/seasons/:season/episodes/:episode/streams", wrapper.ListEpisodeStreams)
 	router.GET(options.BaseURL+"/search", wrapper.Search)
+	router.GET(options.BaseURL+"/search/:media/advanced", wrapper.AdvancedSearch)
+	router.GET(options.BaseURL+"/search/filters", wrapper.GetSearchFilters)
 	router.GET(options.BaseURL+"/library/movies", wrapper.ListLibraryMovies)
 	router.GET(options.BaseURL+"/library/shows", wrapper.ListLibraryShows)
 	router.GET(options.BaseURL+"/library/:media/filters", wrapper.ListLibraryFilters)
@@ -4873,6 +5402,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.DELETE(options.BaseURL+"/watched/:kind", wrapper.MarkUnwatched)
 	router.POST(options.BaseURL+"/watched/:kind", wrapper.MarkWatched)
 	router.GET(options.BaseURL+"/trakt/:media/lists/:list", wrapper.ListTraktChart)
+	router.GET(options.BaseURL+"/trakt/:media/calendars/:calendar", wrapper.ListTraktCalendar)
 	router.GET(options.BaseURL+"/tracker/:media/watchlist", wrapper.ListTrackerWatchlist)
 	router.GET(options.BaseURL+"/tracker/:media/collection", wrapper.ListTrackerCollection)
 	router.DELETE(options.BaseURL+"/tracker/:media/watchlist/:tmdb_id", wrapper.RemoveFromWatchlist)
@@ -4901,6 +5431,8 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.PUT(options.BaseURL+"/torrents/:info_hash/files/:index", wrapper.SetTorrentFile)
 	router.POST(options.BaseURL+"/torrents/:info_hash/pause", wrapper.PauseTorrent)
 	router.POST(options.BaseURL+"/torrents/:info_hash/resume", wrapper.ResumeTorrent)
+	router.POST(options.BaseURL+"/torrents/:info_hash/recheck", wrapper.RecheckTorrent)
+	router.PUT(options.BaseURL+"/torrents/:info_hash/item", wrapper.AssignTorrent)
 	router.DELETE(options.BaseURL+"/torrents/:info_hash", wrapper.RemoveTorrent)
 	router.GET(options.BaseURL+"/providers", wrapper.ListProviders)
 	router.GET(options.BaseURL+"/providers/options", wrapper.ListProviderOptions)
@@ -4908,6 +5440,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/providers/cookie-sync/gists", wrapper.ListCookieSyncGists)
 	router.POST(options.BaseURL+"/providers/cookie-sync/login", wrapper.StartCookieSyncLogin)
 	router.PUT(options.BaseURL+"/providers/:id", wrapper.UpdateProvider)
+	router.GET(options.BaseURL+"/people", wrapper.SearchPeople)
 	router.GET(options.BaseURL+"/people/:tmdb_id", wrapper.GetPerson)
 	router.GET(options.BaseURL+"/people/:tmdb_id/credits", wrapper.GetPersonCredits)
 	router.GET(options.BaseURL+"/settings", wrapper.GetSettings)

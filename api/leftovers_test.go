@@ -122,6 +122,9 @@ func TestLeftoversFile(t *testing.T) {
 	if w := get("/cmd/leftovers/files/a%20%231.mkv", "bytes=2-4"); w.Code != http.StatusPartialContent || w.Body.String() != "234" {
 		t.Errorf("range request = %d %q", w.Code, w.Body.String())
 	}
+	if w := get("/cmd/leftovers/files/a%20%231.mkv", ""); w.Header().Get("Content-Security-Policy") != "sandbox" {
+		t.Error("a downloaded page would run as one of Elementum's own")
+	}
 	if w := get("/cmd/leftovers/files/..%2fsecret", ""); w.Code == http.StatusOK {
 		t.Errorf("escaped download path: %d %q", w.Code, w.Body.String())
 	}
