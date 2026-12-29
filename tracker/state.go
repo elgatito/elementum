@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/database"
 )
@@ -27,6 +29,9 @@ type ActivityState struct {
 	Current  *Activities
 }
 
+// A page shows several lists at once, and each asks whether it changed: they share one answer.
+var activityCalls singleflight.Group
+
 // GetActivities reads the current activities of p. A non-empty source saves them right away,
 // an empty source (the library sync) saves them only through Save, after the sync succeeded.
 func GetActivities(p Provider, source string) (*ActivityState, error) {
@@ -36,8 +41,8 @@ func GetActivities(p Provider, source string) (*ActivityState, error) {
 	}
 	_ = cache.NewDBStore().Get(s.key, s.Previous)
 
-	var err error
-	s.Current, err = p.LastActivities()
+	current, err, _ := activityCalls.Do(p.ID(), func() (any, error) { return p.LastActivities() })
+	s.Current, _ = current.(*Activities)
 	if err == nil && source != "" {
 		err = s.Save()
 	}

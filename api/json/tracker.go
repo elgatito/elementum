@@ -371,8 +371,13 @@ func (Server) ListTrackerProgress(c *gin.Context, params ListTrackerProgressPara
 			if id == 0 {
 				return
 			}
-			if s := tmdb.GetShow(id, lng); s != nil && s.ID != 0 {
-				ne := nextEpisode(s, tmdb.GetEpisode(id, i.Season, i.Episode, lng), i.Season, i.Episode)
+			var e *tmdb.Episode
+			var episode sync.WaitGroup
+			episode.Go(func() { e = tmdb.ListedEpisode(id, i.Season, i.Episode, lng) })
+			s := tmdb.ListedShow(id, lng)
+			episode.Wait()
+			if s != nil && s.ID != 0 {
+				ne := nextEpisode(s, e, i.Season, i.Episode)
 				found[n] = &ne
 			}
 		})

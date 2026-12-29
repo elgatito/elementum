@@ -158,6 +158,10 @@ func (r *Request) readCache(data []byte) error {
 
 var refreshing sync.Map // cache keys being refreshed in the background
 
+// refreshPause is the time between two background refreshes of an API: a list can have hundreds of expired
+// entries, and the requests somebody waits for need their share of its rate limit.
+const refreshPause = 200 * time.Millisecond
+
 // refresh makes the request again in the background, to replace the stale entry that was returned.
 func (r *Request) refresh() {
 	key := r.CacheKey
@@ -175,6 +179,8 @@ func (r *Request) refresh() {
 	}
 	go func() {
 		defer refreshing.Delete(key)
+		defer locker.Lock("refresh." + string(fresh.API.Ident)).Unlock() // one at a time
+		defer time.Sleep(refreshPause)
 		if err := fresh.Do(); err != nil {
 			log.Warningf("Could not refresh cached %s: %s", fresh.Description, err)
 		}

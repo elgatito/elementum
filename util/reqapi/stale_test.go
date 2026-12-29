@@ -93,6 +93,9 @@ func TestStaleIsReturnedWhileRefreshing(t *testing.T) {
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("waited for the refresh: %s", d)
 	}
+	for s.hits.Load() < 2 && time.Since(start) < 5*time.Second { // a refresh waits for its turn
+		time.Sleep(5 * time.Millisecond)
+	}
 	time.Sleep(50 * time.Millisecond)
 	if n := s.hits.Load(); n != 2 {
 		t.Errorf("%d requests, want the first and one refresh", n)

@@ -585,22 +585,20 @@ func WatchedShowsProgress() (shows []*ProgressShow, err error) {
 		return nil, errAuth
 	}
 
-	defer perf.ScopeTimer()()
-
 	activities, err := GetActivities("WatchedShowsProgress")
-	if activities == nil {
-		return nil, err
-	}
-
-	cacheStore := cache.NewDBStore()
-
 	if err != nil {
 		log.Warningf("Cannot get activities: %s", err)
 		return nil, err
 	}
 
-	// If last watched time was changed - we should get fresh Watched shows list
-	watchedShows, errWatched := WatchedShows(activities.EpisodesWatched())
+	return watchedShowsProgress(activities.EpisodesWatched())
+}
+
+// watchedShowsProgress reads the watched shows again when refresh is set, as an episode was watched since.
+func watchedShowsProgress(refresh bool) (shows []*ProgressShow, err error) {
+	defer perf.ScopeTimer()()
+
+	watchedShows, errWatched := WatchedShows(refresh)
 	if errWatched != nil {
 		log.Errorf("Error getting the watched shows: %v", errWatched)
 		return nil, errWatched
@@ -621,7 +619,6 @@ func WatchedShowsProgress() (shows []*ProgressShow, err error) {
 	for i, show := range watchedShows {
 		go func(idx int, show *WatchedShow) {
 			var watchedProgressShow *WatchedProgressShow
-			var cachedWatchedAt time.Time
 
 			defer func() {
 				watchedProgressShows[idx] = watchedProgressShow
@@ -635,12 +632,6 @@ func WatchedShowsProgress() (shows []*ProgressShow, err error) {
 				wg.Done()
 			}()
 
-			if err := cacheStore.Get(fmt.Sprintf(cache.TraktWatchedShowsProgressWatchedKey, show.Show.IDs.Trakt), &cachedWatchedAt); err == nil && show.LastWatchedAt.Equal(cachedWatchedAt) {
-				if err := cacheStore.Get(fmt.Sprintf(cache.TraktWatchedShowsProgressKey, show.Show.IDs.Trakt), &watchedProgressShow); err == nil {
-					return
-				}
-			}
-
 			endPoint := fmt.Sprintf("shows/%d/progress/watched", show.Show.IDs.Trakt)
 			req := &reqapi.Request{
 				API:         reqapi.TraktAPI,
@@ -649,16 +640,19 @@ func WatchedShowsProgress() (shows []*ProgressShow, err error) {
 				Params:      params,
 				Result:      &watchedProgressShow,
 				Description: "watched progress shows",
+
+				// Watching an episode changes the key, so only a new episode of the show can be missing from an expired entry
+				Cache:       true,
+				CacheKey:    fmt.Sprintf(cache.TraktWatchedShowsProgressKey, show.Show.IDs.Trakt, show.LastWatchedAt.Unix()),
+				CacheExpire: cache.TraktWatchedShowsProgressExpire,
+				CacheStale:  cache.CacheStaleKeep,
+				AllowStale:  true,
 			}
 
 			if err := req.Do(); err != nil {
 				log.Errorf("Error getting endpoint %s for show '%d': %#v", endPoint, show.Show.IDs.Trakt, err)
 				return
 			}
-
-			// Only after a fetch: a write for each of hundreds of shows takes seconds on a slow disk
-			cacheStore.Set(fmt.Sprintf(cache.TraktWatchedShowsProgressKey, show.Show.IDs.Trakt), &watchedProgressShow, cache.TraktWatchedShowsProgressExpire)
-			cacheStore.Set(fmt.Sprintf(cache.TraktWatchedShowsProgressWatchedKey, show.Show.IDs.Trakt), show.LastWatchedAt, cache.TraktWatchedShowsProgressWatchedExpire)
 		}(i, show)
 	}
 	wg.Wait()

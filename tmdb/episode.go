@@ -22,6 +22,15 @@ import (
 
 // GetEpisode ...
 func GetEpisode(showID int, seasonNumber int, episodeNumber int, language string) *Episode {
+	return getEpisode(showID, seasonNumber, episodeNumber, language, false)
+}
+
+// ListedEpisode is GetEpisode for an item of a list: an expired episode is returned at once and refreshed in the background.
+func ListedEpisode(showID int, seasonNumber int, episodeNumber int, language string) *Episode {
+	return getEpisode(showID, seasonNumber, episodeNumber, language, true)
+}
+
+func getEpisode(showID int, seasonNumber int, episodeNumber int, language string, stale bool) *Episode {
 	defer perf.ScopeTimer()()
 
 	var episode *Episode
@@ -42,6 +51,8 @@ func GetEpisode(showID int, seasonNumber int, episodeNumber int, language string
 
 		Cache:       true,
 		CacheExpire: cache.CacheExpireLong,
+		CacheStale:  cache.CacheStaleKeep,
+		AllowStale:  stale,
 	}
 
 	req.Do()
