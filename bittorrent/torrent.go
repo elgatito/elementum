@@ -75,7 +75,6 @@ type Torrent struct {
 	BufferPiecesLength     int64
 	BufferPiecesProgress   map[int]float64
 	MemorySize             int64
-	bufferWatch            bufferWatch
 
 	IsMoveInProgress         atomic.Bool
 	IsMarkedToMove           atomic.Bool
@@ -93,7 +92,7 @@ type Torrent struct {
 	DBItem *database.BTItem
 
 	mu        *sync.Mutex
-	muBuffer  *sync.RWMutex // guards the Buffer* fields and bufferWatch
+	muBuffer  *sync.RWMutex // guards the Buffer* fields
 	muReaders *sync.Mutex
 	muStatus  *sync.Mutex
 	muHandle  *sync.RWMutex
@@ -270,20 +269,17 @@ func (t *Torrent) bufferTickerEvent() {
 		thisProgress := t.GetBufferProgress()
 
 		t.muBuffer.Lock()
+		defer t.muBuffer.Unlock()
 
 		piecesStatus := bytebufferpool.Get()
 		defer bytebufferpool.Put(piecesStatus)
 
 		piecesStatus.WriteString("[")
 		piecesKeys := slices.Sorted(maps.Keys(t.BufferPiecesProgress))
-		missing := []int{}
 
 		for _, k := range piecesKeys {
 			if piecesStatus.Len() > 1 {
 				piecesStatus.WriteString(", ")
-			}
-			if t.BufferPiecesProgress[k] < 1 {
-				missing = append(missing, k)
 			}
 
 			piecesStatus.WriteString(fmt.Sprintf("%d:%d", k, int(t.BufferPiecesProgress[k]*100)))
@@ -312,35 +308,25 @@ func (t *Torrent) bufferTickerEvent() {
 			}
 		}
 
-		urge, reannounce := t.bufferWatch.update(thisProgress, time.Now())
-		t.muBuffer.Unlock()
-
-		if urge && len(missing) > 0 {
-			t.urgeBuffer(missing, reannounce)
+		// The preload of the next file must not outrank the pieces of the file that is playing
+		if thisProgress >= bufferUrgeProgress && !t.IsPlaying.Load() {
+			t.urgeBuffer()
 		}
 	}
 }
 
-// urgeBuffer makes the missing buffer pieces time critical. In strict end-game mode libtorrent lets an idle peer take
-// over a block requested from another one only when every wanted piece is already downloading. One other wanted piece
-// that is not downloading prevents that: a slow peer then keeps its blocks until the request times out, up to a minute,
-// and the buffer waits just below 100% while other seeds idle. A deadline lifts this restriction.
-// The deadline also turns on a piece that memory storage has dropped, which sets its priority to 0.
-func (t *Torrent) urgeBuffer(pieces []int, reannounce bool) {
-	if !t.IsBuffering.Load() || t.GetState() == StatusChecking {
-		return
-	}
+// bufferUrgeProgress is when almost everything is requested, and what is left waits for the slowest peers.
+const bufferUrgeProgress = 90
 
+// urgeBuffer sets a deadline on the missing buffer pieces, muBuffer must be locked.
+// With strict_end_game_mode an idle peer takes over a block that a slow peer holds only when every wanted piece is
+// already downloading, so one other wanted piece leaves the buffer just below 100% until the slow peer times out.
+// A deadline lifts this restriction. It is not set from the start, as it also limits how much is requested from a peer.
+func (t *Torrent) urgeBuffer() {
 	t.withHandle(func(th lt.TorrentHandle) {
-		for _, piece := range pieces {
-			th.SetPieceDeadline(piece, 0)
-		}
-
-		if reannounce {
-			log.Warningf("Buffer makes no progress, looking for more peers. Missing pieces: %v", pieces)
-			th.ForceReannounce()
-			if !config.Get().DisableDHT {
-				th.ForceDhtAnnounce()
+		for piece, progress := range t.BufferPiecesProgress {
+			if progress < 1 {
+				th.SetPieceDeadline(piece, 0)
 			}
 		}
 	})
@@ -477,7 +463,6 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 	t.IsBufferingFinished.Store(false)
 	t.BufferProgress = 0
 	t.BufferProgressPrevious = 0
-	t.bufferWatch = bufferWatch{}
 	t.BufferLength = preBufferSize + postBufferSize
 
 	for i := preBufferStart; i <= preBufferEnd; i++ {
@@ -1691,7 +1676,8 @@ func (t *Torrent) waitForMetadata(host ui.Host, infoHash string, cancel <-chan s
 
 	stop := make(chan struct{})
 	defer close(stop) // before the dialog closes
-	canceled := watchCanceled(dialog, stop)
+	canceled := make(chan struct{})
+	go watchCanceled(dialog, stop, func() { close(canceled) })
 
 	for {
 		select {

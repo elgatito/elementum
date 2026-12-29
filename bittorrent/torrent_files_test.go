@@ -12,8 +12,9 @@ import (
 	"github.com/elgatito/elementum/config"
 )
 
-// A file that downloads without being chosen, as after fastresume data, is listed and can be switched off.
-func TestDownloadingFiles(t *testing.T) {
+// newTestTorrent adds a torrent of three files, one piece each, to a new session.
+func newTestTorrent(t *testing.T) *Torrent {
+	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a.torrent")
 	b, err := bencode.EncodeBytes(map[string]any{"info": map[string]any{
@@ -36,10 +37,10 @@ func TestDownloadingFiles(t *testing.T) {
 	if !s.setSessionSettings(testSettings(0)) {
 		t.Fatal("session was not created")
 	}
-	defer func() {
+	t.Cleanup(func() {
 		s.Closer.Set()
 		s.CloseSession()
-	}()
+	})
 
 	ec := lt.NewErrorCode()
 	defer lt.DeleteErrorCode(ec)
@@ -57,6 +58,37 @@ func TestDownloadingFiles(t *testing.T) {
 		tor = NewTorrent(s, th, th.TorrentFile(), path, config.StorageFile)
 	})
 	tor.MakeFiles()
+	return tor
+}
+
+// A buffer that is almost full makes its missing pieces time critical, which raises them to the top priority.
+// The preload of the next file does not, it would outrank the file that is playing.
+func TestAlmostFullBufferIsUrged(t *testing.T) {
+	tor := newTestTorrent(t)
+	tick := func(playing bool, progress float64) int {
+		tor.withHandle(func(th lt.TorrentHandle) { th.PiecePriority(0, 3) })
+		tor.IsPlaying.Store(playing)
+		tor.IsBuffering.Store(true)
+		tor.BufferPiecesProgress = map[int]float64{0: progress}
+		tor.bufferTickerEvent()
+		prio := 0
+		tor.withHandle(func(th lt.TorrentHandle) { prio = th.PiecePriority(0).(int) })
+		return prio
+	}
+	if p := tick(false, 0.5); p != 3 {
+		t.Errorf("half full: priority %d, want 3", p)
+	}
+	if p := tick(true, 0.95); p != 3 {
+		t.Errorf("preload: priority %d, want 3", p)
+	}
+	if p := tick(false, 0.95); p != 7 {
+		t.Errorf("almost full: priority %d, want 7", p)
+	}
+}
+
+// A file that downloads without being chosen, as after fastresume data, is listed and can be switched off.
+func TestDownloadingFiles(t *testing.T) {
+	tor := newTestTorrent(t)
 
 	check := func(step, want string) {
 		t.Helper()

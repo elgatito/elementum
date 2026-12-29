@@ -152,12 +152,12 @@ func Play(s *bittorrent.Service) gin.HandlerFunc {
 		stopWatching()
 
 		if errors.Is(err, bittorrent.ErrCancelled) {
+			go player.Close() // may ask the user about the files, Kodi should not wait for that
 			// Kodi skips an item that did not open and plays the next one of its playlist, so cancelling
-			// an episode would start buffering the next episode.
-			if ctx.Request.Context().Err() == nil {
+			// an episode would start buffering the next episode. A playlist that is playing is left alone.
+			if ctx.Request.Context().Err() == nil && !xbmcHost.PlayerIsPlaying() {
 				xbmcHost.PlaylistClear()
 			}
-			go player.Close() // may ask the user about the files, Kodi should not wait for that
 			return
 		}
 		if err != nil || !player.HasChosenFile() || player.Params().Background {

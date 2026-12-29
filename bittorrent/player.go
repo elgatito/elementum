@@ -62,6 +62,8 @@ var (
 	errNotEnoughSpace = errors.New("Not enough space on download destination")
 )
 
+const cancelPollInterval = 500 * time.Millisecond
+
 const (
 	// ResumeEmpty ...
 	ResumeEmpty = iota
@@ -224,19 +226,27 @@ func (btp *Player) host() ui.Host {
 // Asking reports whether playback waits for the user's answer.
 func (btp *Player) Asking() bool { return btp.asking.Load() }
 
-// confirm asks a question that is withdrawn when the player closes.
-func (btp *Player) confirm(q ui.Question) (yes, answered bool) {
-	btp.asking.Store(true)
-	defer btp.asking.Store(false)
+// activeContext is done when the player closes or its buffering is cancelled.
+func (btp *Player) activeContext() (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	go func() {
 		select {
 		case <-btp.closer.C():
 			cancel()
+		case <-btp.cancelled.C():
+			cancel()
 		case <-ctx.Done():
 		}
 	}()
+	return ctx, cancel
+}
+
+// confirm asks a question that is withdrawn when the player closes or its buffering is cancelled.
+func (btp *Player) confirm(q ui.Question) (yes, answered bool) {
+	btp.asking.Store(true)
+	defer btp.asking.Store(false)
+	ctx, cancel := btp.activeContext()
+	defer cancel()
 	return btp.host().Confirm(ctx, q)
 }
 
@@ -370,10 +380,6 @@ func (btp *Player) Buffer() error {
 	if err := btp.processMetadata(); err != nil {
 		return err
 	}
-	if btp.cancelled.IsSet() {
-		btp.t.ResetBuffering()
-		return ErrCancelled
-	}
 
 	// A file fully on disk is buffered instantly, the dialog would only flash.
 	// RAR archives still need the dialog for the unpacking progress.
@@ -388,14 +394,7 @@ func (btp *Player) Buffer() error {
 
 		stop := make(chan struct{})
 		defer close(stop) // before the dialog closes
-		canceled := watchCanceled(btp.dialogProgress, stop)
-		go func() {
-			select {
-			case <-canceled:
-				btp.Cancel()
-			case <-stop:
-			}
-		}()
+		go watchCanceled(btp.dialogProgress, stop, btp.Cancel)
 	}
 
 	// The dialog is already open and these ask Kodi and the tracker, so cancelling does not wait for them
@@ -526,6 +525,11 @@ func (btp *Player) processMetadata() error {
 		} else {
 			btp.p.ResumePlayback = ResumeYes
 		}
+	}
+
+	if btp.cancelled.IsSet() {
+		btp.t.ResetBuffering()
+		return ErrCancelled
 	}
 
 	infoHash := btp.t.InfoHash()
@@ -760,6 +764,30 @@ func (btp *Player) Cancel() {
 	}
 }
 
+// watchCanceled calls cancel when the user cancels the dialog. It runs in its own goroutine, so neither libtorrent
+// nor a slow dialog update delays it. Close stop before the dialog: a closed one counts as canceled.
+func watchCanceled(dialog ui.ProgressHandle, stop <-chan struct{}, cancel func()) {
+	ticker := time.NewTicker(cancelPollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			if !dialog.Canceled() {
+				continue
+			}
+			select {
+			case <-stop: // closed while the dialog was asked
+			default:
+				cancel()
+			}
+			return
+		}
+	}
+}
+
 // bufferDialog updates the dialog until buffering ends. It does not watch the Cancel button, see watchCanceled:
 // an update can take long, and cancelling must not wait for it.
 func (btp *Player) bufferDialog() {
@@ -836,16 +864,9 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 			if btp.xbmcHost != nil && btp.xbmcHost.GetPlatform().OS == "windows" { // nil in API sessions
 				cmdName = "unrar.exe"
 			}
-			// Unpacking takes long, so closing the player ends it
-			ctx, cancel := context.WithCancel(context.Background())
+			// Unpacking takes long, so cancelling or closing the player ends it
+			ctx, cancel := btp.activeContext()
 			defer cancel()
-			go func() {
-				select {
-				case <-btp.closer.C():
-					cancel()
-				case <-ctx.Done():
-				}
-			}()
 			cmd := exec.CommandContext(ctx, cmdName, cmdArgs...)
 
 			cmdReader, err := cmd.StdoutPipe()
@@ -872,7 +893,11 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 			}
 
 			err = cmd.Wait()
-			if btp.closer.IsSet() {
+			if ctx.Err() != nil {
+				if err != nil {
+					// The next playback would take a partly unpacked file for a complete one
+					os.RemoveAll(destPath)
+				}
 				return false, nil
 			}
 			if err != nil {
