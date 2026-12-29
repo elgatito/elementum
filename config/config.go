@@ -201,6 +201,7 @@ type Configuration struct {
 	AddExtraTrackers         int
 	RemoveOriginalTrackers   bool
 	ModifyTrackersStrategy   int
+	ValidateHTTPSTrackers    bool
 	Scrobble                 bool
 
 	TrackerProvider    string
@@ -792,6 +793,7 @@ func Reload() (ret *Configuration, err error) {
 		AddExtraTrackers:            settings.ToInt("add_extra_trackers"),
 		RemoveOriginalTrackers:      settings.ToBool("remove_original_trackers"),
 		ModifyTrackersStrategy:      settings.ToInt("modify_trackers_strategy"),
+		ValidateHTTPSTrackers:       settings.ToBool("validate_https_trackers"),
 		ConnectionsLimit:            settings.ToInt("connections_limit"),
 		ConnTrackerLimit:            settings.ToInt("conntracker_limit"),
 		ConnTrackerLimitAuto:        settings.ToBool("conntracker_limit_auto"),

@@ -495,6 +495,8 @@ func (s *Service) configure() {
 	}
 
 	settings.SetInt("proxy_type", ProxyTypeNone)
+	setTrackerValidation(settings, s.config.ValidateHTTPSTrackers)
+
 	if s.config.ProxyEnabled && s.config.ProxyHost != "" {
 		log.Info("Applying proxy settings...")
 		if s.config.ProxyType == 0 {
