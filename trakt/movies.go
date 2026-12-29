@@ -225,7 +225,7 @@ func WatchlistMovies(isUpdateNeeded bool) (movies []*Movies, err error) {
 		movies = append(movies, &movieItem)
 	}
 
-	if err != nil {
+	if err == nil {
 		defer cacheStore.Set(cache.TraktMoviesWatchlistKey, &movies, cache.TraktMoviesWatchlistExpire)
 	}
 	return
@@ -278,7 +278,7 @@ func CollectionMovies(isUpdateNeeded bool) (movies []*Movies, err error) {
 		movies = append(movies, &movieItem)
 	}
 
-	if err != nil {
+	if err == nil {
 		defer cacheStore.Set(cache.TraktMoviesCollectionKey, &movies, cache.TraktMoviesCollectionExpire)
 	}
 	return movies, err
@@ -441,7 +441,7 @@ func ListItemsMovies(user, listID string) (movies []*Movies, err error) {
 		movies = append(movies, &movieItem)
 	}
 
-	if err != nil {
+	if err == nil {
 		defer cacheStore.Set(key, &movies, cache.TraktMoviesListExpire)
 	}
 	return movies, err

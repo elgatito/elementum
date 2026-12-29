@@ -63,3 +63,26 @@ func TestWatchedShowsProgressFetchesOnlyChanges(t *testing.T) {
 	check("Trakt is back", []int{1, 2}, "902")
 	check("unchanged again", []int{1, 2})
 }
+
+// A failed request must not leave an empty watchlist in the cache.
+func TestFailedWatchlistIsNotKept(t *testing.T) {
+	token := config.Get().TraktToken
+	config.Get().TraktToken = "t"
+	t.Cleanup(func() { config.Get().TraktToken = token })
+
+	down := true
+	stubAPI(t, reqapi.TraktAPI, func(w http.ResponseWriter, _ *http.Request) {
+		if down {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprint(w, `[{"listed_at": "2026-01-01T00:00:00Z", "movie": {"title": "A", "ids": {"tmdb": 1}}}]`)
+	})
+	if _, err := trakt.WatchlistMovies(true); err == nil {
+		t.Fatal("no error while Trakt is down")
+	}
+	down = false
+	if movies, err := trakt.WatchlistMovies(false); err != nil || len(movies) != 1 {
+		t.Errorf("after Trakt is back: %d movies, %v", len(movies), err)
+	}
+}
