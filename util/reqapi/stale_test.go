@@ -1,0 +1,139 @@
+package reqapi_test
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/database"
+	"github.com/elgatito/elementum/util"
+	"github.com/elgatito/elementum/util/reqapi"
+	"github.com/elgatito/elementum/xbmc"
+)
+
+func TestMain(m *testing.M) {
+	dir, _ := os.MkdirTemp("", "elementum-reqapi")
+	_, err := database.InitCacheDB(&config.Configuration{Info: &xbmc.AddonInfo{Profile: dir}})
+	if err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	// The database stays open: entries are written in the background, also after the last test
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+type page struct{ Version int }
+
+// server answers with the number of the request; status and hold change its next answers.
+type server struct {
+	api    *reqapi.API
+	hits   atomic.Int32
+	status atomic.Int32
+	hold   chan struct{} // answers after the first wait for it
+}
+
+func newServer(t *testing.T) *server {
+	s := &server{hold: make(chan struct{})}
+	s.status.Store(200)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := s.hits.Add(1)
+		if n > 1 {
+			<-s.hold
+		}
+		w.WriteHeader(int(s.status.Load()))
+		fmt.Fprintf(w, `{"Version":%d}`, n)
+	}))
+	t.Cleanup(srv.Close)
+	s.api = &reqapi.API{Ident: reqapi.TraktIdent, Endpoint: srv.URL, RateLimiter: util.NewRateLimiter(100, time.Second, 10)}
+	return s
+}
+
+// get makes a request whose entry is expired as soon as it is written, but kept for an hour.
+func (s *server) get(allowStale bool) (int, error) {
+	var p *page
+	err := (&reqapi.Request{API: s.api, URL: "list", Result: &p, Cache: true, CacheExpire: -5 * time.Second, CacheStale: time.Hour, AllowStale: allowStale}).Do()
+	if p == nil {
+		return 0, err
+	}
+	return p.Version, err
+}
+
+func (s *server) waitVersion(t *testing.T, want int) {
+	t.Helper()
+	for range 200 {
+		if v, _ := s.get(true); v >= want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("version %d never came", want)
+}
+
+func TestStaleIsReturnedWhileRefreshing(t *testing.T) {
+	s := newServer(t)
+	if v, err := s.get(true); v != 1 || err != nil {
+		t.Fatalf("first request: %d, %v", v, err)
+	}
+	s.waitVersion(t, 1) // written in the background
+
+	// The server does not answer: every list still gets the old page, and only one refresh is running
+	start := time.Now()
+	for range 20 {
+		if v, err := s.get(true); v != 1 || err != nil {
+			t.Fatalf("stale request: %d, %v", v, err)
+		}
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("waited for the refresh: %s", d)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := s.hits.Load(); n != 2 {
+		t.Errorf("%d requests, want the first and one refresh", n)
+	}
+	close(s.hold)
+	s.waitVersion(t, 2)
+}
+
+func TestStaleIsNotForOtherRequests(t *testing.T) {
+	s := newServer(t)
+	close(s.hold)
+	s.get(true)
+	if v, err := s.get(false); v != 2 || err != nil {
+		t.Errorf("a request without AllowStale got version %d, %v; want a new one", v, err)
+	}
+}
+
+func TestStaleSurvivesFailedRefresh(t *testing.T) {
+	s := newServer(t)
+	close(s.hold)
+	s.get(true)
+	s.status.Store(500)
+	s.waitVersion(t, 1)
+	for s.hits.Load() < 3 { // at least one refresh has failed by the third request
+		if v, err := s.get(true); v != 1 || err != nil {
+			t.Fatalf("after a failed refresh: %d, %v", v, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestStaleNotFoundIsNotKept(t *testing.T) {
+	s := newServer(t)
+	close(s.hold)
+	s.status.Store(404)
+	if _, err := s.get(true); !errors.Is(err, util.ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	s.status.Store(200)
+	if v, err := s.get(true); v != 2 || err != nil {
+		t.Errorf("an expired 404 was returned: %d, %v", v, err)
+	}
+}

@@ -284,6 +284,8 @@ func TopShows(topCategory string, page string, perPage int) (shows []*Shows, tot
 
 		Cache:       true,
 		CacheExpire: cache.CacheExpireMedium,
+		CacheStale:  cache.CacheStaleKeep,
+		AllowStale:  true,
 	}
 
 	if topCategory == "popular" || topCategory == "recommendations" {
@@ -786,7 +788,7 @@ func (show *Show) ToListItem() (item *xbmc.ListItem) {
 
 	var tmdbShow *tmdb.Show
 	if show.IDs.TMDB != 0 {
-		if tmdbShow = tmdb.GetShow(show.IDs.TMDB, config.Get().Language); tmdbShow != nil {
+		if tmdbShow = tmdb.ListedShow(show.IDs.TMDB, config.Get().Language); tmdbShow != nil {
 			if !config.Get().ForceUseTrakt {
 				item = tmdbShow.ToListItem()
 			}

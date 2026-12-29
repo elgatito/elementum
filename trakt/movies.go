@@ -146,6 +146,8 @@ func TopMovies(topCategory string, page string, perPage int) (movies []*Movies, 
 
 		Cache:       true,
 		CacheExpire: cache.CacheExpireMedium,
+		CacheStale:  cache.CacheStaleKeep,
+		AllowStale:  true,
 	}
 
 	if topCategory == "popular" || topCategory == "recommendations" {
@@ -460,6 +462,8 @@ func IMDBTop250(language string, page, perPage int) (tmdb.Movies, int) {
 
 		Cache:       true,
 		CacheExpire: cache.CacheExpireLong,
+		CacheStale:  cache.CacheStaleKeep,
+		AllowStale:  true,
 	}
 	if err := req.Do(); err != nil {
 		log.Error(err)
@@ -586,7 +590,7 @@ func (movie *Movie) ToListItem() (item *xbmc.ListItem) {
 
 	var tmdbMovie *tmdb.Movie
 	if movie.IDs.TMDB != 0 {
-		if tmdbMovie = tmdb.GetMovie(movie.IDs.TMDB, config.Get().Language); tmdbMovie != nil {
+		if tmdbMovie = tmdb.ListedMovie(movie.IDs.TMDB, config.Get().Language); tmdbMovie != nil {
 			if !config.Get().ForceUseTrakt {
 				item = tmdbMovie.ToListItem()
 			}

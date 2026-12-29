@@ -9,9 +9,9 @@ import (
 // MarshalMsg implements msgp.Marshaler
 func (z *CacheEntry) MarshalMsg(b []byte) (o []byte, err error) {
 	o = msgp.Require(b, z.Msgsize())
-	// map header, size 5
+	// map header, size 6
 	// string "header"
-	o = append(o, 0x85, 0xa6, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72)
+	o = append(o, 0x86, 0xa6, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72)
 	o = msgp.AppendMapHeader(o, uint32(len(z.Header)))
 	for za0001, za0002 := range z.Header {
 		o = msgp.AppendString(o, za0001)
@@ -32,6 +32,9 @@ func (z *CacheEntry) MarshalMsg(b []byte) (o []byte, err error) {
 	// string "statuscode"
 	o = append(o, 0xaa, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x63, 0x6f, 0x64, 0x65)
 	o = msgp.AppendInt(o, z.StatusCode)
+	// string "freshuntil"
+	o = append(o, 0xaa, 0x66, 0x72, 0x65, 0x73, 0x68, 0x75, 0x6e, 0x74, 0x69, 0x6c)
+	o = msgp.AppendInt64(o, z.FreshUntil)
 	return
 }
 
@@ -118,6 +121,12 @@ func (z *CacheEntry) UnmarshalMsg(bts []byte) (o []byte, err error) {
 				err = msgp.WrapError(err, "StatusCode")
 				return
 			}
+		case "freshuntil":
+			z.FreshUntil, bts, err = msgp.ReadInt64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "FreshUntil")
+				return
+			}
 		default:
 			bts, err = msgp.Skip(bts)
 			if err != nil {
@@ -142,6 +151,6 @@ func (z *CacheEntry) Msgsize() (s int) {
 			}
 		}
 	}
-	s += 5 + msgp.BytesPrefixSize + len(z.Body) + 7 + msgp.BytesPrefixSize + len(z.Result) + 7 + msgp.StringPrefixSize + len(z.Status) + 11 + msgp.IntSize
+	s += 5 + msgp.BytesPrefixSize + len(z.Body) + 7 + msgp.BytesPrefixSize + len(z.Result) + 7 + msgp.StringPrefixSize + len(z.Status) + 11 + msgp.IntSize + 11 + msgp.Int64Size
 	return
 }

@@ -42,7 +42,16 @@ func GetShowByID(tmdbID string, language string) *Show {
 }
 
 // GetShow ...
-func GetShow(showID int, language string) (show *Show) {
+func GetShow(showID int, language string) *Show {
+	return getShow(showID, language, false)
+}
+
+// ListedShow is GetShow for an item of a list: an expired show is returned at once and refreshed in the background.
+func ListedShow(showID int, language string) *Show {
+	return getShow(showID, language, true)
+}
+
+func getShow(showID int, language string, stale bool) (show *Show) {
 	if showID == 0 {
 		return
 	}
@@ -66,6 +75,8 @@ func GetShow(showID int, language string) (show *Show) {
 
 		Cache:       true,
 		CacheExpire: cache.CacheExpireLong,
+		CacheStale:  cache.CacheStaleKeep,
+		AllowStale:  stale,
 	}
 
 	req.Do()
@@ -89,7 +100,7 @@ func GetShow(showID int, language string) (show *Show) {
 func GetShows(showIds []int, language string) Shows {
 	defer perf.ScopeTimer()()
 
-	return getMany(showIds, func(showID int) *Show { return GetShow(showID, language) })
+	return getMany(showIds, func(showID int) *Show { return ListedShow(showID, language) })
 }
 
 // SearchShows ...
@@ -126,7 +137,7 @@ func SearchShowsPerPage(query string, language string, page int, perPage int, op
 }
 
 func listShows(endpoint string, params napping.Params, page int, perPage int, opts ...ListOption) (Shows, int) {
-	return listEntities(endpoint, params, page, perPage, "list shows", cache.CacheExpireMedium, GetTVGenres, GetShow,
+	return listEntities(endpoint, params, page, perPage, "list shows", cache.CacheExpireMedium, GetTVGenres, ListedShow,
 		func(e *Entity, g map[int]string) *Show { return &Show{Entity: *e.lite(g)} }, opts)
 }
 
@@ -330,6 +341,8 @@ func GetTVGenres(language string) []*Genre {
 
 		Cache:       true,
 		CacheExpire: cache.CacheExpireLong,
+		CacheStale:  cache.CacheStaleKeep,
+		AllowStale:  true,
 	}
 
 	// That is a special case, when language in on TMDB, but it results empty names.
@@ -347,6 +360,8 @@ func GetTVGenres(language string) []*Genre {
 
 			Cache:       true,
 			CacheExpire: cache.CacheExpireLong,
+			CacheStale:  cache.CacheStaleKeep,
+			AllowStale:  true,
 		}
 
 		err = req2.Do()

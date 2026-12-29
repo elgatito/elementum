@@ -30,6 +30,15 @@ func GetMovie(tmdbID int, language string) *Movie {
 
 // GetMovieByID ...
 func GetMovieByID(movieID string, language string) *Movie {
+	return getMovie(movieID, language, false)
+}
+
+// ListedMovie is GetMovie for an item of a list: an expired movie is returned at once and refreshed in the background.
+func ListedMovie(tmdbID int, language string) *Movie {
+	return getMovie(strconv.Itoa(tmdbID), language, true)
+}
+
+func getMovie(movieID string, language string, stale bool) *Movie {
 	defer perf.ScopeTimer()()
 
 	var movie *Movie
@@ -50,6 +59,8 @@ func GetMovieByID(movieID string, language string) *Movie {
 
 		Cache:       true,
 		CacheExpire: cache.CacheExpireLong,
+		CacheStale:  cache.CacheStaleKeep,
+		AllowStale:  stale,
 	}
 
 	if req.Do(); movie == nil {
@@ -70,7 +81,7 @@ func GetMovieByID(movieID string, language string) *Movie {
 func GetMovies(tmdbIds []int, language string) Movies {
 	defer perf.ScopeTimer()()
 
-	return getMany(tmdbIds, func(tmdbID int) *Movie { return GetMovie(tmdbID, language) })
+	return getMany(tmdbIds, func(tmdbID int) *Movie { return ListedMovie(tmdbID, language) })
 }
 
 // GetMovieGenres ...
@@ -92,6 +103,8 @@ func GetMovieGenres(language string) []*Genre {
 
 		Cache:       true,
 		CacheExpire: cache.CacheExpireLong,
+		CacheStale:  cache.CacheStaleKeep,
+		AllowStale:  true,
 	}
 
 	// That is a special case, when language in on TMDB, but it results empty names.
@@ -109,6 +122,8 @@ func GetMovieGenres(language string) []*Genre {
 
 			Cache:       true,
 			CacheExpire: cache.CacheExpireLong,
+			CacheStale:  cache.CacheStaleKeep,
+			AllowStale:  true,
 		}
 
 		err = req2.Do()
@@ -163,7 +178,7 @@ func SearchMoviesPerPage(query string, language string, page int, perPage int, o
 }
 
 func listMovies(endpoint string, params napping.Params, page int, perPage int, opts ...ListOption) (Movies, int) {
-	return listEntities(endpoint, params, page, perPage, "list movies", cache.CacheExpireShort, GetMovieGenres, GetMovie,
+	return listEntities(endpoint, params, page, perPage, "list movies", cache.CacheExpireShort, GetMovieGenres, ListedMovie,
 		func(e *Entity, g map[int]string) *Movie { return &Movie{Entity: *e.lite(g)} }, opts)
 }
 

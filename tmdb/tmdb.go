@@ -581,6 +581,24 @@ func (e *Entity) lite(names map[int]string) *Entity {
 	return &c
 }
 
+// listCacheKey is the cache key of a list request. A limit of "today" is kept as that word: with the date itself
+// the lists would have a new key each day, and yesterday's page could not be shown while it is refreshed.
+func listCacheKey(endpoint string, params napping.Params, now time.Time) string {
+	key := maps.Clone(params)
+	for name, value := range key {
+		if !strings.HasSuffix(name, ".lte") && !strings.HasSuffix(name, ".gte") {
+			continue
+		}
+		for _, days := range []int{0, -3} { // the relative dates the lists use
+			if value == now.AddDate(0, 0, days).Format(time.DateOnly) {
+				key[name] = fmt.Sprintf("today%+d", days)
+			}
+		}
+	}
+	query, _ := url.QueryUnescape(key.AsUrlValues().Encode())
+	return fmt.Sprintf("%sreqapi.%s?%s", reqapi.TMDBAPI.Ident, reqapi.TMDBAPI.GetURL("/"+endpoint), query)
+}
+
 // fillOverviews fills empty overviews of a list page from the same page in en-US, as the detail mapping falls back
 // to the English translation. It makes one cached request, and only when something is missing.
 func fillOverviews(endpoint string, pageParams napping.Params, entities []*Entity, expire time.Duration) {
@@ -597,7 +615,8 @@ func fillOverviews(endpoint string, pageParams napping.Params, entities []*Entit
 	var results *EntityList
 	req := reqapi.Request{
 		API: reqapi.TMDBAPI, URL: fmt.Sprintf("/%s", endpoint), Params: en.AsUrlValues(), Result: &results,
-		Description: "list overviews", Cache: true, CacheExpire: expire,
+		Description: "list overviews", Cache: true, CacheExpire: expire, CacheStale: cache.CacheStaleKeep, AllowStale: true,
+		CacheKey: listCacheKey(endpoint, en, time.Now().UTC()),
 	}
 	if err := req.Do(); err != nil || results == nil {
 		return
@@ -652,7 +671,10 @@ func listEntities[T any](endpoint string, params napping.Params, page int, perPa
 				Description: desc,
 
 				Cache:       true,
+				CacheKey:    listCacheKey(endpoint, pageParams, time.Now().UTC()),
 				CacheExpire: expire,
+				CacheStale:  cache.CacheStaleKeep,
+				AllowStale:  true,
 			}
 
 			if err := req.Do(); err != nil || results == nil {

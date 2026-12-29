@@ -2,11 +2,15 @@ package reqapi
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
@@ -52,7 +56,12 @@ type Request struct {
 	CacheExpire      time.Duration
 	CacheForceExpire bool
 	CacheKey         string
-	cachePending     bool
+	// CacheStale keeps the entry this long after CacheExpire, for requests with AllowStale.
+	CacheStale time.Duration
+	// AllowStale returns an entry kept by CacheStale at once and refreshes it in the background.
+	AllowStale   bool
+	cachePending bool
+	stale        bool
 
 	locker          util.Unlocker
 	originalPayload []byte
@@ -65,6 +74,8 @@ type CacheEntry struct {
 	Result     []byte `json:"result"`
 	Status     string `json:"status"`
 	StatusCode int    `json:"statuscode"`
+	// FreshUntil is when the entry expires (Unix time) if it is kept longer than that, else 0
+	FreshUntil int64 `json:"freshuntil"`
 }
 
 func (r *Request) Prepare() (err error) {
@@ -96,7 +107,9 @@ func (r *Request) Lock() error {
 }
 
 func (r *Request) Unlock() error {
-	r.locker.Unlock()
+	if r.locker != nil { // nil when Do returned before locking
+		r.locker.Unlock()
+	}
 	return nil
 }
 
@@ -126,6 +139,11 @@ func (r *Request) readCache(data []byte) error {
 	if err != nil {
 		return err
 	}
+	stale := c.FreshUntil > 0 && c.FreshUntil < time.Now().Unix()
+	if stale && !r.AllowStale {
+		return errors.New("cache entry is expired")
+	}
+	r.stale = stale
 	r.ApplyCache(c)
 
 	if c.Result != nil {
@@ -136,6 +154,47 @@ func (r *Request) readCache(data []byte) error {
 	r.Stage("CacheReadUnmarshal")
 
 	return err
+}
+
+var refreshing sync.Map // cache keys being refreshed in the background
+
+// refresh makes the request again in the background, to replace the stale entry that was returned.
+func (r *Request) refresh() {
+	key := r.CacheKey
+	if _, running := refreshing.LoadOrStore(key, true); running {
+		return
+	}
+	// A copy without AllowStale: the caller owns r and its Result.
+	fresh := &Request{
+		API: r.API, Method: r.Method, URL: r.URL, Params: maps.Clone(r.Params), Header: r.Header.Clone(),
+		Description: r.Description, ResponseIgnore: r.ResponseIgnore,
+		Cache: true, CacheKey: key, CacheExpire: r.CacheExpire, CacheStale: r.CacheStale,
+	}
+	if r.Result != nil {
+		fresh.Result = reflect.New(reflect.TypeOf(r.Result).Elem()).Interface()
+	}
+	go func() {
+		defer refreshing.Delete(key)
+		if err := fresh.Do(); err != nil {
+			log.Warningf("Could not refresh cached %s: %s", fresh.Description, err)
+		}
+	}()
+}
+
+// cached reads the result from cache, ok is false when the request has to be made.
+func (r *Request) cached() (ok bool, err error) {
+	if r.CacheRead() != nil {
+		return false, nil
+	}
+	if r.stale {
+		r.refresh()
+	}
+	// Restore request's error for 404 responses
+	if r.ResponseStatusCode == 404 {
+		r.Error(util.ErrNotFound)
+		return true, util.ErrNotFound
+	}
+	return true, nil
 }
 
 func (r *Request) Do() (err error) {
@@ -151,9 +210,9 @@ func (r *Request) Do() (err error) {
 			r.Error(errMarshal)
 			r.LogStatus()
 			// The goroutine must not touch r: callers may reuse or read it once Do() returns.
-			key, expire, locker := r.CacheKey, r.CacheExpire, r.locker
-			if expire == 0 {
-				expire = cache.CacheExpireMedium
+			key, expire, locker := r.CacheKey, r.cacheExpire(), r.locker
+			if r.keepsStale() {
+				expire += r.CacheStale
 			}
 			go func() {
 				defer locker.Unlock()
@@ -181,6 +240,13 @@ func (r *Request) Do() (err error) {
 		return
 	}
 
+	// Not under the lock: the background refresh of this entry holds it while it waits for the network.
+	if r.Cache && r.AllowStale {
+		if ok, err := r.cached(); ok {
+			return err
+		}
+	}
+
 	// Lock execution for same requests.
 	// If cache for this request is enabled -
 	// 		it will be unlocked only after cache is written.
@@ -188,12 +254,7 @@ func (r *Request) Do() (err error) {
 
 	if r.Cache {
 		// Try to read result from cache
-		if err = r.CacheRead(); err == nil {
-			// Restore request's error for 404 responses
-			if r.ResponseStatusCode == 404 {
-				err = util.ErrNotFound
-				r.Error(err)
-			}
+		if ok, err := r.cached(); ok {
 			return err
 		}
 		r.Stage("CacheRead")
@@ -303,11 +364,23 @@ func (r *Request) Unmarshal(b *bytes.Buffer) error {
 	return nil
 }
 
+func (r *Request) cacheExpire() time.Duration {
+	return cmp.Or(r.CacheExpire, cache.CacheExpireMedium)
+}
+
+// keepsStale is false for "not found": it must not hide an item that was added since.
+func (r *Request) keepsStale() bool {
+	return r.CacheStale > 0 && r.ResponseStatusCode != 404
+}
+
 func (r *Request) MarshalCache() ([]byte, error) {
 	c := CacheEntry{
 		Status:     r.ResponseStatus,
 		StatusCode: r.ResponseStatusCode,
 		Header:     r.ResponseHeader,
+	}
+	if r.keepsStale() {
+		c.FreshUntil = time.Now().Add(r.cacheExpire()).Unix()
 	}
 
 	if r.ResponseStatusCode != 404 && cache.HasMsgp(r.Result) {
