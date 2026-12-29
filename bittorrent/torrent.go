@@ -265,18 +265,28 @@ func (t *Torrent) bufferTickerEvent() {
 
 	defer perf.ScopeTimer()()
 
+	t.muBuffer.Lock()
+	defer t.muBuffer.Unlock()
 	if t.IsBuffering.Load() && len(t.BufferPiecesProgress) > 0 {
-		// Making sure current progress is not less then previous
-		thisProgress := t.GetBufferProgress()
-
-		t.muBuffer.Lock()
-		defer t.muBuffer.Unlock()
+		thisProgress := t.bufferProgressLocked()
 
 		piecesStatus := bytebufferpool.Get()
 		defer bytebufferpool.Put(piecesStatus)
 
 		piecesStatus.WriteString("[")
 		piecesKeys := slices.Sorted(maps.Keys(t.BufferPiecesProgress))
+
+		// Before playback there is no HTTP reader to renew lost deadlines.
+		// Leave background prefetch at its lower priority during playback.
+		if t.IsMemoryStorage() && !t.IsPlaying.Load() && thisProgress < 100 {
+			t.withHandle(func(th lt.TorrentHandle) {
+				for _, piece := range piecesKeys {
+					if t.BufferPiecesProgress[piece] < 1 {
+						th.SetPieceDeadline(piece, 0)
+					}
+				}
+			})
+		}
 
 		for _, k := range piecesKeys {
 			if piecesStatus.Len() > 1 {
@@ -294,11 +304,7 @@ func (t *Torrent) bufferTickerEvent() {
 		downSpeed, upSpeed := t.GetHumanizedSpeeds()
 		log.Infof("Buffer. Pr: %d%%, Sp: %s / %s, Con: %d/%d + %d/%d, Pi: %s", int(thisProgress), downSpeed, upSpeed, seeds, seedsTotal, peers, peersTotal, piecesStatus.String())
 
-		if thisProgress > t.BufferProgress {
-			t.BufferProgress = thisProgress
-		}
-
-		if t.BufferProgress >= 100 {
+		if thisProgress >= 100 {
 			t.bufferFinished <- struct{}{}
 		} else {
 			t.IsBufferingFinished.Store(false)
@@ -875,7 +881,10 @@ func (t *Torrent) GetBufferProgress() float64 {
 
 	t.muBuffer.Lock()
 	defer t.muBuffer.Unlock()
+	return t.bufferProgressLocked()
+}
 
+func (t *Torrent) bufferProgressLocked() float64 {
 	if len(t.BufferPiecesProgress) > 0 {
 		totalProgress := float64(0)
 		t.piecesProgress(t.BufferPiecesProgress)
@@ -909,6 +918,9 @@ func (t *Torrent) piecesProgress(pieces map[int]float64) {
 			if t.awaitingPieces.ContainsInt(piece) {
 				t.awaitingPieces.Remove(uint32(piece))
 			}
+		} else if pieces[piece] == 1 {
+			// A previously verified piece may have been evicted from memory.
+			pieces[piece] = 0
 		}
 	}
 	t.muAwaitingPieces.Unlock()
@@ -924,30 +936,16 @@ func (t *Torrent) piecesProgress(pieces map[int]float64) {
 		return
 	}
 
-	blockSize := t.GetStatus().BlockSize
 	queueSize := queue.Size()
 	for i := 0; i < int(queueSize); i++ {
 		ppi := queue.Get(i)
 		pieceIndex := ppi.GetPieceIndex()
 		if v, exists := pieces[pieceIndex]; exists && v != 1.0 {
-			// We don't count parts of Blocks, since they are 16Kb usually,
-			// 	just to avoid having memory leaks
-			totalBlockDownloaded := ppi.GetFinished() * blockSize
-			totalBlockSize := ppi.GetBlocksInPiece() * blockSize
-			pieces[pieceIndex] = float64(totalBlockDownloaded) / float64(totalBlockSize)
-
-			// ppi.GetBlockSize()
-			// blocks := ppi.Blocks()
-			// totalBlocks := ppi.GetBlocksInPiece()
-			// totalBlockDownloaded := uint(0)
-			// totalBlockSize := uint(0)
-			// for j := 0; j < totalBlocks; j++ {
-			// 	block := blocks.Getitem(j)
-			// 	totalBlockDownloaded += block.GetBytesProgress()
-			// 	totalBlockSize += block.GetBlockSize()
-			// }
-			// lt.DeleteBlockInfoList(blocks)
-			// pieces[pieceIndex] = float64(totalBlockDownloaded) / float64(totalBlockSize)
+			// All blocks can arrive before the hash check. Only hasPiece
+			// may mark the piece complete.
+			if blocks := ppi.GetBlocksInPiece(); blocks > 0 {
+				pieces[pieceIndex] = min(0.9999, float64(ppi.GetFinished())/float64(blocks))
+			}
 		}
 	}
 }
