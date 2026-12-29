@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +25,34 @@ import (
 const (
 	piecesRefreshDuration = 350 * time.Millisecond
 )
+
+// videoTypes are set explicitly: Go's MIME table lacks most video types and sniffing calls Matroska "video/webm".
+var videoTypes = map[string]string{
+	".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/x-m4v", ".avi": "video/x-msvideo",
+	".webm": "video/webm", ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".mov": "video/quicktime",
+	".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg", ".flv": "video/x-flv",
+}
+
+// TorrentFileServer sets the type before FileServer can sniff byte zero.
+// On a range request that piece may be unavailable even when the range is ready.
+func TorrentFileServer(fs http.FileSystem) http.Handler {
+	files := http.FileServer(fs)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		if w.Header().Get("Content-Type") == "" {
+			ext := strings.ToLower(path.Ext(r.URL.Path))
+			ct := videoTypes[ext]
+			if ct == "" {
+				ct = mime.TypeByExtension(ext)
+			}
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
+			w.Header().Set("Content-Type", ct)
+		}
+		files.ServeHTTP(w, r)
+	})
+}
 
 // TorrentFS ...
 type TorrentFS struct {
