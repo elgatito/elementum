@@ -61,9 +61,6 @@ func DeauthorizeTracker(ctx *gin.Context) {
 
 func trackerAuthAction(ctx *gin.Context, action func(tracker.Provider) error) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	// Settings actions name their tracker, as the daemon may not have reloaded a just changed selection yet
 	p := tracker.Get(ctx.Query("tracker"))

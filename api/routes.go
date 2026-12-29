@@ -529,6 +529,8 @@ func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer
 		cmd.GET("/leftovers", Leftovers(s))
 		cmd.GET("/leftovers/delete", LeftoversDelete(s))
 		cmd.GET("/leftovers/files/*path", LeftoversFile)
+		cmd.GET("/leftovers/list", LeftoversWeb(s))
+		cmd.POST("/leftovers/delete", LeftoversWebDelete(s))
 		cmd.GET("/storage", Storage(s))
 		cmd.GET("/storage/refresh", StorageRefresh)
 

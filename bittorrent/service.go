@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	stdsync "sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
@@ -101,6 +102,7 @@ type Service struct {
 	alertsBroadcaster *broadcast.Broadcaster
 	Closer            event.Event
 	reconfiguring     stdsync.Mutex // serializes Reconfigure
+	torrentsLoaded    atomic.Bool
 	CloserNotifier    event.Event
 	isShutdown        bool
 }
@@ -152,6 +154,7 @@ func NewService() *Service {
 	go func() {
 		UpdateDefaultTrackers()
 		s.loadTorrentFiles()
+		s.torrentsLoaded.Store(true)
 	}()
 	go s.onDownloadProgress()
 
@@ -2032,6 +2035,9 @@ func (s *Service) HasTorrentByFakeID(query string) *Torrent {
 func (s *Service) GetTorrents() []*Torrent {
 	return s.q.All()
 }
+
+// TorrentsLoaded reports whether the saved torrents are in the session, which takes a while after the start.
+func (s *Service) TorrentsLoaded() bool { return s.torrentsLoaded.Load() }
 
 // GetListenIP returns calculated IP for TCP/TCP6
 func (s *Service) GetListenIP(network string) string {

@@ -9,7 +9,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/xbmc"
 )
 
 func TestTopComponent(t *testing.T) {
@@ -48,6 +50,54 @@ func TestEntrySizeAndRoot(t *testing.T) {
 	}
 	if err := root.RemoveAll("../outside"); err == nil {
 		t.Error("RemoveAll escaped the download root")
+	}
+}
+
+func TestUnownedPath(t *testing.T) {
+	owned := map[string]bool{"Movie": true}
+	for name, want := range map[string]string{
+		"old.mkv": "old.mkv", "Show/S01/": "Show/S01", "Movies": "Movies",
+		"": "", ".": "", "/": "", "..": "", "../x": "", "a/../..": "", "/etc": "", "Movie": "", "Movie/a.mkv": "", "x/../Movie": "", "./Movie": "",
+	} {
+		if got, err := unownedPath(owned, name); got != want || (err == nil) != (want != "") {
+			t.Errorf("unownedPath(%q) = %q, %v, want %q", name, got, err, want)
+		}
+	}
+}
+
+func TestElementumDirsAreNoLeftovers(t *testing.T) {
+	d := filepath.Join(t.TempDir(), "downloads")
+	got := elementumDirs(&config.Configuration{
+		DownloadPath: d, TorrentsPath: filepath.Join(d, "elementum", "torrents"), LibraryPath: filepath.Join(d, "library"),
+		Info: &xbmc.AddonInfo{Profile: filepath.Dir(d), TempPath: d + "-temp"},
+	})
+	if len(got) != 2 || !got["elementum"] || !got["library"] {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestNoLeftoversWhileTorrentsLoad(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "movie.mkv")
+	os.WriteFile(file, []byte("x"), 0o644)
+	defer func(p string) { config.Get().DownloadPath = p }(config.Get().DownloadPath)
+	config.Get().DownloadPath = dir
+
+	s := &bittorrent.Service{}
+	r := gin.New()
+	r.GET("/list", LeftoversWeb(s))
+	r.POST("/delete", LeftoversWebDelete(s))
+	for _, req := range []*http.Request{
+		httptest.NewRequest("GET", "/list", nil),
+		httptest.NewRequest("POST", "/delete?path=movie.mkv", nil),
+	} {
+		w := httptest.NewRecorder()
+		if r.ServeHTTP(w, req); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s = %d %q", req.URL, w.Code, w.Body.String())
+		}
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Error(err)
 	}
 }
 

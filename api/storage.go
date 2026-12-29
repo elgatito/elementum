@@ -32,12 +32,10 @@ func Storage(s *bittorrent.Service) gin.HandlerFunc {
 			log.Warningf("Could not get disk usage: %s", err)
 		}
 
-		if root, err := openDownloadRoot(); err == nil {
-			defer root.Close()
-			total, leftovers := downloadPathUsage(root.FS(), ownedDownloadPaths(s))
-			items = append(items, stat(30782, total, "cloud.png"), stat(30783, leftovers, "leftovers.png"))
+		if total, unowned, err := downloadUsage(s); err == nil {
+			items = append(items, stat(30782, total, "cloud.png"), stat(30783, unowned, "leftovers.png"))
 		} else {
-			log.Warningf("Could not open download path: %s", err)
+			log.Warningf("Could not get usage of the download path: %s", err)
 		}
 
 		items = append(items,
@@ -46,6 +44,20 @@ func Storage(s *bittorrent.Service) gin.HandlerFunc {
 		)
 		ctx.JSON(200, xbmc.NewViewFor(ctx, "", items))
 	}
+}
+
+func downloadUsage(s *bittorrent.Service) (total, leftovers uint64, err error) {
+	root, err := openDownloadRoot()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer root.Close()
+	owned, err := ownedDownloadPaths(s)
+	if err != nil {
+		return 0, 0, err
+	}
+	total, leftovers = downloadPathUsage(root.FS(), owned)
+	return total, leftovers, nil
 }
 
 // downloadPathUsage returns bytes used by the whole download path and by entries not owned by any torrent

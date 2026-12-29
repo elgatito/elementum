@@ -84,9 +84,6 @@ func Status(s *bittorrent.Service) gin.HandlerFunc {
 		defer perf.ScopeTimer()()
 
 		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-		if xbmcHost == nil {
-			return
-		}
 
 		title := "LOCALIZE[30393]"
 		text := ""
@@ -156,6 +153,11 @@ func Status(s *bittorrent.Service) gin.HandlerFunc {
 			deletedShowsCount,
 		)
 
+		if xbmcHost == nil {
+			ui.For(nil).Text(ctx.Request.Context(), title, text)
+			ctx.String(200, "")
+			return
+		}
 		xbmcHost.DialogText(title, string(text)) // Kodi's viewer filled from outside: unlike ui.Host.Text it does not block the plugin call
 		ctx.String(200, "")
 	}

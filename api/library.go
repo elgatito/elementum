@@ -262,12 +262,12 @@ func RemoveShow(ctx *gin.Context) {
 // UpdateLibrary ...
 func UpdateLibrary(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	if err := library.Refresh(); err != nil {
 		ctx.String(200, err.Error())
+	}
+	if xbmcHost == nil { // no Kodi library to scan
+		return
 	}
 	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && confirmKodi(xbmcHost, ui.ConfirmFocused, "LOCALIZE[30288]")) {
 		libraryHost(xbmcHost).VideoLibraryScan()
@@ -277,14 +277,14 @@ func UpdateLibrary(ctx *gin.Context) {
 // UpdateTracker runs a full sync with the active tracker
 func UpdateTracker(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
 
 	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30358]")
 	ctx.String(200, "")
 	go func() {
 		library.ResyncTracker()
+		if xbmcHost == nil { // no Kodi library to scan
+			return
+		}
 		if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && confirmKodi(xbmcHost, ui.ConfirmFocused, "LOCALIZE[30288]")) {
 			libraryHost(xbmcHost).VideoLibraryScan()
 		}
