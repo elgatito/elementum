@@ -76,7 +76,8 @@ else ifeq ($(TARGET_OS), linux)
 		GO_LDFLAGS += -linkmode=external -extld=$(CC) -extldflags "-L $(CROSS_ROOT)/lib/ -lm -lstdc++ $(CUSTOM_LDFLAGS)"
 	else
 		EXT = .so
-		GO_LDFLAGS += -linkmode=external -extld=$(CC) -extldflags "$(CUSTOM_LDFLAGS)"
+		# linux-armv7_softfp has only a static libstdc++, which must come after the code using it
+		GO_LDFLAGS += -linkmode=external -extld=$(CC) -extldflags "-lstdc++ -lm $(CUSTOM_LDFLAGS)"
 	endif
 
 	GOOS = linux
