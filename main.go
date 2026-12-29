@@ -131,6 +131,19 @@ func setupLogging() {
 	logging.SetBackend(logging.NewLogBackend(io.Discard, "", 0), backend)
 }
 
+// debugVars is expvar.Handler without the command line: it has the login, and the debug bundle is uploaded to a public site.
+func debugVars(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	sep := "{\n"
+	expvar.Do(func(kv expvar.KeyValue) {
+		if kv.Key != "cmdline" {
+			fmt.Fprintf(w, "%s%q: %s", sep, kv.Key, kv.Value)
+			sep = ",\n"
+		}
+	})
+	fmt.Fprint(w, "\n}\n")
+}
+
 func main() {
 	now := time.Now()
 
@@ -282,7 +295,7 @@ func main() {
 	http.HandleFunc("/debug/lockTimes", func(w http.ResponseWriter, r *http.Request) {
 		sync.PrintLockTimes(w)
 	})
-	http.Handle("/debug/vars", expvar.Handler())
+	http.HandleFunc("/debug/vars", debugVars)
 
 	http.Handle("/", api.Routes(s, shutdown, fileLogger))
 

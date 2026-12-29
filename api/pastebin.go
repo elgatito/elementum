@@ -3,11 +3,13 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os/user"
+	"strings"
+	"time"
 
 	humanize "github.com/dustin/go-humanize"
 	"github.com/elgatito/elementum/config"
@@ -77,124 +79,125 @@ var pasteProjects = []PasteProject{
 	},
 }
 
-// Pastebin uploads /debug/:type to pastebin
+var pasteClient = &http.Client{Timeout: time.Minute}
+
+// Pastebin uploads /debug/:type to pastebin and shows the link in a dialog
 func Pastebin(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 
 	host := ui.For(xbmcHost)
 	dialog := host.Progress(ui.Progress{Title: "Elementum", Message: "LOCALIZE[30457]", Background: true})
 	dialog.Update(0, "Elementum", "LOCALIZE[30457]")
-	pasteURL := ""
-	defer func() {
-		dialog.Close()
-
-		if pasteURL != "" {
-			host.Confirm(context.Background(), ui.Question{Title: "Elementum", Message: "LOCALIZE[30454];;" + pasteURL, Style: ui.ConfirmPlain})
-		}
-	}()
-
-	rurl := fmt.Sprintf("http://%s:%d%s%s", ip.GetLocalHost(), config.Args.LocalPort, "/debug/", ctx.Params.ByName("type"))
-
-	log.Infof("Requesting %s before uploading to pastebin", rurl)
-	resp, err := http.Get(rurl)
-	if err != nil || resp == nil {
-		log.Infof("Could not get %s: %#v", rurl, err)
+	pasteURL, err := uploadDebug(ctx.Param("type"))
+	dialog.Close()
+	if err != nil {
+		log.Errorf("Could not upload to pastebin: %s", err)
 		return
 	}
-	defer resp.Body.Close()
-	content, _ := io.ReadAll(resp.Body)
 
-	// u, err := user.Current()
-	// if err != nil {
-	// 	u = &user.User{
-	// 		Name:     "Elementum Uploader",
-	// 		Username: "Elementum Uploader",
-	// 	}
-	// }
-	u := &user.User{
-		Name:     "Elementum Uploader",
-		Username: "Elementum Uploader",
+	host.Confirm(context.Background(), ui.Question{Title: "Elementum", Message: "LOCALIZE[30454];;" + pasteURL, Style: ui.ConfirmPlain})
+}
+
+// PastebinLink uploads /debug/:type to pastebin and answers with the link, for the Web UI. It is not in the JSON API,
+// which any web site may call: one could upload the log and read it.
+func PastebinLink(ctx *gin.Context) {
+	pasteURL, err := uploadDebug(ctx.Param("type"))
+	if err != nil {
+		log.Errorf("Could not upload to pastebin: %s", err)
+		ctx.String(http.StatusBadGateway, err.Error())
+		return
+	}
+	ctx.String(http.StatusOK, pasteURL)
+}
+
+// uploadDebug uploads /debug/<kind> to the first paste service that takes it and returns the link.
+func uploadDebug(kind string) (string, error) {
+	rurl := fmt.Sprintf("http://%s:%d%s%s", ip.GetLocalHost(), config.Args.LocalPort, "/debug/", kind)
+
+	log.Infof("Requesting %s before uploading to pastebin", rurl)
+	req, err := http.NewRequest(http.MethodGet, rurl, nil)
+	if err != nil {
+		return "", err
+	}
+	req.SetBasicAuth(config.Args.LocalLogin, config.Args.LocalPassword)
+	resp, err := pasteClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s answered %s", rurl, resp.Status)
+	}
+	content, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
 	}
 
 	for _, p := range pasteProjects {
-		log.Infof("Uploading to %#v, %s bytes", p, humanize.Bytes(uint64(len(content))))
-		values := url.Values{}
-
-		if !p.IsRAW {
-			if p.Fields.Poster != "" {
-				values.Set(p.Fields.Poster, u.Name)
-			}
-			if p.Fields.Syntax != "" {
-				values.Set(p.Fields.Syntax, p.Values.Syntax)
-			}
-			if p.Fields.Expiration != "" {
-				values.Set(p.Fields.Expiration, p.Values.Expiration)
-			}
-			if p.Fields.Title != "" {
-				values.Set(p.Fields.Title, rurl)
-			}
-
-			values.Set(p.Fields.Content, string(content))
-		}
-
-		var resp *http.Response
-		var err error
-
-		log.Infof("Doing upload to %s", p.URL)
-		if p.IsRAW {
-			resp, err = http.Post(p.URL, "application/x-www-form-urlencoded", bytes.NewReader(content))
-			if err != nil {
-				log.Errorf("Error creating http request: %s", err)
-				continue
-			}
-		} else if !p.IsJSON {
-			resp, err = http.PostForm(p.URL, values)
-		} else {
-			jsonValue, _ := json.Marshal(values)
-			resp, err = http.Post(p.URL, "application/json", bytes.NewBuffer(jsonValue))
-		}
-
+		log.Infof("Uploading %s to %s", humanize.Bytes(uint64(len(content))), p.URL)
+		pasteURL, err := p.upload(rurl, content)
 		if err != nil {
-			log.Noticef("Could not upload log file. Error: %#v", err)
-			continue
-		} else if resp != nil && resp.StatusCode != 200 {
-			log.Noticef("Could not upload log file. Status: %#v", resp.StatusCode)
+			log.Noticef("Could not upload to %s: %s", p.Name, err)
 			continue
 		}
-
-		defer resp.Body.Close()
-		if !p.IsJSON && !p.IsRAW && resp != nil && resp.Request != nil && resp.Request.URL != nil {
-			pasteURL = resp.Request.URL.String()
-		} else if resp != nil {
-			content, _ := io.ReadAll(resp.Body)
-
-			var respData map[string]*json.RawMessage
-			if err := json.Unmarshal(content, &respData); err != nil {
-				log.Warningf("Could not unmarshal response: %s", err)
-				continue
-			}
-
-			log.Infof("Got response: %#v", respData)
-			if val, ok := respData["url"]; ok && val != nil {
-				if err := json.Unmarshal(*val, &pasteURL); err != nil {
-					log.Warningf("Could not unmarshal response: %s", err)
-					continue
-				}
-			} else if val, ok := respData["key"]; ok && val != nil {
-				if err := json.Unmarshal(*val, &pasteURL); err != nil {
-					log.Warningf("Could not unmarshal response: %s", err)
-					continue
-				}
-				pasteURL = p.BaseURL + "/" + pasteURL
-			}
-		}
-
-		if pasteURL == p.BaseURL || pasteURL == p.BaseURL+"/" {
-			log.Warningf("Trying next Paste service, because there is no key in url: %s", pasteURL)
-			continue
-		}
-
 		log.Noticef("Log uploaded to: %s", pasteURL)
-		return
+		return pasteURL, nil
 	}
+	return "", errors.New("no paste service took the log")
+}
+
+func (p PasteProject) upload(title string, content []byte) (string, error) {
+	values := url.Values{}
+	if !p.IsRAW {
+		if p.Fields.Poster != "" {
+			values.Set(p.Fields.Poster, "Elementum Uploader")
+		}
+		if p.Fields.Syntax != "" {
+			values.Set(p.Fields.Syntax, p.Values.Syntax)
+		}
+		if p.Fields.Expiration != "" {
+			values.Set(p.Fields.Expiration, p.Values.Expiration)
+		}
+		if p.Fields.Title != "" {
+			values.Set(p.Fields.Title, title)
+		}
+
+		values.Set(p.Fields.Content, string(content))
+	}
+
+	var resp *http.Response
+	var err error
+	if p.IsRAW {
+		resp, err = pasteClient.Post(p.URL, "application/x-www-form-urlencoded", bytes.NewReader(content))
+	} else if !p.IsJSON {
+		resp, err = pasteClient.PostForm(p.URL, values)
+	} else {
+		jsonValue, _ := json.Marshal(values)
+		resp, err = pasteClient.Post(p.URL, "application/json", bytes.NewBuffer(jsonValue))
+	}
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", errors.New(resp.Status)
+	}
+
+	pasteURL := ""
+	if !p.IsJSON && !p.IsRAW {
+		pasteURL = resp.Request.URL.String()
+	} else {
+		var respData struct{ URL, Key string }
+		if err := json.NewDecoder(resp.Body).Decode(&respData); err != nil {
+			return "", err
+		}
+		pasteURL = respData.URL
+		if pasteURL == "" {
+			pasteURL = p.BaseURL + "/" + respData.Key
+		}
+	}
+	if strings.TrimSuffix(pasteURL, "/") == p.BaseURL {
+		return "", errors.New("there is no key in the answer")
+	}
+	return pasteURL, nil
 }

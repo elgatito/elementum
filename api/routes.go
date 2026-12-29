@@ -533,6 +533,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer
 		cmd.GET("/storage/refresh", StorageRefresh)
 
 		cmd.GET("/paste/:type", Pastebin)
+		cmd.POST("/paste/:type", PastebinLink)
 
 		cmd.GET("/select_interface/:type", SelectNetworkInterface)
 

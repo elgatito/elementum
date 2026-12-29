@@ -1803,10 +1803,7 @@ func (s *Service) ClientInfo(ctx *gin.Context) {
 	w := bufio.NewWriter(ctx.Writer)
 	defer w.Flush()
 
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
+	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx) // nil without Kodi
 
 	for _, t := range s.q.All() {
 		if t == nil || t.th == nil || (torrentID != "" && t.infoHash != torrentID) {

@@ -1,7 +1,6 @@
 package bittorrent
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -45,23 +44,6 @@ func DebugBundle(s *Service) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		defer perf.ScopeTimer()()
 
-		xbmcHost, err := xbmc.GetXBMCHostWithContext(ctx)
-		if err != nil {
-			log.Infof("Could not find attached Kodi: %s", err)
-			return
-		}
-
-		var logFile io.Reader
-
-		logPath := xbmcHost.TranslatePath("special://logpath/kodi.log")
-		logFile, err = os.Open(logPath)
-		if err != nil {
-			log.Debug("Could not open kodi.log locally, trying to get it from Kodi")
-			logFile = bytes.NewReader(xbmcHost.GetKodiLog())
-		} else {
-			defer logFile.(*os.File).Close()
-		}
-
 		now := time.Now()
 		fileName := fmt.Sprintf("bundle_%d_%d_%d_%d_%d.log", now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute())
 		ctx.Writer.Header().Set("Content-Disposition", "attachment; filename="+fileName)
@@ -82,9 +64,48 @@ func DebugBundle(s *Service) gin.HandlerFunc {
 		writeHeader(ctx.Writer, "Debug Vars")
 		writeResponse(ctx.Writer, "/debug/vars")
 
+		// Elementum's own log, when it does not write to Kodi's: a server or Docker, often without Kodi.
+		if config.Args.LogPath != "" {
+			writeHeader(ctx.Writer, "elementum.log")
+			if err := writeTail(ctx.Writer, config.Args.LogPath, maxOwnLog); err != nil {
+				fmt.Fprintln(ctx.Writer, err)
+			}
+		}
+
+		xbmcHost, err := xbmc.GetXBMCHostWithContext(ctx)
+		if err != nil || xbmcHost == nil {
+			log.Infof("Could not find attached Kodi: %v", err)
+			return
+		}
 		writeHeader(ctx.Writer, "kodi.log")
+		logFile, err := os.Open(xbmcHost.TranslatePath("special://logpath/kodi.log"))
+		if err != nil {
+			log.Debug("Could not open kodi.log locally, trying to get it from Kodi")
+			ctx.Writer.Write(xbmcHost.GetKodiLog())
+			return
+		}
+		defer logFile.Close()
 		io.Copy(ctx.Writer, logFile)
 	}
+}
+
+// shortcut: only the end of the log, as it grows to 10 MB and paste services refuse that; upload in parts if it is too little.
+const maxOwnLog = 512 << 10
+
+// writeTail writes the last limit bytes of a file.
+func writeTail(w io.Writer, path string, limit int64) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && st.Size() > limit {
+		if _, err := f.Seek(-limit, io.SeekEnd); err != nil {
+			return err
+		}
+	}
+	_, err = io.Copy(w, io.LimitReader(f, limit)) // the log grows meanwhile
+	return err
 }
 
 func writeHeader(w http.ResponseWriter, title string) {
@@ -96,8 +117,13 @@ func writeHeader(w http.ResponseWriter, title string) {
 func writeResponse(w http.ResponseWriter, url string) {
 	w.Write([]byte("Response for url: " + url + "\n\n"))
 
-	resp, err := http.Get(fmt.Sprintf("http://%s:%d%s", ip.GetLocalHost(), config.Args.LocalPort, url))
-	if err != nil || resp == nil {
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d%s", ip.GetLocalHost(), config.Args.LocalPort, url), nil)
+	if err != nil {
+		return
+	}
+	req.SetBasicAuth(config.Args.LocalLogin, config.Args.LocalPassword)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
 		return
 	}
 	defer resp.Body.Close()
