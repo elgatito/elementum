@@ -64,10 +64,10 @@ func handleRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *ht
 	req.Header.Del("Connection")
 	req.Header.Del("Accept-Encoding")
 
-	ctx.RoundTripper = impersonate(req)
 	if ctx.UserData == nil {
 		ctx.UserData = proxyUser(req)
 	}
+	ctx.RoundTripper = impersonate(req, ctx.UserData == apiProxyUser)
 
 	// req.Header.Del("Cookie")
 	// req.Header.Del("Origin")

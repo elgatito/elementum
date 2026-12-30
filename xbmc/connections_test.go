@@ -245,3 +245,17 @@ func TestSilentKodiIsNotAskedAgain(t *testing.T) {
 		t.Errorf("20 calls took %s", d)
 	}
 }
+
+// Without a Kodi every call has no answer, and a question counts as not confirmed.
+func TestNoKodi(t *testing.T) {
+	var h *XBMCHost
+	h.Refresh()
+	h.PlayURL("plugin://")
+	h.Notify("title", "LOCALIZE[30214]", "")
+	if addons := h.GetAddons(); addons == nil || len(addons.Addons) != 0 {
+		t.Errorf("add-ons: %v", addons)
+	}
+	if h.IsLocal() || h.InfoLabel("ListItem.Label") != "" || h.PlayerIsPlaying() || h.ListDialog("title", "a", "b") != -1 || h.DialogConfirmNonTimed("title", "sure?") {
+		t.Error("an answer of no Kodi")
+	}
+}

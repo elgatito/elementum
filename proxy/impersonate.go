@@ -31,16 +31,23 @@ var (
 
 	// impersonateLock also guards Proxy.Tr, transports are cloned from it
 	impersonateLock       sync.Mutex
-	impersonateTransports = map[string]mimic.Transport{}
+	impersonateTransports = map[transportKey]mimic.Transport{}
 
 	errNoImpersonation = errors.New("proxy: no browser profile to impersonate")
 )
 
+// transportKey keeps the connections apart whose certificate was checked.
+type transportKey struct {
+	browser string
+	verify  bool
+}
+
 // impersonate returns a round tripper adopting the browser fingerprint from the
 // request's User-Agent. Requests with an unknown or unsupported User-Agent are
 // sent as the default browser, never with the Go TLS fingerprint.
-func impersonate(req *http.Request) goproxy.RoundTripper {
-	transport, matched := impersonateTransport(req.UserAgent())
+// With verify the server needs a valid certificate.
+func impersonate(req *http.Request, verify bool) goproxy.RoundTripper {
+	transport, matched := impersonateTransport(req.UserAgent(), verify)
 	if !matched {
 		req.Header.Set("User-Agent", defaultUserAgent)
 	}
@@ -49,23 +56,27 @@ func impersonate(req *http.Request) goproxy.RoundTripper {
 		if transport == nil {
 			return nil, errNoImpersonation
 		}
-		return transport.RoundTrip(req)
+		resp, err := transport.RoundTrip(req)
+		if err != nil && verify { // the client only sees that the connection was closed
+			log.Warningf("Request to %s failed: %s", req.URL.Host, err)
+		}
+		return resp, err
 	})
 }
 
 // impersonateTransport returns a cached transport and whether the User-Agent
 // matched a supported browser. Otherwise it returns the default browser transport.
-func impersonateTransport(userAgent string) (mimic.Transport, bool) {
+func impersonateTransport(userAgent string, verify bool) (mimic.Transport, bool) {
 	impersonateLock.Lock()
 	defer impersonateLock.Unlock()
 
 	if key, build := detectBrowser(userAgent); build != nil {
-		if transport := cachedTransport(key, build); transport != nil {
+		if transport := cachedTransport(transportKey{key, verify}, build); transport != nil {
 			return transport, true
 		}
 	}
 
-	return cachedTransport("default", func() (*mimic.Profile, error) {
+	return cachedTransport(transportKey{"default", verify}, func() (*mimic.Profile, error) {
 		return chromium.New(chromium.Config{
 			Brand:    chromium.Chrome,
 			Version:  defaultBrowserVersion,
@@ -76,35 +87,35 @@ func impersonateTransport(userAgent string) (mimic.Transport, bool) {
 
 // cachedTransport returns the transport for a key, building it once. Failed
 // builds are cached as nil, so an unsupported browser is reported only once.
-func cachedTransport(key string, build func() (*mimic.Profile, error)) mimic.Transport {
+func cachedTransport(key transportKey, build func() (*mimic.Profile, error)) mimic.Transport {
 	if transport, ok := impersonateTransports[key]; ok {
 		return transport
 	}
 	// The default transport is the fallback for everything else, so it is never refused
-	if key != "default" && len(impersonateTransports) >= maxImpersonationTransports {
+	if key.browser != "default" && len(impersonateTransports) >= maxImpersonationTransports {
 		return nil
 	}
 
-	transport, err := newTransport(build)
+	transport, err := newTransport(build, key.verify)
 	if err != nil {
-		log.Warningf("Cannot impersonate %s, sending as Chrome %s instead, cookies bound to that browser will not work: %s", key, defaultBrowserVersion, err)
+		log.Warningf("Cannot impersonate %s, sending as Chrome %s instead, cookies bound to that browser will not work: %s", key.browser, defaultBrowserVersion, err)
 	}
 	impersonateTransports[key] = transport
 	return transport
 }
 
-func newTransport(build func() (*mimic.Profile, error)) (mimic.Transport, error) {
+func newTransport(build func() (*mimic.Profile, error), verify bool) (mimic.Transport, error) {
 	profile, err := build()
 	if err != nil {
 		return nil, err
 	}
 
-	return mimic.NewTransport(mimic.Config{
-		Profile: profile,
-		HTTP:    Proxy.Tr.Clone(),
-		// The proxy is also used for hosts with broken certificates.
-		TLS: &tlsx.Config{InsecureSkipVerify: true},
-	})
+	// The proxy is also used for hosts with broken certificates.
+	tlsConfig := &tlsx.Config{InsecureSkipVerify: true}
+	if verify {
+		tlsConfig = apiTLSX
+	}
+	return mimic.NewTransport(mimic.Config{Profile: profile, HTTP: Proxy.Tr.Clone(), TLS: tlsConfig})
 }
 
 // resetTransports drops cached transports, so new ones are cloned from the updated proxy transport.
@@ -115,7 +126,7 @@ func resetTransports() {
 			transport.CloseIdleConnections()
 		}
 	}
-	impersonateTransports = map[string]mimic.Transport{}
+	impersonateTransports = map[transportKey]mimic.Transport{}
 }
 
 // detectBrowser maps a User-Agent to a profile builder and a cache key.

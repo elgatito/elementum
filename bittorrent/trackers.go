@@ -29,7 +29,7 @@ func UpdateDefaultTrackers() {
 		return
 	}
 
-	resp, err := proxy.GetClient().Get(fmt.Sprintf(extraTrackersURLTemplate, addExtraTrackersMap[config.Get().AddExtraTrackers]))
+	resp, err := proxy.GetAPIClient().Get(fmt.Sprintf(extraTrackersURLTemplate, addExtraTrackersMap[config.Get().AddExtraTrackers]))
 	if err != nil {
 		return
 	}

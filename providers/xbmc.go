@@ -16,7 +16,6 @@ import (
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/tmdb"
-	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/util/ip"
 	"github.com/elgatito/elementum/xbmc"
 	"github.com/gin-gonic/gin"
@@ -285,8 +284,8 @@ func (as *AddonSearcher) GetSeasonSearchObject(show *tmdb.Show, season *tmdb.Sea
 	sObject := &SeasonSearchObject{
 		GeneralSearchObject: as.general(),
 
-		IMDBId:     show.ExternalIDs.IMDBId,
-		TVDBId:     util.StrInterfaceToInt(show.ExternalIDs.TVDBID),
+		IMDBId:     show.ExternalIDs.IMDB(),
+		TVDBId:     show.ExternalIDs.TVDB(),
 		ShowTMDBId: show.ID,
 		Title:      NormalizeTitle(title),
 		Titles:     showTitles(show),
@@ -326,7 +325,7 @@ func (as *AddonSearcher) GetEpisodeSearchObject(show *tmdb.Show, season *tmdb.Se
 		seasonName = s.Name
 	}
 
-	tvdbID := util.StrInterfaceToInt(show.ExternalIDs.TVDBID)
+	tvdbID := show.ExternalIDs.TVDB()
 
 	// Some Torrents use absolute episodes range in name.
 	// Provider can use Absolute number to filter such.
@@ -355,7 +354,7 @@ func (as *AddonSearcher) GetEpisodeSearchObject(show *tmdb.Show, season *tmdb.Se
 	sObject := &EpisodeSearchObject{
 		GeneralSearchObject: as.general(),
 
-		IMDBId:         show.ExternalIDs.IMDBId,
+		IMDBId:         show.ExternalIDs.IMDB(),
 		TVDBId:         tvdbID,
 		TMDBId:         episode.ID,
 		ShowTMDBId:     show.ID,

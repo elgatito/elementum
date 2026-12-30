@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/text/encoding/htmlindex"
 )
 
@@ -33,7 +34,7 @@ type Result struct {
 	Provider string `json:"provider"`
 	Icon     string `json:"icon"`
 
-	id string // of the provider
+	page string // the search page it was found on
 }
 
 // userAgent is sent to trackers; many refuse clients that do not look like a browser.
@@ -41,6 +42,9 @@ const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 
 // Client returns the HTTP client for tracker requests. Elementum sets it to its internal proxy client.
 var Client = func() *http.Client { return http.DefaultClient }
+
+// APIClient is Client for GitHub, which needs a valid certificate as it gets the user's token.
+var APIClient = func() *http.Client { return http.DefaultClient }
 
 // Problems is what the user should know about a search, as provider names. The log has the details.
 type Problems struct {
@@ -57,12 +61,16 @@ const (
 	failedRequest = "request"
 )
 
+// saving is what searches still do after they returned: the results do not wait for the cookies.
+var saving sync.WaitGroup
+
 // Search asks every enabled provider of dir (see Load and LoadSettings) and returns their results, best
-// seeded first, and what went wrong. Providers still running at the deadline of ctx are left out.
+// seeded first, and what went wrong. Of providers still searching at the deadline of ctx, it has what they found.
 // progress, when not nil, is told how many providers have answered, and the names of those still searching.
 func Search(ctx context.Context, dir string, q Query, progress func(done, total int, waiting []string)) ([]Result, Problems) {
 	var problems Problems
-	defs, settings, opts := Load(dir), LoadSettings(dir), LoadGeneral(dir)
+	user := readFile(dir)
+	defs, settings, opts := Load(dir), user.Providers, user.General
 	// Before the providers are picked: synced cookies are the login of some private ones.
 	jar.open(dir)
 	if err := syncState.pull(ctx, dir, opts); err != nil {
@@ -76,11 +84,11 @@ func Search(ctx context.Context, dir string, q Query, progress func(done, total 
 		return nil, problems
 	}
 	log.Infof("Searching %s with %s", q.Method, strings.Join(ids, ", "))
-	defer func() {
+	defer saving.Go(func() {
 		// Not with ctx: the search may have used up its time, and the cookies still have to go back.
 		syncState.push(context.Background(), dir)
 		jar.save()
-	}()
+	})
 	waiting := map[string]bool{}
 	for _, id := range ids {
 		waiting[id] = true
@@ -103,7 +111,7 @@ func Search(ctx context.Context, dir string, q Query, progress func(done, total 
 	start := time.Now()
 	var mu sync.Mutex
 	var all []Result
-	finished := false
+	late := false // past the deadline
 	report()
 	done := make(chan struct{})
 	var wg sync.WaitGroup
@@ -118,7 +126,7 @@ func Search(ctx context.Context, dir string, q Query, progress func(done, total 
 			mu.Lock()
 			all = append(all, results...)
 			switch name := defs[id].str("name"); {
-			case finished: // too late, it is in Slow
+			case late: // it is in Slow
 			case failed == failedLogin:
 				problems.Login = append(problems.Login, name)
 			case failed == failedRequest && len(results) == 0:
@@ -134,10 +142,17 @@ func Search(ctx context.Context, dir string, q Query, progress func(done, total 
 	case <-done:
 	case <-ctx.Done():
 		log.Warningf("Search timed out after %.1f seconds, some providers were too slow", time.Since(start).Seconds())
+		mu.Lock()
+		problems.Slow, late = waitingNames(), true
+		mu.Unlock()
+		// Their requests end with ctx, so what they have found by now comes right away
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	problems.Slow, finished = waitingNames(), true
 	return cleanup(all, opts.on("allow_noseeds")), problems
 }
 
@@ -224,77 +239,113 @@ func searchProvider(ctx context.Context, id string, d Definition, set Settings, 
 	q = q.withOptions(opts)
 	f := newFilter(opts, q)
 	used := map[string]bool{}
-	lastPriority := 1
-	for _, sr := range searches(d, q) {
-		query, extra := fill(d, unquoteTitle(sr.query, q), q), fill(d, sr.extra, q)
-		if opts.on("filter_quotes") {
-			query, extra = strings.ReplaceAll(query, "'", ""), strings.ReplaceAll(extra, "'", "")
+	for queries := searches(d, q); len(queries) > 0 && len(results) == 0 && ctx.Err() == nil; {
+		// The main queries go out together, each fallback alone and only while there is nothing.
+		n := 1
+		for n < len(queries) && queries[n].priority == queries[0].priority {
+			n++
 		}
-		switch {
-		case query == "", used[query+extra], ctx.Err() != nil:
-			continue
-		case sr.priority > lastPriority && len(results) > 0:
-			continue // fallbacks are for when there is nothing
-		}
-		used[query+extra], lastPriority = true, sr.priority
-
-		var post map[string]string
-		for k, v := range d.strings("post_data") {
-			if post == nil {
-				post = map[string]string{}
+		var requests []request
+		for _, sr := range queries[:n] {
+			if r := s.request(sr, q, opts); r.query != "" && !used[r.query+r.extra] {
+				used[r.query+r.extra] = true
+				requests = append(requests, r)
 			}
-			post[k] = strings.ReplaceAll(strings.ReplaceAll(v, "QUERY", query), "EXTRA", extra)
 		}
-		target := searchURL(d, q, quote(query, d.str("charset")), quote(extra, d.str("charset")))
-		target = strings.NewReplacer("USERNAME", set.Username, "PASSKEY", set.Passkey).Replace(target)
+		if queries = queries[n:]; len(requests) == 0 {
+			continue
+		}
+		token := ""
 		if d.flag("private") && !q.SkipAuth {
-			token, err := s.login(ctx)
-			if err != nil {
+			var err error
+			if token, err = s.login(ctx); err != nil {
 				log.Warningf("[%s] login failed: %s", id, err)
 				return results, failedLogin
 			}
-			target = strings.ReplaceAll(target, "CSRF_TOKEN", token)
 		}
-		if id == "lostfilm" && s.loggedIn { // its search answers with the series, whose page lists the torrents
-			if target = s.lostfilmPage(ctx, target, post); target == "" {
-				return results, failed
+		var g errgroup.Group
+		g.SetLimit(siteRequests)
+		for i := range requests {
+			g.Go(func() error {
+				r := &requests[i]
+				r.target = strings.ReplaceAll(r.target, "CSRF_TOKEN", token)
+				if id == "lostfilm" && s.loggedIn { // its search answers with the series, whose page lists the torrents
+					if r.target = s.lostfilmPage(ctx, r.target, r.post); r.target == "" {
+						return nil
+					}
+				}
+				r.content, _, r.err = s.fetch(ctx, r.target, r.post, nil)
+				return nil
+			})
+		}
+		_ = g.Wait()
+
+		for _, r := range requests {
+			if r.err != nil {
+				log.Warningf("[%s] request failed: %s", id, r.err)
+				failed = failedRequest
+				continue
 			}
-		}
-		content, _, err := s.fetch(ctx, target, post, nil)
-		if err != nil {
-			log.Warningf("[%s] request failed: %s", id, err)
-			failed = failedRequest
-			continue
-		}
-		var found []Result
-		if d.flag("is_api") {
-			found = fromAPI(id, d, content, q.Languages)
-		} else {
-			found = fromPage(id, d, content, opts.on("use_debug_parser"))
-			if d.flag("subpage") {
-				found = s.subpages(ctx, found)
-			}
-			for i := range found {
-				found[i].URI = s.withHeaders(found[i].URI, target)
-			}
-		}
-		title := ""
-		if d.flag("filter_title") {
-			title = normalize(query)
-		}
-		for _, r := range found {
-			if ok, why := f.verify(r, title); ok {
-				r.Language = d.str("language")
-				r.Provider = fmt.Sprintf("[COLOR %s]%s[/COLOR]", d.str("color"), r.Provider)
-				r.id = id
-				results = append(results, r)
+			var found []Result
+			if d.flag("is_api") {
+				found = fromAPI(id, d, r.content, q.Languages)
 			} else {
-				log.Debugf("[%s] dropped %q: %s", id, r.Name, why)
+				found = fromPage(id, d, r.content, opts.on("use_debug_parser"))
+			}
+			title := ""
+			if d.flag("filter_title") {
+				title = normalize(r.query)
+			}
+			for _, res := range found {
+				if ok, why := f.verify(res, title); !ok {
+					log.Debugf("[%s] dropped %q: %s", id, res.Name, why)
+					continue
+				}
+				res.Language = d.str("language")
+				res.Provider = fmt.Sprintf("[COLOR %s]%s[/COLOR]", d.str("color"), res.Provider)
+				res.page = r.target
+				results = append(results, res)
 			}
 		}
 		results = cleanup(results, opts.on("allow_noseeds"))
+		if d.flag("is_api") {
+			continue
+		}
+		if d.flag("subpage") {
+			results = s.linked(ctx, f, results)
+		}
+		for i, r := range results {
+			results[i].URI = s.withHeaders(r.URI, r.page)
+		}
 	}
 	return f.best(results), failed
+}
+
+// request is a query of a definition, and what the site answered.
+type request struct {
+	query, extra, target string
+	post                 map[string]string
+
+	content string
+	err     error
+}
+
+// request fills in a query. It has no query text when it can't be made, see fill.
+func (s *session) request(sr search, q Query, opts General) request {
+	d := s.d
+	r := request{query: fill(d, unquoteTitle(sr.query, q), q), extra: fill(d, sr.extra, q)}
+	if opts.on("filter_quotes") {
+		r.query, r.extra = strings.ReplaceAll(r.query, "'", ""), strings.ReplaceAll(r.extra, "'", "")
+	}
+	for k, v := range d.strings("post_data") {
+		if r.post == nil {
+			r.post = map[string]string{}
+		}
+		r.post[k] = strings.ReplaceAll(strings.ReplaceAll(v, "QUERY", r.query), "EXTRA", r.extra)
+	}
+	r.target = searchURL(d, q, quote(r.query, d.str("charset")), quote(r.extra, d.str("charset")))
+	r.target = strings.NewReplacer("USERNAME", s.set.Username, "PASSKEY", s.set.Passkey).Replace(r.target)
+	return r
 }
 
 var csrfRe = regexp.MustCompile(`name="_?csrf_?[tT]oken" value="(.*?)"`)
@@ -341,7 +392,7 @@ func (s *session) login(ctx context.Context) (csrf string, err error) {
 			return "", err
 		}
 		if failed := d.str("login_failed"); failed != "" {
-			if re, err := regexp.Compile(failed); err == nil && re.MatchString(page) {
+			if re := regexes.get(failed); re != nil && re.MatchString(page) {
 				return "", errors.New("wrong username or password")
 			}
 		}
@@ -436,30 +487,43 @@ func (s *session) fetch(ctx context.Context, target string, post, headers map[st
 	return string(content), resp.Header.Get("Content-Type"), err
 }
 
-// subpageWorkers is how many result pages of one provider are fetched at once (as in Burst).
-const subpageWorkers = 5
+// siteRequests is how many requests of a search a site gets at once (as in Burst).
+const siteRequests = 5
 
-// subpages replaces each result's link to its page with the magnet or torrent link found on that page.
-// Results whose page has none, or is not fetched before ctx ends, are dropped.
-func (s *session) subpages(ctx context.Context, results []Result) []Result {
+// linked replaces the results' links to their pages with the magnet or torrent links found there, and drops those
+// without one. The best results come first and only as many as max_results needs: each is a request to the site.
+func (s *session) linked(ctx context.Context, f *filter, results []Result) (out []Result) {
+	for rest := f.ranked(results); len(rest) > 0 && (f.limit() == 0 || len(out) < f.limit()); {
+		n := len(rest)
+		if f.limit() > 0 {
+			n = min(n, max(f.limit()-len(out), siteRequests))
+		}
+		s.subpages(ctx, rest[:n])
+		out = cleanup(append(out, rest[:n]...), f.opts.on("allow_noseeds"))
+		rest = rest[n:]
+	}
+	return out
+}
+
+// subpages replaces each result's link to its page with the magnet or torrent link found on that page, "" when
+// the page has none or is not fetched before ctx ends.
+func (s *session) subpages(ctx context.Context, results []Result) {
 	var headers map[string]string
 	if s.d.str("subpage_mode") == "xhr" {
 		headers = map[string]string{"X-Requested-With": "XMLHttpRequest"}
 	}
-	slots := make(chan struct{}, subpageWorkers)
-	var wg sync.WaitGroup
+	var g errgroup.Group
+	g.SetLimit(siteRequests)
 	for i := range results {
 		r := &results[i]
-		if r.Name == "" || r.URI == "" || strings.HasPrefix(r.URI, "magnet") {
+		if r.URI == "" || strings.HasPrefix(r.URI, "magnet") {
 			continue
 		}
-		wg.Go(func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
+		g.Go(func() error {
 			page := r.URI
 			r.URI = ""
 			if ctx.Err() != nil {
-				return
+				return nil
 			}
 			content, contentType, err := s.fetch(ctx, page, nil, headers)
 			switch {
@@ -470,10 +534,10 @@ func (s *session) subpages(ctx context.Context, results []Result) []Result {
 			default:
 				r.URI = linkOnPage(s.d, content)
 			}
+			return nil
 		})
 	}
-	wg.Wait()
-	return results
+	_ = g.Wait()
 }
 
 // The links Burst looks for on a result's page, in its order.
@@ -538,7 +602,9 @@ func fromPage(id string, d Definition, content string, debug bool) []Result {
 			log.Infof("[%s] Parser debug | "+format, append([]any{id}, args...)...)
 		}
 	}
-	debugf("page of %d bytes: %s", len(content), strings.NewReplacer("\r", "", "\n", "").Replace(content))
+	if debug { // it copies the page
+		debugf("page of %d bytes: %s", len(content), strings.NewReplacer("\r", "", "\n", "").Replace(content))
+	}
 	dom, err := html.Parse(strings.NewReader(content))
 	if err != nil {
 		log.Warningf("[%s] could not parse the page: %s", id, err)

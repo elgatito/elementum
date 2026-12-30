@@ -88,7 +88,7 @@ func NewDNSProvider(provider string) (uri string, p *net.Resolver, err error) {
 		PreferGo: true, // Use Go's pure-Go DNS resolver
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			d := net.Dialer{Timeout: 5 * time.Second}
-			return d.DialContext(ctx, network, fmt.Sprintf("%s:53", provider))
+			return d.DialContext(ctx, network, net.JoinHostPort(provider, "53"))
 		},
 	}
 

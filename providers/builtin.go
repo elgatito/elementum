@@ -26,7 +26,7 @@ const (
 	SourceBoth
 )
 
-func init() { burst.Client = proxy.GetProxyClient }
+func init() { burst.Client, burst.APIClient = proxy.GetProxyClient, proxy.GetAPIClient }
 
 // builtinSearcher is Elementum's own search behind the Searcher interfaces. It builds the same search
 // objects the Kodi provider add-ons get, so both search for the same titles and years.

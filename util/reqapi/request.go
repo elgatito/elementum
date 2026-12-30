@@ -311,7 +311,7 @@ func (r *Request) Do() (err error) {
 				r.Payload = bytes.NewBuffer(r.originalPayload)
 				req.Payload = r.Payload
 			}
-			resp, err = r.API.GetSession().Send(req)
+			resp, err = r.API.GetSession(r.URL).Send(req)
 
 			r.ApplyResponse(resp)
 

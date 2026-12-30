@@ -4,6 +4,7 @@ import (
 	"net/url"
 
 	"github.com/elgatito/elementum/fanart"
+	"github.com/elgatito/elementum/util"
 )
 
 //go:generate go tool msgp -o msgp.go -io=false -tests=false
@@ -228,6 +229,22 @@ type ExternalIDs struct {
 	FreeBaseID  string `json:"freebase_id"`
 	FreeBaseMID string `json:"freebase_mid"`
 	TVDBID      any    `json:"tvdb_id"`
+}
+
+// TVDB returns the TheTVDB id, 0 when TMDB does not have it or did not send the external ids.
+func (e *ExternalIDs) TVDB() int {
+	if e == nil {
+		return 0
+	}
+	return util.StrInterfaceToInt(e.TVDBID)
+}
+
+// IMDB returns the IMDb id, "" when TMDB does not have it or did not send the external ids.
+func (e *ExternalIDs) IMDB() string {
+	if e == nil {
+		return ""
+	}
+	return e.IMDBId
 }
 
 // ContentRating ...

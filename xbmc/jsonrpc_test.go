@@ -77,7 +77,7 @@ func TestJSONRPCHungKodi(t *testing.T) {
 	jsonRPCTimeout = 50 * time.Millisecond
 
 	done := make(chan error, 1)
-	go func() { done <- XBMCHost{Host: "127.0.0.1"}.executeJSONRPC("JSONRPC.Ping", nil, nil) }()
+	go func() { done <- (&XBMCHost{Host: "127.0.0.1"}).executeJSONRPC("JSONRPC.Ping", nil, nil) }()
 	select {
 	case err := <-done:
 		if err == nil {

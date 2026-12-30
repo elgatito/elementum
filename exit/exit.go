@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
+	"time"
 
 	"github.com/elgatito/elementum/util/event"
 
@@ -31,6 +32,9 @@ var (
 	Closer event.Event
 	Server *http.Server
 
+	// shutdownTimeout is how long open requests have to end
+	shutdownTimeout = 5 * time.Second
+
 	log = logging.MustGetLogger("exit")
 )
 
@@ -48,7 +52,12 @@ func Exit(code int) {
 	Code = code
 
 	if Server != nil {
-		Server.Shutdown(context.Background())
+		// A paused video or the events of an open Web UI never end by themselves
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := Server.Shutdown(ctx); err != nil {
+			Server.Close()
+		}
 	}
 
 	if IsShared {

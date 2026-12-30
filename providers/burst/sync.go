@@ -96,7 +96,7 @@ func github(ctx context.Context, method, target, token string, body any) ([]byte
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	client := *Client()
+	client := *APIClient()
 	client.Jar = nil
 	resp, err := client.Do(req)
 	if err != nil {
@@ -476,7 +476,7 @@ func githubForm(ctx context.Context, path string, form url.Values, out any) erro
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	client := *Client()
+	client := *APIClient()
 	client.Jar = nil
 	resp, err := client.Do(req)
 	if err != nil {

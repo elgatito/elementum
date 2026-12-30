@@ -134,6 +134,7 @@ func NewService() *Service {
 
 	s.q = NewQueue(s)
 
+	proxy.Reload()
 	s.configure()
 	if s.Session == nil || s.Session.Swigcptr() == 0 {
 		log.Error("Could not start Session")
@@ -339,8 +340,6 @@ func (s *Service) configure() {
 	defer s.updatingInterfaces.Unlock()
 
 	log.Info("Configuring client...")
-
-	proxy.Reload()
 
 	if _, err := os.Stat(s.config.TorrentsPath); errors.Is(err, os.ErrNotExist) {
 		if err := os.Mkdir(s.config.TorrentsPath, 0755); err != nil {

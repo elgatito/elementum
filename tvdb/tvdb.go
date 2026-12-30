@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -128,7 +129,7 @@ func getShow(tvdbID int, language string) (*Show, error) {
 		Actors []*Actor `xml:"Actor"`
 	}
 
-	resp, err := proxy.GetClient().Get(fmt.Sprintf("%s/%s/series/%d/all/%s.zip", endpoint, apiKey, tvdbID, language))
+	resp, err := proxy.GetAPIClient().Get(fmt.Sprintf("%s/%s/series/%d/all/%s.zip", endpoint, apiKey, tvdbID, language))
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +243,10 @@ func (s *Season) GetEpisode(number int) *Episode {
 
 // GetShow ...
 func GetShow(tvdbID int, language string) (*Show, error) {
+	if tvdbID <= 0 {
+		return nil, errors.New("the show has no TVDB id")
+	}
+
 	var show *Show
 	cacheStore := cache.NewDBStore()
 	key := fmt.Sprintf(cache.TVDBShowByIDKey, tvdbID, language)

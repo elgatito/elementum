@@ -2,6 +2,8 @@ package reqapi
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"time"
 
@@ -77,8 +79,11 @@ func (api *API) GetURL(url string) string {
 	}
 }
 
-func (api *API) GetSession() *napping.Session {
-	return &napping.Session{
-		Client: proxy.GetAPIClient(),
+func (api *API) GetSession(target string) *napping.Session {
+	s := &napping.Session{Client: proxy.GetAPIClient()}
+	// The user's own server without a host name, like Scrob at home, has hardly a certificate that is valid
+	if u, err := url.Parse(target); err == nil && net.ParseIP(u.Hostname()) != nil {
+		s.Client = proxy.GetClient()
 	}
+	return s
 }

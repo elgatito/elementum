@@ -1267,8 +1267,7 @@ func (btp *Player) smartMatch(choices []*CandidateFile) {
 	var tvdbShow *tvdb.Show
 	// If show is Anime, we will need Tvdb Show entry for getting absolute numbers for episodes
 	if show.IsAnime() {
-		tvdbID := util.StrInterfaceToInt(show.ExternalIDs.TVDBID)
-		tvdbShow, _ = tvdb.GetShow(tvdbID, config.Get().Language)
+		tvdbShow, _ = tvdb.GetShow(show.ExternalIDs.TVDB(), config.Get().Language)
 	}
 
 	hash := btp.t.InfoHash()

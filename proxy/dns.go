@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
-	"github.com/anacrolix/sync"
 	"github.com/elgatito/elementum/config"
 )
 
@@ -62,51 +62,44 @@ var (
 	// Should contain the custom DoH server URL if configured, otherwise empty.
 	customDoHServer = ""
 
-	commonResolver  = &CustomDNS{}
-	opennicResolver = &CustomDNS{}
-
-	commonLock  = sync.RWMutex{}
-	opennicLock = sync.RWMutex{}
+	// Replaced by reloadDNS while requests use them
+	commonResolver, opennicResolver atomic.Pointer[CustomDNS]
 )
 
+func init() {
+	commonResolver.Store(&CustomDNS{})
+	opennicResolver.Store(&CustomDNS{})
+}
+
 func reloadDNS() {
-	commonLock.Lock()
-	opennicLock.Lock()
-
-	defer func() {
-		commonLock.Unlock()
-		opennicLock.Unlock()
-	}()
-
-	if config.Get().InternalDNSServer == "custom" {
+	switch server := config.Get().InternalDNSServer; {
+	case server == "custom":
 		// For custom use, we will use the configured DoH server URL.
 		customDoHServer = config.Get().InternalDNSServerCustom
-		commonResolver = UseDoHProviders(CustomProvider)
-	} else if strings.Contains(config.Get().InternalDNSServer, "+") {
+		commonResolver.Store(UseDoHProviders(CustomProvider))
+	case strings.Contains(server, "+"):
 		// For all-in-one we use all the DNS servers configured in the settings.
-		commonResolver = UseDoHProviders(GoogleProvider, CloudflareProvider, Quad9Provider, OpenNameServerProvider)
-	} else {
-		// For specific provider selection, we use the selected provider from the settings.
-		switch config.Get().InternalDNSServer {
-		case "Cloudflare":
-			commonResolver = UseDoHProviders(CloudflareProvider)
-		case "Google":
-			commonResolver = UseDoHProviders(GoogleProvider)
-		case "Quad9":
-			commonResolver = UseDoHProviders(Quad9Provider)
-		case "OpenNameServer.org":
-			commonResolver = UseDoHProviders(OpenNameServerProvider)
-		default:
-			commonResolver = UseDoHProviders(GoogleProvider, CloudflareProvider, Quad9Provider)
-		}
+		commonResolver.Store(UseDoHProviders(GoogleProvider, CloudflareProvider, Quad9Provider, OpenNameServerProvider))
+	case server == "Cloudflare":
+		commonResolver.Store(UseDoHProviders(CloudflareProvider))
+	case server == "Google":
+		commonResolver.Store(UseDoHProviders(GoogleProvider))
+	case server == "Quad9":
+		commonResolver.Store(UseDoHProviders(Quad9Provider))
+	case server == "OpenNameServer.org":
+		commonResolver.Store(UseDoHProviders(OpenNameServerProvider))
+	default:
+		commonResolver.Store(UseDoHProviders(GoogleProvider, CloudflareProvider, Quad9Provider))
 	}
 
-	opennicResolver = UseDNSProviders(defaultOpenNICResolverServers...)
-
+	opennicResolver.Store(UseDNSProviders(defaultOpenNICResolverServers...))
 	if config.Get().InternalDNSOpenNICUse {
-		opennicResolvers, source := fetchOpenNICResolvers()
-		opennicResolver = UseDNSProviders(opennicResolvers...)
-		log.Debugf("Configured OpenNIC resolvers from %s: %+v", source, opennicResolvers)
+		// Nobody waits for the list: the default servers answer until it is here
+		go func() {
+			servers, source := fetchOpenNICResolvers()
+			opennicResolver.Store(UseDNSProviders(servers...))
+			log.Debugf("Configured OpenNIC resolvers from %s: %+v", source, servers)
+		}()
 	}
 }
 
@@ -126,11 +119,8 @@ func resolveAddr(ctx context.Context, addr string) (ret []string, err error) {
 		}
 	}
 
-	commonLock.RLock()
-	defer commonLock.RUnlock()
-
 	// Resolve with common resolver using DoH
-	if resp, err := commonResolver.Query(ctx, addr); err == nil {
+	if resp, err := commonResolver.Load().Query(ctx, addr); err == nil {
 		return IPs(resp), err
 	} else {
 		return nil, err
@@ -156,10 +146,7 @@ func shouldUseOpenNIC(zone string, useForRegular bool) bool {
 func resolveOpennicAddr(ctx context.Context, host string) (ips []string) {
 	defer perf.ScopeTimer()()
 
-	opennicLock.RLock()
-	defer opennicLock.RUnlock()
-
-	ipsResolved, err := opennicResolver.Query(ctx, host)
+	ipsResolved, err := opennicResolver.Load().Query(ctx, host)
 	if err == nil && len(ipsResolved) > 0 {
 		for _, i := range ipsResolved {
 			ips = append(ips, i.String())
@@ -211,7 +198,6 @@ func fetchOpenNICResolvers() ([]string, string) {
 
 func parseOpenNICResolvers(body string) []string {
 	servers := make([]string, 0)
-	seen := make(map[string]struct{})
 
 	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
@@ -223,14 +209,9 @@ func parseOpenNICResolvers(body string) []string {
 			log.Debugf("Ignoring invalid OpenNIC resolver from API: %s", line)
 			continue
 		}
-
-		resolverAddr := net.JoinHostPort(line, "53")
-		if _, exists := seen[resolverAddr]; exists {
-			continue
+		if !slices.Contains(servers, line) {
+			servers = append(servers, line)
 		}
-
-		seen[resolverAddr] = struct{}{}
-		servers = append(servers, resolverAddr)
 	}
 
 	return servers

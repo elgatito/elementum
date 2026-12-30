@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"testing"
 )
 
@@ -161,16 +162,7 @@ func TestIPs(t *testing.T) {
 func TestResolveOpennicAddr_NoProviders(t *testing.T) {
 	ctx := context.Background()
 
-	opennicLock.Lock()
-	originalResolver := opennicResolver
-	opennicResolver = &CustomDNS{providers: nil}
-	opennicLock.Unlock()
-
-	defer func() {
-		opennicLock.Lock()
-		opennicResolver = originalResolver
-		opennicLock.Unlock()
-	}()
+	defer opennicResolver.Store(opennicResolver.Swap(&CustomDNS{}))
 
 	ips := resolveOpennicAddr(ctx, "test.bbs")
 	if len(ips) != 0 {
@@ -183,16 +175,7 @@ func TestResolveOpennicAddr_NoProviders(t *testing.T) {
 func TestResolveAddr_NonOpennic_NoProviders(t *testing.T) {
 	ctx := context.Background()
 
-	commonLock.Lock()
-	originalResolver := commonResolver
-	commonResolver = &CustomDNS{providers: nil}
-	commonLock.Unlock()
-
-	defer func() {
-		commonLock.Lock()
-		commonResolver = originalResolver
-		commonLock.Unlock()
-	}()
+	defer commonResolver.Store(commonResolver.Swap(&CustomDNS{}))
 
 	ips, err := resolveAddr(ctx, "example.com")
 	if err == nil {
@@ -208,25 +191,8 @@ func TestResolveAddr_NonOpennic_NoProviders(t *testing.T) {
 func TestResolveAddr_OpennicDomain_NoProviders(t *testing.T) {
 	ctx := context.Background()
 
-	commonLock.Lock()
-	originalCommon := commonResolver
-	commonResolver = &CustomDNS{providers: nil}
-	commonLock.Unlock()
-
-	opennicLock.Lock()
-	originalOpennic := opennicResolver
-	opennicResolver = &CustomDNS{providers: nil}
-	opennicLock.Unlock()
-
-	defer func() {
-		commonLock.Lock()
-		commonResolver = originalCommon
-		commonLock.Unlock()
-
-		opennicLock.Lock()
-		opennicResolver = originalOpennic
-		opennicLock.Unlock()
-	}()
+	defer commonResolver.Store(commonResolver.Swap(&CustomDNS{}))
+	defer opennicResolver.Store(opennicResolver.Swap(&CustomDNS{}))
 
 	ips, err := resolveAddr(ctx, "test.bbs")
 	if err == nil {
@@ -299,9 +265,7 @@ func TestResolveAddr_DefaultPerProvider(t *testing.T) {
 	}
 
 	for _, provider := range DoHProviders {
-		commonLock.Lock()
-		commonResolver = UseDoHProviders(provider)
-		commonLock.Unlock()
+		commonResolver.Store(UseDoHProviders(provider))
 
 		for _, tt := range tests {
 			t.Run(fmt.Sprintf("%d-%s", provider, tt.addr), func(t *testing.T) {
@@ -355,5 +319,25 @@ func TestUseDoHProviders_SkipsBrokenProvider(t *testing.T) {
 	}
 	if c := UseDoHProviders(CustomProvider); len(c.providers) != 0 {
 		t.Errorf("expected broken provider to be skipped, got %d providers", len(c.providers))
+	}
+}
+
+// TestOpenNICServers tests that the servers of OpenNIC's list are asked at port 53.
+func TestOpenNICServers(t *testing.T) {
+	servers := parseOpenNICResolvers("127.0.0.1\n\nnot an address\n 127.0.0.1 \n::1\n")
+	if !slices.Equal(servers, []string{"127.0.0.1", "::1"}) {
+		t.Fatalf("servers: %q", servers)
+	}
+	_, resolver, err := NewDNSProvider(servers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := resolver.Dial(context.Background(), "udp", "ignored:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if got := conn.RemoteAddr().String(); got != "127.0.0.1:53" {
+		t.Errorf("asks %s", got)
 	}
 }

@@ -1,9 +1,13 @@
 package api
 
 import (
+	"slices"
+	"sync"
+
+	"github.com/gin-gonic/gin"
+
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/xbmc"
-	"github.com/gin-gonic/gin"
 )
 
 var (
@@ -12,15 +16,14 @@ var (
 
 	// TVMenu represents Custom TV menu
 	TVMenu = Menu{Name: "TVMenu"}
-
-	addAction = 0
 )
 
-// Menu ...
+// Menu is the lists the user added to the menu of movies or shows.
 type Menu struct {
-	Name        string      `json:"name"`
-	AddItems    []*MenuItem `json:"add_items"`
-	RemoveItems []*MenuItem `json:"remove_items"`
+	Name     string      `json:"name"`
+	AddItems []*MenuItem `json:"add_items"`
+
+	mu sync.Mutex
 }
 
 // MenuItem ...
@@ -31,112 +34,64 @@ type MenuItem struct {
 
 // Load ...
 func (m *Menu) Load() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	database.GetCache().GetObject(database.CommonBucket, m.Name, m)
 }
 
-// Save ...
-func (m *Menu) Save() {
-	database.GetCache().SetObject(database.CommonBucket, m.Name, m)
+// Items returns the lists of the menu. An edit replaces the slice and does not change it.
+func (m *Menu) Items() []*MenuItem {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.AddItems
 }
 
-// Add ...
-func (m *Menu) Add(action int, i *MenuItem) {
-	if m.Has(action, i) != -1 {
-		return
-	}
-
-	if action == addAction {
-		m.AddItems = append(m.AddItems, i)
-	} else {
-		m.RemoveItems = append(m.RemoveItems, i)
-	}
-
-	m.Save()
+// Contains tells whether a list is in the menu.
+func (m *Menu) Contains(link string) bool {
+	return slices.ContainsFunc(m.Items(), hasLink(link))
 }
 
-// Remove ...
-func (m *Menu) Remove(action int, i *MenuItem) {
-	ei := m.Has(action, i)
-	if ei == -1 {
-		return
+// Add puts a list into the menu, once.
+func (m *Menu) Add(i *MenuItem) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !slices.ContainsFunc(m.AddItems, hasLink(i.Link)) {
+		m.AddItems = append(slices.Clone(m.AddItems), i)
+		database.GetCache().SetObject(database.CommonBucket, m.Name, m)
 	}
-
-	if action == addAction {
-		m.AddItems = append(m.AddItems[:ei], m.AddItems[ei+1:]...)
-	} else {
-		m.RemoveItems = append(m.RemoveItems[:ei], m.RemoveItems[ei+1:]...)
-	}
-
-	m.Save()
 }
 
-// Contains ...
-func (m *Menu) Contains(action int, i *MenuItem) bool {
-	return m.Has(action, i) != -1
+// Remove takes a list out of the menu.
+func (m *Menu) Remove(i *MenuItem) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if slices.ContainsFunc(m.AddItems, hasLink(i.Link)) {
+		m.AddItems = slices.DeleteFunc(slices.Clone(m.AddItems), hasLink(i.Link))
+		database.GetCache().SetObject(database.CommonBucket, m.Name, m)
+	}
 }
 
-// Has ...
-func (m *Menu) Has(action int, i *MenuItem) int {
-	if action == addAction {
-		for index, ii := range m.AddItems {
-			if ii.Link == i.Link {
-				return index
-			}
-		}
-		return -1
-	}
-
-	for index, ii := range m.RemoveItems {
-		if ii.Link == i.Link {
-			return index
-		}
-	}
-	return -1
+func hasLink(link string) func(*MenuItem) bool {
+	return func(i *MenuItem) bool { return i.Link == link }
 }
 
 // MenuAdd ...
-func MenuAdd(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
-
-	mediaType := ctx.Params.ByName("type")
-	name := ctx.Query("name")
-	link := ctx.Query("link")
-
-	i := &MenuItem{Name: name, Link: link}
-	log.Debugf("Adding menu item: %#v", i)
-
-	if mediaType == "movie" {
-		MovieMenu.Add(addAction, i)
-	} else {
-		TVMenu.Add(addAction, i)
-	}
-
-	ctx.String(200, "")
-	xbmcHost.Refresh()
-}
+func MenuAdd(ctx *gin.Context) { editMenu(ctx, (*Menu).Add) }
 
 // MenuRemove ...
-func MenuRemove(ctx *gin.Context) {
+func MenuRemove(ctx *gin.Context) { editMenu(ctx, (*Menu).Remove) }
+
+func editMenu(ctx *gin.Context, edit func(*Menu, *MenuItem)) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 	if xbmcHost == nil {
 		return
 	}
 
-	mediaType := ctx.Params.ByName("type")
-	name := ctx.Query("name")
-	link := ctx.Query("link")
-
-	i := &MenuItem{Name: name, Link: link}
-	log.Debugf("Deleting menu item: %#v", i)
-
-	if mediaType == "movie" {
-		MovieMenu.Remove(addAction, i)
-	} else {
-		TVMenu.Remove(addAction, i)
+	menu := &TVMenu
+	if ctx.Params.ByName("type") == "movie" {
+		menu = &MovieMenu
 	}
+	edit(menu, &MenuItem{Name: ctx.Query("name"), Link: ctx.Query("link")})
 
 	ctx.String(200, "")
 	xbmcHost.Refresh()

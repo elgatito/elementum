@@ -101,20 +101,36 @@ func text(n *html.Node) string {
 	return b.String()
 }
 
-var cssCache sync.Map // selector text -> cascadia.Sel, nil for a selector that does not compile
+// compiled keeps compiled patterns by their text. They come from definitions and settings, so there are few.
+type compiled[T any] struct {
+	patterns sync.Map
+	compile  func(string) (T, error)
+}
+
+// get returns the zero T for a pattern that does not compile, which is logged once.
+func (c *compiled[T]) get(pattern string) T {
+	cached, ok := c.patterns.Load(pattern)
+	if !ok {
+		v, err := c.compile(pattern)
+		if err != nil {
+			log.Errorf("Bad pattern %q: %s", pattern, err)
+			v = *new(T)
+		}
+		cached, _ = c.patterns.LoadOrStore(pattern, v)
+	}
+	v, _ := cached.(T)
+	return v
+}
+
+var (
+	selectors = compiled[cascadia.Sel]{compile: cascadia.Parse}
+	// shortcut: Go's RE2 has no look-arounds or backreferences; no bundled definition uses them.
+	regexes = compiled[*regexp.Regexp]{compile: regexp.Compile}
+)
 
 // css returns the elements below n matching a CSS selector, in document order.
 func css(n *html.Node, selector string) []*html.Node {
-	cached, ok := cssCache.Load(selector)
-	if !ok {
-		sel, err := cascadia.Parse(selector)
-		if err != nil {
-			log.Errorf("Bad CSS selector %q: %s", selector, err)
-			sel = nil
-		}
-		cached, _ = cssCache.LoadOrStore(selector, sel)
-	}
-	if sel, _ := cached.(cascadia.Sel); sel != nil {
+	if sel := selectors.get(selector); sel != nil {
 		return cascadia.QueryAll(n, sel)
 	}
 	return nil
@@ -332,10 +348,9 @@ func evalOp(op string, s map[string]any, row *html.Node, key string) (string, er
 		}
 		return string(r[from:to]), nil
 	case "regex", "resub":
-		// shortcut: Go's RE2 has no look-arounds or backreferences; no bundled definition uses them.
-		re, err := regexp.Compile(str("pattern"))
-		if err != nil {
-			return "", err
+		re := regexes.get(str("pattern"))
+		if re == nil {
+			return "", fmt.Errorf("bad pattern %q", str("pattern"))
 		}
 		if op == "resub" {
 			return re.ReplaceAllString(arg, str("repl")), nil

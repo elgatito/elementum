@@ -67,8 +67,14 @@ func keepIdle(addr string, c *connection) {
 	})
 }
 
+// errNoKodi is the answer to every call when no Kodi is connected, as the Web UI and players work without one.
+var errNoKodi = errors.New("no Kodi is connected")
+
 // call sends a request to a port of the host and waits for the answer, forever if timeout is 0.
-func (h XBMCHost) call(port, method string, params, retVal any, timeout time.Duration) error {
+func (h *XBMCHost) call(port, method string, params, retVal any, timeout time.Duration) error {
+	if h == nil {
+		return errNoKodi
+	}
 	if params == nil {
 		params = Args{}
 	}

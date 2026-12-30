@@ -9,6 +9,7 @@ package burst
 //go:generate python3 bundle.py
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"net/url"
@@ -142,8 +143,10 @@ func Load(dir string) map[string]Definition {
 	}
 	if dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err == nil {
-			// Rewritten on every load and never read back: edits belong in other files.
-			_ = os.WriteFile(filepath.Join(dir, reference), bundled, 0o644)
+			// Never used: edits belong in other files.
+			if old, err := os.ReadFile(filepath.Join(dir, reference)); err != nil || !bytes.Equal(old, bundled) {
+				_ = os.WriteFile(filepath.Join(dir, reference), bundled, 0o644)
+			}
 			writeIcons(dir)
 		}
 		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))

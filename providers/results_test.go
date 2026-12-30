@@ -204,6 +204,19 @@ func TestSearchTitles(t *testing.T) {
 	}
 }
 
+// TMDB can answer without the ids of other sites, the search goes on by the title.
+func TestSearchWithoutExternalIDs(t *testing.T) {
+	as := NewAddonSearcher(nil, "127.0.0.1:1", "test")
+	show := &tmdb.Show{Entity: tmdb.Entity{ID: 5, OriginalName: "Dark"}}
+	season, episode := &tmdb.Season{Season: 1}, &tmdb.Episode{SeasonNumber: 1, EpisodeNumber: 2}
+	if o := as.GetSeasonSearchObject(show, season); o.Title != "dark" || o.IMDBId != "" || o.TVDBId != 0 {
+		t.Errorf("season: %+v", o)
+	}
+	if o := as.GetEpisodeSearchObject(show, season, episode); o.Title != "dark" || o.IMDBId != "" || o.TVDBId != 0 {
+		t.Errorf("episode: %+v", o)
+	}
+}
+
 // Providers choose the language themselves, and fall back to others. So they need the titles in all languages, also of what
 // is cached without the descriptions in the languages the user does not have.
 func TestTitlesInAllLanguages(t *testing.T) {

@@ -293,7 +293,7 @@ func DoDownload(id string) (*os.File, string, string, error) {
 		return nil, "", "", err
 	}
 
-	resp, err := proxy.GetClient().Get(downloadResp.Link)
+	resp, err := proxy.GetAPIClient().Get(downloadResp.Link)
 	if err != nil {
 		return nil, "", "", err
 	}

@@ -1,18 +1,19 @@
 package burst
 
 import (
+	"cmp"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/dlclark/regexp2"
 )
 
 // Burst's result filters (filtering.py): what a name must and must not contain, by the general options.
 
-// The patterns of each resolution, lowest first: the last one found in a name is its resolution.
+// The patterns of each resolution, lowest first: the highest one found in a name is its resolution.
 var resolutions = []struct {
 	id       string
 	patterns []string
@@ -87,25 +88,17 @@ func newFilter(opts General, q Query) *filter {
 	return f
 }
 
-var keysRx sync.Map // joined patterns -> *regexp2.Regexp
+// regexp2, as in episodes.go: \W must not take Cyrillic letters for separators, as Go's regexp does
+var keysRx = compiled[*regexp2.Regexp]{compile: func(patterns string) (*regexp2.Regexp, error) {
+	return regexp2.Compile(`\W+((?:`+patterns+`))\W+`, regexp2.None)
+}}
 
 // included reports whether a name has one of the patterns as a word of its own.
 func included(name string, patterns []string) bool {
 	if len(patterns) == 0 {
 		return false
 	}
-	key := strings.Join(patterns, "\x00")
-	cached, ok := keysRx.Load(key)
-	if !ok {
-		// regexp2, as in episodes.go: \W must not take Cyrillic letters for separators, as Go's regexp does
-		re, err := regexp2.Compile(`\W+((?:`+strings.Join(patterns, ")|(?:")+`))\W+`, regexp2.None)
-		if err != nil {
-			log.Errorf("Bad filter keywords %q: %s", patterns, err)
-			re = nil
-		}
-		cached, _ = keysRx.LoadOrStore(key, re)
-	}
-	re, _ := cached.(*regexp2.Regexp)
+	re := keysRx.get(strings.Join(patterns, ")|(?:"))
 	if re == nil {
 		return false
 	}
@@ -115,13 +108,12 @@ func included(name string, patterns []string) bool {
 
 // resolution returns the resolution of a name (480p when it names none) and its rank, lowest 0.
 func resolution(name string) (string, int) {
-	id, rank := "filter_480p", 0
-	for i, r := range resolutions {
-		if included(name, r.patterns) {
-			id, rank = r.id, i
+	for rank := len(resolutions) - 1; rank >= 0; rank-- {
+		if r := resolutions[rank]; included(name, r.patterns) {
+			return r.id, rank
 		}
 	}
-	return id, rank
+	return "filter_480p", 0
 }
 
 // verify reports whether a result passes the filters, and why not. title is the searched text for the
@@ -173,7 +165,10 @@ func (f *filter) verify(r Result, title string) (bool, string) {
 	return true, ""
 }
 
-var floatRe = regexp.MustCompile(`[\d.]+`)
+var (
+	sizeRe    = regexp.MustCompile(`([\d.]+)[\s\x{a0}]*([KMGTКМГТ]?)`)
+	sizeUnits = map[string]float64{"": 1, "K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "К": 1e3, "М": 1e6, "Г": 1e9, "Т": 1e12}
+)
 
 // sizeBytes reads "1.4 GB", "700 MB" or "1,4 ГБ"-like sizes with a K, M, G or T; 0 when it can't.
 func sizeBytes(size string) float64 {
@@ -188,32 +183,54 @@ func sizeBytes(size string) float64 {
 	case comma > 0:
 		s = strings.ReplaceAll(s, ",", ".")
 	}
-	n, _ := strconv.ParseFloat(floatRe.FindString(s), 64)
-	for unit, factor := range map[string]float64{"K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12} {
-		if strings.Contains(s, unit) {
-			n *= factor
-		}
+	m := sizeRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0
 	}
-	return n
+	n, _ := strconv.ParseFloat(m[1], 64)
+	return n * sizeUnits[m[2]]
 }
 
-// best keeps a provider's results up to the max_results option, ordered by sort_by.
-func (f *filter) best(results []Result) []Result {
+// ranked returns results ordered by the sort_by option, best first.
+func (f *filter) ranked(results []Result) []Result {
+	sortBy := int(f.opts.num("sort_by"))
 	rank := func(r Result) float64 {
-		_, res := resolution(normalize(r.Name))
-		switch int(f.opts.num("sort_by")) {
-		case 0:
-			return float64(res)
+		switch sortBy {
 		case 1:
 			return float64(r.Seeds)
 		case 2:
 			return sizeBytes(r.Size)
 		}
+		_, res := resolution(normalize(r.Name))
+		if sortBy == 0 {
+			return float64(res)
+		}
 		return float64((r.Seeds + 1) * 3 * (res + 1)) // balanced
 	}
-	sort.SliceStable(results, func(i, j int) bool { return rank(results[i]) > rank(results[j]) })
-	if limit := int(f.opts.num("max_results")); limit > 0 && len(results) > limit {
+	type item struct {
+		Result
+		rank float64
+	}
+	items := make([]item, len(results))
+	for i, r := range results { // once for each: finding a resolution is slow
+		items[i] = item{r, rank(r)}
+	}
+	slices.SortStableFunc(items, func(a, b item) int { return cmp.Compare(b.rank, a.rank) })
+	out := make([]Result, len(items))
+	for i := range items {
+		out[i] = items[i].Result
+	}
+	return out
+}
+
+// best keeps a provider's results up to the max_results option, ordered by sort_by.
+func (f *filter) best(results []Result) []Result {
+	results = f.ranked(results)
+	if limit := f.limit(); limit > 0 && len(results) > limit {
 		results = results[:limit]
 	}
 	return results
 }
+
+// limit is how many results of a provider are kept, 0 for all.
+func (f *filter) limit() int { return max(int(f.opts.num("max_results")), 0) }

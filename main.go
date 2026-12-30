@@ -179,6 +179,7 @@ func main() {
 	if err := config.Init(); err != nil {
 		fmt.Printf("Error initializing config: %s", err)
 		exit.Exit(exit.ExitCodeError)
+		return
 	}
 
 	// Make sure we are properly multithreaded.
@@ -247,14 +248,13 @@ func main() {
 	s := bittorrent.NewService()
 
 	var shutdown = func(code int) {
-		if s == nil || s.Closer.IsSet() {
+		// Kodi, a signal and the API can ask for it at the same time
+		if s == nil || !s.Closer.Set() {
 			return
 		}
 
 		// Set global Closer
 		broadcast.Closer.Set()
-
-		s.Closer.Set()
 
 		log.Infof("Shutting down with code %d ...", code)
 		proxy.StopProxy()

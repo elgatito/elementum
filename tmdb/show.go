@@ -238,8 +238,7 @@ func (show *Show) IsAnime() bool {
 
 // ShowInfo returns absolute episode number and show title
 func (show *Show) ShowInfo(episode *Episode) (an int, st string) {
-	tvdbID := util.StrInterfaceToInt(show.ExternalIDs.TVDBID)
-	if tvdbShow, err := tvdb.GetShow(tvdbID, config.Get().Language); err == nil {
+	if tvdbShow, err := tvdb.GetShow(show.ExternalIDs.TVDB(), config.Get().Language); err == nil {
 		return show.ShowInfoWithTVDBShow(episode, tvdbShow)
 	}
 
@@ -271,7 +270,7 @@ func (show *Show) SetArt(item *xbmc.ListItem) {
 
 func (show *Show) artSource() artSource {
 	if config.Get().UseFanartTv && show.FanArt == nil && show.ExternalIDs != nil {
-		show.FanArt = fanart.GetShow(util.StrInterfaceToInt(show.ExternalIDs.TVDBID))
+		show.FanArt = fanart.GetShow(show.ExternalIDs.TVDB())
 	}
 	return artSource{&show.Entity, show.FanArt.Art()}
 }

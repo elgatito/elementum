@@ -9,7 +9,14 @@ import (
 )
 
 func (h *XBMCHost) IsLocal() bool {
-	return h.Host == "127.0.0.1" || strings.Contains(h.Host, "::1")
+	return h != nil && (h.Host == "127.0.0.1" || strings.Contains(h.Host, "::1"))
+}
+
+func (h *XBMCHost) lang() string {
+	if h == nil {
+		return ""
+	}
+	return h.Lang
 }
 
 // UpdateAddonRepos ...
@@ -26,10 +33,6 @@ func (h *XBMCHost) ResetRPC() (retVal string) {
 
 // Refresh ...
 func (h *XBMCHost) Refresh() (retVal string) {
-	// Web UI works without Kodi too
-	if h == nil {
-		return
-	}
 	h.executeJSONRPCEx("Refresh", &retVal, nil)
 	return
 }
@@ -492,7 +495,7 @@ func (h *XBMCHost) SetFileProgress(file string, position int, total int) (ret st
 
 // Translate ...
 func (h *XBMCHost) Translate(str string) (retVal string) {
-	if t := localize(h.Lang, str); !strings.Contains(t, "LOCALIZE[") {
+	if t := localize(h.lang(), str); !strings.Contains(t, "LOCALIZE[") {
 		return t // no round trip to the add-on for what Elementum can translate itself
 	}
 	h.executeJSONRPCEx("Translate", &retVal, Args{str})
@@ -501,7 +504,7 @@ func (h *XBMCHost) Translate(str string) (retVal string) {
 
 // TranslateText ...
 func (h *XBMCHost) TranslateText(str string) (retVal string) {
-	if t := localize(h.Lang, str); !strings.Contains(t, "LOCALIZE[") {
+	if t := localize(h.lang(), str); !strings.Contains(t, "LOCALIZE[") {
 		return t
 	}
 	h.executeJSONRPCEx("TranslateText", &retVal, Args{str})

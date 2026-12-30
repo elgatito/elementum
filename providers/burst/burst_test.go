@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/net/html"
 )
@@ -272,6 +273,7 @@ func TestSearch(t *testing.T) {
 	}
 
 	var steps []string
+	t.Cleanup(saving.Wait)
 	got, problems := Search(context.Background(), dir, Query{Method: "movie", Title: "first movie", Year: 2020}, func(done, total int, waiting []string) {
 		steps = append(steps, fmt.Sprintf("%d/%d", done, total))
 	})
@@ -285,8 +287,8 @@ func TestSearch(t *testing.T) {
 		t.Errorf("icons: yts %q, mine %q", Icon(dir, "yts"), Icon(dir, "mine"))
 	}
 	want := []Result{
-		{Name: "First Movie 2020 1080p", URI: "magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=x", Size: "1.4 GB", Seeds: 1234, Peers: 7, Language: "en", Provider: "[COLOR FF00FF00]Mine[/COLOR]", id: "mine"},
-		{Name: "Api Movie (2020) - 1080p", URI: "http://x/1.torrent", InfoHash: "BBBB", Size: "1.2 GB", Seeds: 7, Peers: 1, Language: "en", Provider: "[COLOR FFFFFFFF]MyApi[/COLOR]", id: "myapi"},
+		{Name: "First Movie 2020 1080p", URI: "magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=x", Size: "1.4 GB", Seeds: 1234, Peers: 7, Language: "en", Provider: "[COLOR FF00FF00]Mine[/COLOR]", page: srv.URL + "/search/first+movie+2020"},
+		{Name: "Api Movie (2020) - 1080p", URI: "http://x/1.torrent", InfoHash: "BBBB", Size: "1.2 GB", Seeds: 7, Peers: 1, Language: "en", Provider: "[COLOR FFFFFFFF]MyApi[/COLOR]", page: srv.URL + "/api?q=first+movie"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("results:\n%+v\nwant\n%+v", got, want)
@@ -318,6 +320,7 @@ func TestSearchProblems(t *testing.T) {
 		}
 	}
 	q := Query{Method: "movie", Title: "a movie"}
+	t.Cleanup(saving.Wait)
 	if _, p := Search(context.Background(), dir, q, nil); !reflect.DeepEqual(p, Problems{Request: []string{"Dead"}}) {
 		t.Errorf("unreachable: %+v", p)
 	}
@@ -326,6 +329,83 @@ func TestSearchProblems(t *testing.T) {
 	}
 	if _, p := Search(context.Background(), dir, q, nil); !reflect.DeepEqual(p, Problems{NoProviders: true}) {
 		t.Errorf("none enabled: %+v", p)
+	}
+}
+
+// onlyProvider makes def the one provider that is searched, and returns its folder.
+func onlyProvider(t *testing.T, def string) (dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	t.Cleanup(func() { saving.Wait(); Reload() })
+	if err := os.WriteFile(filepath.Join(dir, "my.json"), []byte(def), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	for _, id := range Enabled(Load(""), nil, "") {
+		if err := SaveSettings(dir, id, Settings{Enabled: &off}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// Only the pages of the best results are asked for, more of them when some have no link.
+func TestSubpagesOfBest(t *testing.T) {
+	var asked sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, isPage := strings.CutPrefix(r.URL.Path, "/t/")
+		if !isPage { // both main queries find the same 60 torrents, number n has n seeds
+			fmt.Fprint(w, resultsPage(60))
+			return
+		}
+		if _, again := asked.LoadOrStore(n, true); again {
+			t.Errorf("page %s was asked for twice", n)
+		}
+		if n == "59" || n == "57" {
+			fmt.Fprint(w, "removed")
+			return
+		}
+		fmt.Fprintf(w, `<a href="magnet:?xt=urn:btih:%040s">get</a>`, n)
+	}))
+	defer srv.Close()
+	dir := onlyProvider(t, fmt.Sprintf(`{"mine": {"name": "Mine", "color": "FFFFFFFF", "separator": "+", "subpage": true,
+	  "base_url": "%s/s/QUERY", "movie_keywords": "{title} {year}", "movie_keywords2": "{title}", "movie_keywords_fallback": "{year}",
+	  "parser": {"row": [{"css":"tr.row"}], "name": {"tag":"a","nth":2}, "torrent": {"tag":"a","nth":2,"attr":"href"}, "seeds": {"tag":"td","nth":3}}}}`, srv.URL))
+
+	got, _ := Search(context.Background(), dir, Query{Method: "movie", Title: "some movie", Year: 2020}, nil)
+	var seeds []int
+	for _, r := range got {
+		seeds = append(seeds, r.Seeds)
+	}
+	if want := []int{58, 56, 55, 54, 53, 52, 51, 50, 49, 48}; !reflect.DeepEqual(seeds, want) {
+		t.Errorf("seeds %v, want %v", seeds, want)
+	}
+	pages := 0
+	asked.Range(func(any, any) bool { pages++; return true })
+	if pages != 10+siteRequests {
+		t.Errorf("%d of 60 pages were asked for", pages)
+	}
+}
+
+// A provider that is still searching at the deadline is named, and what it found so far is kept.
+func TestSearchDeadline(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "2020") {
+			fmt.Fprint(w, `<a href="magnet:?xt=urn:btih:AA">Some Movie 1080p</a>`)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	dir := onlyProvider(t, fmt.Sprintf(`{"half": {"name": "Half", "color": "FFFFFFFF", "separator": "+",
+	  "base_url": "%s/s/QUERY", "movie_keywords": "{title} {year}", "movie_keywords2": "{title}",
+	  "parser": {"row": [{"css":"body"}], "name": {"css":"a"}, "torrent": {"css":"a","attr":"href"}, "seeds": "5"}}}`, srv.URL))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	got, problems := Search(ctx, dir, Query{Method: "movie", Title: "some movie", Year: 2020}, nil)
+	if len(got) != 1 || !reflect.DeepEqual(problems, Problems{Slow: []string{"Half"}}) {
+		t.Errorf("%d results, problems %+v", len(got), problems)
 	}
 }
 
@@ -383,6 +463,8 @@ func BenchmarkPageCSS(b *testing.B) {
 // A private tracker on a local server: the login form, the session cookie on the search and on the
 // torrent link, a passkey tracker, and a mirror.
 func TestPrivate(t *testing.T) {
+	defer func(old *Jar) { jar = old }(jar)
+	jar = &Jar{cookies: map[string]Cookie{}}
 	logins := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -522,7 +604,7 @@ func TestFilters(t *testing.T) {
 	check(episode, Query{Method: "season", Season: 2}, Result{Name: "Show S03 720p"}, "other season or episode")
 	check(episode, Query{Method: "anime", Season: 2, Episode: 9}, Result{Name: "Show S03E01 720p"}, "")
 
-	for in, want := range map[string]float64{"1.4 GB": 1.4e9, "700 MB": 7e8, "1,4 GB": 1.4e9, "1,234.5 MB": 1.2345e9, "1.86 GiB": 1.86e9, "": 0} {
+	for in, want := range map[string]float64{"1.4 GB": 1.4e9, "700 MB": 7e8, "1,4 GB": 1.4e9, "1,234.5 MB": 1.2345e9, "1.86 GiB": 1.86e9, "1,4 ГБ": 1.4e9, "3 Gigabytes": 3e9, "": 0} {
 		if got := sizeBytes(in); got < want*0.999 || got > want*1.001 {
 			t.Errorf("sizeBytes(%q) = %g, want %g", in, got, want)
 		}

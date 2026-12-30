@@ -67,9 +67,9 @@ func TVIndex(ctx *gin.Context) {
 	}
 
 	// Adding items from custom menu
-	if len(TVMenu.AddItems) > 0 {
+	if custom := TVMenu.Items(); len(custom) > 0 {
 		index := 1
-		for _, i := range TVMenu.AddItems {
+		for _, i := range custom {
 			item := &xbmc.ListItem{Label: i.Name, Path: i.Link, Thumbnail: config.AddonResource("img", "custom_menu.png")}
 			item.ContextMenu = [][]string{
 				{"LOCALIZE[30521]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/tv/remove"), "name", i.Name, "link", i.Link))},

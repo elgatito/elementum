@@ -38,7 +38,18 @@ var (
 	proxyClient    = &http.Client{
 		Transport: proxyTransport,
 	}
+	// apiProxyClient has the internal proxy check the certificate: the client itself sees only the one of the proxy
+	apiProxyClient = &http.Client{
+		Transport: newClientTransport(dialer.DialContext, func(r *http.Request) (*url.URL, error) {
+			u := *internalProxyURL
+			u.User = url.User(apiProxyUser)
+			return &u, nil
+		}),
+	}
 )
+
+// apiProxyUser is the user name for the internal proxy of requests that need a valid certificate.
+const apiProxyUser = "elementum-api"
 
 type proxyFunc = func(*http.Request) (*url.URL, error)
 
@@ -60,6 +71,7 @@ func newClientTransport(dial func(context.Context, string, string) (net.Conn, er
 // they come 2 to 4 times faster over one connection. Torrent sites stay with HTTP/1.1, some judge a client by it.
 func newAPITransport() *http.Transport {
 	t := newClientTransport(CustomDialContext, chosenProxy)
+	t.TLSClientConfig = apiTLS
 	t.ForceAttemptHTTP2 = true
 	// All requests share the connection, so one that died, like after a sleep, has to be noticed
 	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 10 * time.Second}
@@ -105,7 +117,8 @@ func Reload() {
 	}
 }
 
-// GetClient ...
+// GetClient returns the client for addresses the user gave. It does not check certificates, they often have none that is
+// valid. For services we choose there is GetAPIClient.
 func GetClient() *http.Client {
 	if !config.Get().InternalProxyEnabled || !config.Get().InternalProxyAppRequests {
 		return directClient
@@ -114,10 +127,11 @@ func GetClient() *http.Client {
 	return proxyClient
 }
 
-// GetAPIClient is GetClient for the services with an API, like TMDB and the trackers.
+// GetAPIClient is the client for services like TMDB, the trackers and GitHub: it connects only to a server with a valid
+// certificate, as it gets logins and what we install.
 func GetAPIClient() *http.Client {
-	if c := GetClient(); c != directClient {
-		return c
+	if GetClient() == proxyClient {
+		return apiProxyClient
 	}
 
 	return apiClient
@@ -133,32 +147,75 @@ func GetProxyClient() *http.Client {
 	return proxyClient
 }
 
-// CustomDialContext ...
+// CustomDialContext connects to the addresses that the internal DNS tells, if it is on, else as the system does.
 func CustomDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if !config.Get().InternalDNSEnabled {
+	host, port, err := net.SplitHostPort(addr)
+	if !config.Get().InternalDNSEnabled || err != nil || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
 		return dialer.DialContext(ctx, network, addr)
 	}
 
-	addrs := strings.Split(addr, ":")
-	if len(addrs) == 2 && len(addrs[0]) > 2 && strings.Contains(addrs[0], ".") {
-		if ipTest := net.ParseIP(addrs[0]); ipTest == nil {
-			if ips, err := resolveAddr(ctx, addrs[0]); err == nil && len(ips) > 0 {
-				for _, i := range ips {
-					if config.Get().InternalDNSSkipIPv6 {
-						if ip := net.ParseIP(i); ip == nil || ip.To4() == nil {
-							continue
-						}
-					}
-
-					if c, err := dialer.DialContext(ctx, network, i+":"+addrs[1]); err == nil {
-						return c, err
-					}
-				}
-			} else {
-				log.Errorf("Failed to resolve %s: %s", addrs[0], err)
-			}
+	ips, err := resolveAddr(ctx, host)
+	if err != nil {
+		log.Errorf("Failed to resolve %s: %s", host, err)
+	}
+	var v4, v6 []string
+	for _, ip := range ips {
+		if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() != nil {
+			v4 = append(v4, net.JoinHostPort(ip, port))
+		} else if !config.Get().InternalDNSSkipIPv6 {
+			v6 = append(v6, net.JoinHostPort(ip, port))
 		}
+	}
+	if c := dialAny(ctx, dialer.DialContext, network, append(v4, v6...)); c != nil {
+		return c, nil
 	}
 
 	return dialer.DialContext(ctx, network, addr)
+}
+
+type dialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// dialDelay is how long an address has before the next one is tried too, as net.Dialer does for IPv6 and IPv4.
+const dialDelay = 300 * time.Millisecond
+
+// dialAny returns the connection to the first address that answers, nil when none does. A blocked address costs
+// dialDelay, and not the whole timeout of the dialer.
+func dialAny(ctx context.Context, dial dialFunc, network string, addrs []string) net.Conn {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // stops the others, it does not close the one that is connected
+
+	conns := make(chan net.Conn, len(addrs))
+	tried, failed := 0, 0
+	delay := time.NewTimer(0)
+	defer delay.Stop()
+	for failed < len(addrs) {
+		select {
+		case <-delay.C:
+		case c := <-conns:
+			if c != nil {
+				go func(running int) {
+					for range running {
+						if late := <-conns; late != nil {
+							late.Close()
+						}
+					}
+				}(tried - failed - 1)
+				return c
+			}
+			failed++
+		}
+		if tried < len(addrs) {
+			addr := addrs[tried]
+			tried++
+			go func() {
+				c, err := dial(ctx, network, addr)
+				if err != nil {
+					c = nil
+				}
+				conns <- c
+			}()
+			delay.Reset(dialDelay)
+		}
+	}
+	return nil
 }

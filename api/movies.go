@@ -102,9 +102,9 @@ func MoviesIndex(ctx *gin.Context) {
 	}
 
 	// Adding items from custom menu
-	if len(MovieMenu.AddItems) > 0 {
+	if custom := MovieMenu.Items(); len(custom) > 0 {
 		index := 1
-		for _, i := range MovieMenu.AddItems {
+		for _, i := range custom {
 			item := &xbmc.ListItem{Label: i.Name, Path: i.Link, Thumbnail: config.AddonResource("img", "custom_menu.png")}
 			item.ContextMenu = [][]string{
 				{"LOCALIZE[30521]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/movie/remove"), "name", i.Name, "link", i.Link))},
@@ -247,7 +247,7 @@ func TopTraktLists(ctx *gin.Context) {
 
 		link := URLForXBMC("/movies/trakt/lists/%s/%d", list.List.User.Ids.Slug, list.List.IDs.Trakt)
 		menuItem := []string{"LOCALIZE[30520]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/movie/add"), "name", list.List.Name, "link", link))}
-		if MovieMenu.Contains(addAction, &MenuItem{Name: list.List.Name, Link: link}) {
+		if MovieMenu.Contains(link) {
 			menuItem = []string{"LOCALIZE[30521]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/movie/remove"), "name", list.List.Name, "link", link))}
 		}
 

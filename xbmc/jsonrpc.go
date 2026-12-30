@@ -233,27 +233,30 @@ func GetXBMCHost(host string) (*XBMCHost, error) {
 }
 
 // executeJSONRPC calls Kodi itself.
-func (h XBMCHost) executeJSONRPC(method string, retVal any, params any) error {
+func (h *XBMCHost) executeJSONRPC(method string, retVal any, params any) error {
 	return logUnreachable(h.call(XBMCJSONRPCPort, method, params, retVal, jsonRPCTimeout), "Kodi")
 }
 
 // executeJSONRPCEx calls the add-on without a timeout: many of its calls are dialogs, which wait for the user.
-func (h XBMCHost) executeJSONRPCEx(method string, retVal any, args Args) error {
+func (h *XBMCHost) executeJSONRPCEx(method string, retVal any, args Args) error {
 	return h.executeJSONRPCExTimeout(method, retVal, args, 0)
 }
 
 // executeJSONRPCExTimeout gives up on a call the add-on has not answered within timeout, 0 waits forever.
-func (h XBMCHost) executeJSONRPCExTimeout(method string, retVal any, args Args, timeout time.Duration) error {
+func (h *XBMCHost) executeJSONRPCExTimeout(method string, retVal any, args Args, timeout time.Duration) error {
 	if args == nil {
 		args = Args{}
 	}
-	return logUnreachable(h.call(XBMCExJSONRPCPort, method, localizeArgs(h.Lang, args), retVal, timeout), "the add-on")
+	return logUnreachable(h.call(XBMCExJSONRPCPort, method, localizeArgs(h.lang(), args), retVal, timeout), "the add-on")
 }
 
 // askKodi calls Kodi for something the add-on can tell as well, for several times the work. It returns false if the add-on
 // has to be asked: Kodi accepts calls from other machines only with a setting that is off by default. That is remembered
 // for a while, because an attempt to connect can take all of the timeout.
-func (h XBMCHost) askKodi(method string, retVal any, params any) bool {
+func (h *XBMCHost) askKodi(method string, retVal any, params any) bool {
+	if h == nil {
+		return false
+	}
 	addr := net.JoinHostPort(h.Host, XBMCJSONRPCPort)
 	if until, ok := notAsked.Load(addr); ok && time.Now().Before(until.(time.Time)) {
 		return false

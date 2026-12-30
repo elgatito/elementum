@@ -29,6 +29,15 @@ import (
 	"github.com/elgatito/elementum/xbmc"
 )
 
+// tag is what a word in the name of a torrent tells about it.
+type tag struct {
+	value int
+	re    *regexp.Regexp
+}
+
+// word matches a lower-case name with the pattern after a separator. What follows does not count: "x264-GROUP", "dvdrip".
+func word(pattern string) *regexp.Regexp { return regexp.MustCompile(`\W(?:` + pattern + `)`) }
+
 var torrentFileLog = logging.MustGetLogger("torrentFile")
 var cachedInfoHash sync.Map
 
@@ -104,20 +113,21 @@ const (
 
 var (
 	// [pр] actually contains "p" from latin and "р" from cyrillic, which looks the same, but it's not.
-	resolutionTags = []map[*regexp.Regexp]int{
-		{regexp.MustCompile(`(?i)\W+240[pр]\W*`): Resolution240p},
-		{regexp.MustCompile(`(?i)\W+480[pр]\W*`): Resolution480p},
-		{regexp.MustCompile(`(?i)\W+(720[pр]|1280x720)\W*`): Resolution720p},
-		{regexp.MustCompile(`(?i)\W+(1080[piр]|1920x1080)\W*`): Resolution1080p},
-		{regexp.MustCompile(`(?i)\W+1440[pр]\W*`): Resolution2K},
-		{regexp.MustCompile(`(?i)\W+(4k|2160[pр]|UHD)\W*`): Resolution4k},
+	// The first one found counts: a number in the name goes before what the release type tells.
+	resolutionTags = []tag{
+		{Resolution240p, word(`240[pр]`)},
+		{Resolution480p, word(`480[pр]`)},
+		{Resolution720p, word(`720[pр]|1280x720`)},
+		{Resolution1080p, word(`1080[piр]|1920x1080`)},
+		{Resolution2K, word(`1440[pр]`)},
+		{Resolution4k, word(`4k|2160[pр]|uhd`)},
 
-		{regexp.MustCompile(`(?i)\W+(vhs\-?rip)\W*`): Resolution240p},
-		{regexp.MustCompile(`(?i)\W+(tv\-?rip|sat\-?rip|iptv\-?rip|xvid|dvd|hdtv|web\-(dl)?rip)\W*`): Resolution480p},
-		{regexp.MustCompile(`(?i)\W+(hd720p?|hd\-?rip|b[rd]rip)\W*`): Resolution720p},
-		{regexp.MustCompile(`(?i)\W+(hd1080p?|fullhd|fhd|blu\W*ray|bd\W*remux)\W*`): Resolution1080p},
-		{regexp.MustCompile(`(?i)\W+(2k)\W*`): Resolution2K},
-		{regexp.MustCompile(`(?i)\W+(4k|hd4k)\W*`): Resolution4k},
+		{Resolution240p, word(`vhs-?rip`)},
+		{Resolution480p, word(`tv-?rip|sat-?rip|iptv-?rip|xvid|dvd|hdtv|web-(dl)?rip`)},
+		{Resolution720p, word(`hd720p?|hd-?rip|b[rd]rip`)},
+		{Resolution1080p, word(`hd1080p?|fullhd|fhd|blu\W*ray|bd\W*remux`)},
+		{Resolution2K, word(`2k`)},
+		{Resolution4k, word(`hd4k`)},
 	}
 	// Resolutions ...
 	Resolutions = []string{"", "240p", "480p", "720p", "1080p", "2K", "4K"}
@@ -151,16 +161,17 @@ const (
 )
 
 var (
-	ripTags = map[*regexp.Regexp]int{
-		regexp.MustCompile(`(?i)\W+(cam|cam\W*rip|hd\W*cam)\W*`):     RipCam,
-		regexp.MustCompile(`(?i)\W+(ts|telesync|hdts)\W*`):           RipTS,
-		regexp.MustCompile(`(?i)\W+(tc|telecine)\W*`):                RipTC,
-		regexp.MustCompile(`(?i)\W+(scr|screener)\W*`):               RipScr,
-		regexp.MustCompile(`(?i)\W+dvd\W*scr\W*`):                    RipDVDScr,
-		regexp.MustCompile(`(?i)\W+dvd\W*rip\W*`):                    RipDVD,
-		regexp.MustCompile(`(?i)\W+hd(tv|rip)\W*`):                   RipHDTV,
-		regexp.MustCompile(`(?i)\W+(web\W*dl|web\W*rip)\W*`):         RipWeb,
-		regexp.MustCompile(`(?i)\W+(bluray|b[rd]\W*rip|bdremux)\W*`): RipBluRay,
+	ripTags = []tag{
+		{RipBluRay, word(`bluray|b[rd]\W*rip|bdremux`)},
+		{RipWeb, word(`web\W*dl|web\W*rip`)},
+		{RipHDTV, word(`hd(tv|rip)`)},
+		{RipDVD, word(`dvd\W*rip`)},
+		{RipDVDScr, word(`dvd\W*scr`)},
+		// Whole words: Scream is not a screener, Tsunami no telesync and Camelot no cam
+		{RipScr, word(`(scr|screener)\b`)},
+		{RipTC, word(`(tc|telecine)\b`)},
+		{RipTS, word(`(ts|telesync|hdts)\b`)},
+		{RipCam, word(`(cam|cam\W*rip|hd\W*cam)\b`)},
 	}
 	// Rips ...
 	Rips = []string{"", "CamRip", "TeleSync", "TeleCine", "Screener", "DVD Screener", "DVDRip", "HDTV", "WebDL", "Blu-Ray"}
@@ -176,9 +187,9 @@ const (
 )
 
 var (
-	sceneTags = map[*regexp.Regexp]int{
-		regexp.MustCompile(`(?i)\W+nuked\W*`):  RatingNuked,
-		regexp.MustCompile(`(?i)\W+proper\W*`): RatingProper,
+	sceneTags = []tag{
+		{RatingNuked, word(`nuked`)},
+		{RatingProper, word(`proper`)},
 	}
 )
 
@@ -208,18 +219,18 @@ const (
 )
 
 var (
-	videoTags = map[*regexp.Regexp]int{
-		regexp.MustCompile(`(?i)\W+xvid\W*`):           CodecXVid,
-		regexp.MustCompile(`(?i)\W+([hx]264)\W*`):      CodecH264,
-		regexp.MustCompile(`(?i)\W+([hx]265|hevc)\W*`): CodecH265,
+	videoTags = []tag{
+		{CodecH265, word(`[hx]265|hevc`)},
+		{CodecH264, word(`[hx]264`)},
+		{CodecXVid, word(`xvid`)},
 	}
-	audioTags = map[*regexp.Regexp]int{
-		regexp.MustCompile(`(?i)\W+mp3\W*`):              CodecMp3,
-		regexp.MustCompile(`(?i)\W+aac\W*`):              CodecAAC,
-		regexp.MustCompile(`(?i)\W+(ac3|[Dd]*5\W+1)\W*`): CodecAC3,
-		regexp.MustCompile(`(?i)\W+dts\W*`):              CodecDTS,
-		regexp.MustCompile(`(?i)\W+dts\W+hd\W*`):         CodecDTSHD,
-		regexp.MustCompile(`(?i)\W+dts\W+hd\W+ma\W*`):    CodecDTSHDMA,
+	audioTags = []tag{
+		{CodecDTSHDMA, word(`dts\W+hd\W+ma`)},
+		{CodecDTSHD, word(`dts\W+hd`)},
+		{CodecDTS, word(`dts`)},
+		{CodecAC3, word(`ac3|d*5\W+1`)},
+		{CodecAAC, word(`aac`)},
+		{CodecMp3, word(`mp3`)},
 	}
 	// Codecs ...
 	Codecs = []string{"", "Xvid", "H.264", "H.265", "MP3", "AAC", "AC3", "DTS", "DTS HD", "DTS HD MA"}
@@ -334,23 +345,24 @@ func (t *TorrentFile) initialize() {
 		t.initializeFromMagnet()
 	}
 
+	name := strings.ToLower(t.Name)
 	if t.Resolution == ResolutionUnknown {
-		t.Resolution = matchLowerTags(t, resolutionTags)
+		t.Resolution = matchTags(name, resolutionTags)
 		if t.Resolution == ResolutionUnknown {
 			t.Resolution = Resolution480p
 		}
 	}
 	if t.VideoCodec == CodecUnknown {
-		t.VideoCodec = matchTags(t, videoTags)
+		t.VideoCodec = matchTags(name, videoTags)
 	}
 	if t.AudioCodec == CodecUnknown {
-		t.AudioCodec = matchTags(t, audioTags)
+		t.AudioCodec = matchTags(name, audioTags)
 	}
 	if t.RipType == RipUnknown {
-		t.RipType = matchTags(t, ripTags)
+		t.RipType = matchTags(name, ripTags)
 	}
 	if t.SceneRating == RatingUnkown {
-		t.SceneRating = matchTags(t, sceneTags)
+		t.SceneRating = matchTags(name, sceneTags)
 	}
 	t.beautifySize()
 	t.parseSize()
@@ -619,26 +631,11 @@ func saveTorrentFile(path string, b []byte) error {
 	return err
 }
 
-func matchTags(t *TorrentFile, tokens map[*regexp.Regexp]int) int {
-	lowName := strings.ToLower(t.Name)
-	codec := 0
-	for re, value := range tokens {
-		if re.MatchString(lowName) {
-			if value > codec {
-				codec = value
-			}
-		}
-	}
-	return codec
-}
-
-func matchLowerTags(t *TorrentFile, tokens []map[*regexp.Regexp]int) int {
-	lowName := strings.ToLower(t.Name)
-	for _, res := range tokens {
-		for re, value := range res {
-			if re.MatchString(lowName) {
-				return value
-			}
+// matchTags returns the value of the first tag in the name, 0 when it has none.
+func matchTags(name string, tags []tag) int {
+	for _, tag := range tags {
+		if tag.re.MatchString(name) {
+			return tag.value
 		}
 	}
 	return 0
