@@ -96,7 +96,8 @@ func (c *clientCodec) ReadResponseHeader(r *rpc.Response) error {
 	if c.resp.Error != nil || c.resp.Result == nil {
 		x, ok := c.resp.Error.(string)
 		if !ok {
-			return fmt.Errorf("invalid error %v", c.resp.Error)
+			// An object, as in the standard. It is the error of this call, the connection can be used further.
+			x = fmt.Sprintf("invalid error %v", c.resp.Error)
 		}
 		if x == "" {
 			x = "unspecified error"

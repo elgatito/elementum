@@ -953,12 +953,11 @@ func (btp *Player) findExtracted(destPath string) {
 }
 
 func (btp *Player) updateWatchTimes() {
-	ret := btp.xbmcHost.GetWatchTimes()
-	if ret["error"] != "" {
+	watched, duration, ok := btp.xbmcHost.GetWatchTimes()
+	if !ok || (duration == 0 && btp.p.VideoDuration > 0) { // the playback ended between Kodi's two answers
 		return
 	}
-	btp.p.WatchedTime, _ = strconv.ParseFloat(ret["watchedTime"], 64)
-	btp.p.VideoDuration, _ = strconv.ParseFloat(ret["videoDuration"], 64)
+	btp.p.WatchedTime, btp.p.VideoDuration = watched, duration
 	if btp.p.VideoDuration > 0 {
 		btp.p.WatchedProgress = btp.p.WatchedTime / btp.p.VideoDuration * 100
 	}

@@ -1,6 +1,7 @@
 package xbmc
 
 import (
+	"strconv"
 	"time"
 )
 
@@ -166,12 +167,12 @@ func (h *XBMCHost) InfoLabels(labels ...string) map[string]string {
 	return retVal
 }
 
-// InfoBooleans asks the add-on, not Kodi's JSON-RPC: the player loop calls it every second, and every call
-// to Kodi opens a new connection that Kodi logs (#1224).
-func (h *XBMCHost) InfoBooleans(conditions ...string) map[string]bool {
-	var retVal map[string]bool
-	h.executeJSONRPCEx("GetInfoBooleans", &retVal, Args{conditions})
-	return retVal
+// InfoBooleans tells which of Kodi's boolean conditions are true. All are missing if there is no answer.
+func (h *XBMCHost) InfoBooleans(conditions ...string) (ret map[string]bool) {
+	if !h.askKodi("XBMC.GetInfoBooleans", &ret, Args{conditions}) {
+		h.executeJSONRPCEx("GetInfoBooleans", &ret, Args{conditions})
+	}
+	return
 }
 
 // InfoLabel ...
@@ -205,13 +206,6 @@ func (h *XBMCHost) Dialog(title string, message string) bool {
 	retVal := 0
 	h.executeJSONRPCEx("Dialog", &retVal, Args{title, message})
 	return retVal != 0
-}
-
-// DialogBrowseSingle ...
-func (h *XBMCHost) DialogBrowseSingle(browseType int, title string, shares string, mask string, useThumbs bool, treatAsFolder bool, defaultt string) string {
-	retVal := ""
-	h.executeJSONRPCEx("Dialog_Browse_Single", &retVal, Args{browseType, title, shares, mask, useThumbs, treatAsFolder, defaultt})
-	return retVal
 }
 
 // DialogConfirmNonTimed is a regular Yes/No dialog, without time limitation applied.
@@ -301,6 +295,11 @@ func (h *XBMCHost) PlayerGetPlayingFile() string {
 
 // PlayerIsPlaying ...
 func (h *XBMCHost) PlayerIsPlaying() bool {
+	const isPlaying = "Player.HasMedia"
+	var states map[string]bool
+	if h.askKodi("XBMC.GetInfoBooleans", &states, Args{[]string{isPlaying}}) {
+		return states[isPlaying]
+	}
 	retVal := 0
 	h.executeJSONRPCEx("Player_IsPlaying", &retVal, nil)
 	return retVal != 0
@@ -327,18 +326,29 @@ func (h *XBMCHost) PlayerSetSubtitles(urls []string) {
 	h.executeJSONRPCEx("Player_SetSubtitles", nil, Args{urls})
 }
 
-// GetWatchTimes ...
-func (h *XBMCHost) GetWatchTimes() map[string]string {
-	var retVal map[string]string
-	h.executeJSONRPCEx("Player_WatchTimes", &retVal, nil)
-	return retVal
+// kodiTime is a time in Kodi's JSON-RPC
+type kodiTime struct{ Hours, Minutes, Seconds, Milliseconds int }
+
+func (t kodiTime) seconds() float64 {
+	return float64(t.Hours*3600+t.Minutes*60+t.Seconds) + float64(t.Milliseconds)/1000
 }
 
-// CloseAllDialogs ...
-func (h *XBMCHost) CloseAllDialogs() bool {
-	retVal := 0
-	h.executeJSONRPCEx("Dialog_CloseAll", &retVal, nil)
-	return retVal != 0
+// GetWatchTimes returns the position in the playing file and its duration, in seconds. It is not ok if nothing plays.
+func (h *XBMCHost) GetWatchTimes() (watched, duration float64, ok bool) {
+	var times struct{ Time, TotalTime kodiTime }
+	// 1 is the video player. For another one, as for a song, Kodi answers with an error and the add-on is asked.
+	if h.askKodi("Player.GetProperties", &times, Object{"playerid": 1, "properties": []string{"time", "totaltime"}}) {
+		watched, duration = times.Time.seconds(), times.TotalTime.seconds()
+		return watched, duration, watched > 0 || duration > 0
+	}
+
+	var ret struct{ WatchedTime, VideoDuration, Error string }
+	if h.executeJSONRPCEx("Player_WatchTimes", &ret, nil) != nil || ret.Error != "" {
+		return 0, 0, false
+	}
+	watched, _ = strconv.ParseFloat(ret.WatchedTime, 64)
+	duration, _ = strconv.ParseFloat(ret.VideoDuration, 64)
+	return watched, duration, true
 }
 
 // CloseAllConfirmDialogs ...

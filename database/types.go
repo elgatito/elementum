@@ -130,6 +130,8 @@ const (
 	StateActive
 )
 
+const episodeType = 3 // library.EpisodeType
+
 const (
 	historyMaxSize = 50
 

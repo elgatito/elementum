@@ -1,7 +1,5 @@
 package xbmc
 
-import "strconv"
-
 // AddonInfo ...
 type AddonInfo struct {
 	Author      string `xml:"id,attr"`
@@ -63,15 +61,6 @@ func (h *XBMCHost) AddonCheck(addonID string) (failures int) {
 	return
 }
 
-// GetLocalizedString ...
-func (h *XBMCHost) GetLocalizedString(id int) (retVal string) {
-	if s, ok := localString(h.Lang, id); ok {
-		return s
-	}
-	h.executeJSONRPCEx("GetLocalizedString", &retVal, Args{id})
-	return
-}
-
 // GetAllSettings ...
 func (h *XBMCHost) GetAllSettings() (retVal []*Setting) {
 	h.executeJSONRPCEx("GetAllSettings", &retVal, nil)
@@ -82,17 +71,6 @@ func (h *XBMCHost) GetAllSettings() (retVal []*Setting) {
 func (h *XBMCHost) GetSettingString(id string) (retVal string) {
 	h.executeJSONRPCEx("GetSetting", &retVal, Args{id})
 	return
-}
-
-// GetSettingInt ...
-func (h *XBMCHost) GetSettingInt(id string) int {
-	val, _ := strconv.Atoi(h.GetSettingString(id))
-	return val
-}
-
-// GetSettingBool ...
-func (h *XBMCHost) GetSettingBool(id string) bool {
-	return h.GetSettingString(id) == "true"
 }
 
 // SetSetting ...

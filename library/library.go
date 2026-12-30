@@ -1,7 +1,6 @@
 package library
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,12 +34,6 @@ import (
 )
 
 const (
-	movieType   = "movie"
-	showType    = "show"
-	episodeType = "episode"
-)
-
-const (
 	// MovieType ...
 	MovieType = iota
 	// ShowType ...
@@ -61,8 +54,6 @@ const (
 const (
 	// ActionUpdate ...
 	ActionUpdate = iota
-	// ActionDelete ...
-	ActionDelete
 	// ActionSafeDelete ...
 	ActionSafeDelete
 )
@@ -107,18 +98,18 @@ var (
 )
 
 var (
-	removedEpisodes chan *removedEpisode
-	closer          = event.Event{}
+	closer = event.Event{}
 
 	log = logging.MustGetLogger("library")
 
 	cacheStore *cache.DBStore
 
-	initialized = false
+	initialized atomic.Bool
 
 	resolveRegexp = regexp.MustCompile(`^plugin://plugin.video.elementum.*?(\d+)(\W|$)`)
 
-	pendingShows = map[int]bool{}
+	pendingShows  = map[int]bool{} // to be read again from Kodi, by their Kodi ID
+	pendingMovies = map[int]bool{}
 
 	lock = sync.Mutex{}
 
@@ -138,12 +129,7 @@ func InitDB() {
 // Init makes preparations on program start
 func Init() {
 	kodiInitDone.Store(false) // shared-library mode can start again in the same process
-	removedEpisodes = make(chan *removedEpisode)
-
 	InitDB()
-
-	// Started before the Kodi check, so RemoveEpisode never blocks on the unbuffered channel.
-	go removedEpisodesDebouncer()
 
 	RequestJellyfinSync()
 	go jellyfinWatchedLoop()
@@ -184,7 +170,7 @@ func InitKodi() {
 
 		RefreshLocal()
 		Refresh()
-		initialized = true
+		initialized.Store(true)
 	}()
 
 	updateDelay := config.Get().UpdateDelay
@@ -227,12 +213,10 @@ func InitKodi() {
 
 	updateTicker := time.NewTicker(time.Duration(updateFrequency) * time.Hour)
 	traktSyncTicker := time.NewTicker(time.Duration(traktFrequency) * time.Minute)
-	markedForRemovalTicker := time.NewTicker(30 * time.Second)
 	watcherTicker := time.NewTicker(1 * time.Second)
 
 	defer updateTicker.Stop()
 	defer traktSyncTicker.Stop()
-	defer markedForRemovalTicker.Stop()
 	defer watcherTicker.Stop()
 
 	closing := closer.C()
@@ -241,22 +225,24 @@ func InitKodi() {
 	for {
 		select {
 		case <-watcherTicker.C:
-			if !initialized || l.Running.IsAny() {
+			if !initialized.Load() || l.Running.IsAny() {
 				continue
 			} else if l.Pending.IsKodi.Load() {
 				go RefreshKodi()
 			} else if l.Pending.IsTracker.Load() {
 				go RefreshTracker()
+			} else if l.Pending.IsOverall.Load() && isSyncEnabled() { // before those below, which it includes
+				go Refresh()
 			} else if l.Pending.IsMovies.Load() {
 				go RefreshMovies()
+			} else if l.Pending.IsMovie.Load() {
+				go refreshPendingMovies()
 			} else if l.Pending.IsShows.Load() {
 				go RefreshShows()
 			} else if l.Pending.IsEpisodes.Load() {
 				go RefreshEpisodes()
 			} else if l.Pending.IsKodiShows.Load() {
 				go updateLibraryShows(xbmcHost)
-			} else if l.Pending.IsOverall.Load() {
-				go Refresh()
 			}
 		case <-updateTicker.C:
 			if config.Get().UpdateFrequency > 0 && config.Get().LibraryEnabled && config.Get().LibrarySyncEnabled {
@@ -265,30 +251,6 @@ func InitKodi() {
 			}
 		case <-traktSyncTicker.C:
 			PlanTrackerUpdate()
-		case <-markedForRemovalTicker.C:
-			var items []database.BTItem
-			database.GetStormDB().Select(q.Eq("State", database.StateDeleted)).Find(&items)
-
-			for _, item := range items {
-				// Remove from Elementum's library to prevent duplicates
-				if item.Type == movieType {
-					if uid.IsDuplicateMovie(strconv.Itoa(item.ID)) {
-						if _, _, err := RemoveMovie(item.ID, false); err != nil {
-							log.Warning("Nothing left to remove from Elementum")
-						}
-					}
-				} else {
-					if uid.IsDuplicateEpisode(item.ShowID, item.Season, item.Episode) {
-						if err := RemoveEpisode(item.ID, item.ShowID, item.Season, item.Episode); err != nil {
-							log.Warning(err)
-						}
-					}
-				}
-
-				database.GetStormDB().DeleteStruct(&item)
-				log.Infof("Removed %s from database", item.InfoHash)
-			}
-
 		case <-closing:
 			return
 		}
@@ -312,9 +274,7 @@ func updateLibraryShows(xbmcHost *xbmc.XBMCHost) error {
 		l.Pending.IsKodiShows.Store(false)
 		l.Running.IsKodiShows.Store(false)
 		return nil
-	} else if !config.Get().LibrarySyncEnabled || (!config.Get().LibrarySyncPlaybackEnabled && xbmcHost != nil && xbmcHost.PlayerIsPlaying()) {
-		return nil
-	} else if l.Running.IsKodiShows.Load() || l.Running.IsKodi.Load() {
+	} else if l.Running.IsKodiShows.Load() || !canReadKodi(xbmcHost) {
 		return nil
 	}
 
@@ -336,17 +296,16 @@ func updateLibraryShows(xbmcHost *xbmc.XBMCHost) error {
 		log.Infof("Could not get list of library items: %s", err)
 	}
 
-	for _, i := range lis {
-		if closer.IsSet() {
-			return nil
+	forEach(lis, func(i database.LibraryItem) {
+		if closer.IsSet() || i.ID == 0 || i.ShowID == 0 {
+			return
 		}
-		if i.ID == 0 || i.ShowID == 0 {
-			continue
-		}
-
-		if _, err := writeShowStrm(i.ShowID, false, false); err != nil {
+		if _, err := writeShowStrm(i.ShowID, false); err != nil {
 			log.Errorf("Error updating show: %s", err)
 		}
+	})
+	if closer.IsSet() {
+		return nil
 	}
 
 	log.Infof("Library updated in %s", time.Since(begin))
@@ -449,7 +408,7 @@ func writeMovieStrm(tmdbID string, force bool) (*tmdb.Movie, error) {
 	}
 
 	playLink := URLForXBMC("/library/movie/play/%s", tmdbID)
-	if _, err := os.Stat(movieStrmPath); !force && err == nil {
+	if !force && hasContent(movieStrmPath) {
 		// log.Debugf("Movie strm file already exists at %s", movieStrmPath)
 		// return movie, fmt.Errorf("LOCALIZE[30287];;%s", movie.Title)
 		return movie, nil
@@ -460,6 +419,27 @@ func writeMovieStrm(tmdbID string, force bool) (*tmdb.Movie, error) {
 	}
 
 	return movie, nil
+}
+
+// hasContent reports whether a file of the library is there. A power failure can leave an empty one, to be written again.
+func hasContent(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Size() > 0
+}
+
+// writtenStrm returns the names of the .strm files in a folder that hasContent.
+func writtenStrm(dir string) map[string]bool {
+	written := map[string]bool{}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".strm") {
+			continue
+		}
+		if info, err := f.Info(); err == nil && info.Size() > 0 {
+			written[f.Name()] = true
+		}
+	}
+	return written
 }
 
 func writeMovieNFO(m *tmdb.Movie, p string) error {
@@ -491,15 +471,10 @@ https://www.themoviedb.org/movie/%v
 		out += fmt.Sprintf("https://www.imdb.com/title/%s/\n", m.ExternalIDs.IMDBId)
 	}
 
-	if err := os.WriteFile(p, []byte(out), 0644); err != nil {
-		log.Errorf("Could not write NFO file: %s", err)
-		return err
-	}
-
-	return nil
+	return writeNFO(p, out)
 }
 
-func writeShowStrm(showID int, adding, force bool) (*tmdb.Show, error) {
+func writeShowStrm(showID int, force bool) (*tmdb.Show, error) {
 	defer perf.ScopeTimer()()
 
 	if config.Get().LibraryReadOnly {
@@ -532,13 +507,19 @@ func writeShowStrm(showID int, adding, force bool) (*tmdb.Show, error) {
 
 	if config.Get().LibraryNFOShows {
 		nfoPath := filepath.Join(showPath, "tvshow.nfo")
-		if _, err := os.Stat(nfoPath); errors.Is(err, os.ErrNotExist) || force {
+		if force || !hasContent(nfoPath) {
 			writeShowNFO(show, nfoPath)
 		}
 	}
 
 	addSpecials := config.Get().AddSpecials
+	written := writtenStrm(showPath)
+	strmName := func(season, episode int) string { return fmt.Sprintf("%s S%02dE%02d.strm", showStrm, season, episode) }
+	isThere := func(season, episode int) bool {
+		return !force && (written[strmName(season, episode)] || uid.IsDuplicateEpisode(showID, season, episode))
+	}
 
+	running := runningSeason(show)
 	for _, season := range show.Seasons {
 		if season.EpisodeCount == 0 {
 			continue
@@ -552,13 +533,21 @@ func writeShowStrm(showID int, adding, force bool) (*tmdb.Show, error) {
 			continue
 		}
 
+		// Most seasons have ended and are written: no need to read them, or to request those that are expired
+		isComplete := season.Season != 0 && season.Season != running
+		for n := 1; isComplete && n <= season.EpisodeCount; n++ {
+			isComplete = isThere(season.Season, n)
+		}
+		if isComplete {
+			continue
+		}
+
 		seasonTMDB := tmdb.GetSeason(showID, season.Season, config.Get().Language, false)
 		if seasonTMDB == nil {
 			continue
 		}
 		episodes := seasonTMDB.Episodes
 
-		var reAddIDs []int
 		for _, episode := range episodes {
 			if episode == nil {
 				continue
@@ -573,33 +562,43 @@ func writeShowStrm(showID int, adding, force bool) (*tmdb.Show, error) {
 				}
 			}
 
-			if adding {
-				reAddIDs = append(reAddIDs, episode.ID)
-			}
-
-			if !force && uid.IsDuplicateEpisode(showID, season.Season, episode.EpisodeNumber) {
+			if isThere(season.Season, episode.EpisodeNumber) {
 				continue
 			}
 
-			episodeStrmPath := filepath.Join(showPath, fmt.Sprintf("%s S%02dE%02d.strm", showStrm, season.Season, episode.EpisodeNumber))
+			episodeStrmPath := filepath.Join(showPath, strmName(season.Season, episode.EpisodeNumber))
 			playLink := URLForXBMC("/library/show/play/%d/%d/%d", showID, season.Season, episode.EpisodeNumber)
-			if _, err := os.Stat(episodeStrmPath); !force && err == nil {
-				continue
-			}
-
 			if err := os.WriteFile(episodeStrmPath, []byte(playLink), 0644); err != nil {
 				log.Error(err)
 				return show, err
 			}
 		}
-		if len(reAddIDs) > 0 {
-			if err := updateBatchDBItem(reAddIDs, StateActive, EpisodeType, showID); err != nil {
-				log.Error(err)
-			}
-		}
 	}
 
 	return show, nil
+}
+
+// runningSeason returns the season that began last, which can get episodes its count does not have yet.
+func runningSeason(show *tmdb.Show) (number int) {
+	today, began := time.Now().Format(time.DateOnly), ""
+	for _, s := range show.Seasons {
+		if s.Season != 0 && s.AirDate <= today && s.AirDate >= began {
+			number, began = s.Season, s.AirDate
+		}
+	}
+	return
+}
+
+// writeNFO spares the disk, and Kodi a changed folder, when the file is the same.
+func writeNFO(path, content string) error {
+	if old, err := os.ReadFile(path); err == nil && string(old) == content {
+		return nil
+	}
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		log.Errorf("Could not write NFO file: %s", err)
+		return err
+	}
+	return nil
 }
 
 func writeShowNFO(s *tmdb.Show, p string) error {
@@ -654,12 +653,7 @@ https://www.themoviedb.org/tv/%v
 		out += fmt.Sprintf("https://www.thetvdb.com/?tab=series&id=%v&lid=7\n", tvdbID)
 	}
 
-	if err := os.WriteFile(p, []byte(out), 0644); err != nil {
-		log.Errorf("Could not write NFO file: %s", err)
-		return err
-	}
-
-	return nil
+	return writeNFO(p, out)
 }
 
 //
@@ -748,55 +742,6 @@ func RemoveShow(tmdbID string, purge bool) (*tmdb.Show, []string, error) {
 	return show, ret, nil
 }
 
-// RemoveEpisode removes episode from the library
-func RemoveEpisode(tmdbID int, showID int, seasonNumber int, episodeNumber int) error {
-	if err := checkShowsPath(); err != nil {
-		return err
-	}
-	show := tmdb.GetShow(showID, config.GetStrmLanguage())
-
-	if show == nil {
-		return errors.New("Unable to find show to remove episode")
-	}
-	if removedEpisodes == nil {
-		return errors.New("Channel is closed")
-	}
-
-	showPath, showStrm := GetShowLibraryPath(show)
-	if showStrm == "" {
-		return errors.New("cannot find show path")
-	}
-
-	episodeStrm := fmt.Sprintf("%s S%02dE%02d.strm", showPath, seasonNumber, episodeNumber)
-	episodePath := filepath.Join(ShowsLibraryPath(), showPath, episodeStrm)
-
-	alreadyRemoved := false
-	if _, err := os.Stat(episodePath); err != nil {
-		alreadyRemoved = true
-	}
-	if !alreadyRemoved {
-		if err := os.Remove(episodePath); err != nil {
-			return err
-		}
-	}
-
-	removedEpisodes <- &removedEpisode{
-		ID:       tmdbID,
-		ShowID:   showID,
-		ShowName: show.GetName(),
-		Season:   seasonNumber,
-		Episode:  episodeNumber,
-	}
-
-	if !alreadyRemoved {
-		log.Noticef("%s removed from library", episodeStrm)
-	} else {
-		return errors.New("Nothing left to remove from Elementum")
-	}
-
-	return nil
-}
-
 //
 // Database updates
 //
@@ -806,33 +751,19 @@ func updateDBItem(tmdbID int, state int, mediaType int, showID int) error {
 		return fmt.Errorf("Cannot update DBItem due to missing TMDB ID")
 	}
 
-	defer perf.ScopeTimer()()
-	defer RequestJellyfinSync()
-
-	li := database.LibraryItem{
-		Key:       database.LibraryItemKey(mediaType, tmdbID),
-		ID:        tmdbID,
-		MediaType: mediaType,
-		ShowID:    showID,
-		State:     state,
-	}
-	if err := database.GetStormDB().Save(&li); err != nil {
-		log.Debugf("updateDBItem failed: %s", err)
-		return err
-	}
-	return nil
+	return updateBatchDBItem([]int{tmdbID}, state, mediaType, showID)
 }
 
+// updateBatchDBItem saves only what is different from the database, that is nothing for most items at a start.
 func updateBatchDBItem(tmdbIds []int, state int, mediaType int, showID int) error {
 	defer perf.ScopeTimer()()
 	defer RequestJellyfinSync()
 
-	tx, err := database.GetStormDB().Begin(true)
+	changed := []*database.LibraryItem{}
+	read, err := database.GetStormDB().Begin(false)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-
 	for _, id := range tmdbIds {
 		li := database.LibraryItem{
 			Key:       database.LibraryItemKey(mediaType, id),
@@ -845,12 +776,26 @@ func updateBatchDBItem(tmdbIds []int, state int, mediaType int, showID int) erro
 		if mediaType == ShowType {
 			li.ShowID = id
 		}
-		err = tx.Save(&li)
-		if err != nil {
+		var saved database.LibraryItem
+		if read.One("Key", li.Key, &saved) != nil || saved != li {
+			changed = append(changed, &li)
+		}
+	}
+	read.Rollback()
+	if len(changed) == 0 {
+		return nil
+	}
+
+	tx, err := database.GetStormDB().Begin(true)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, li := range changed {
+		if err := tx.Save(li); err != nil {
 			return err
 		}
 	}
-
 	return tx.Commit()
 }
 
@@ -864,13 +809,16 @@ func deleteDBItem(tmdbID int, mediaType int, removal bool, purge bool) error {
 		return err
 	}
 
+	state := StateActive
 	if removal {
-		li.State = StateDeleted
-	} else {
-		li.State = StateActive
+		state = StateDeleted
 	}
 
 	if !purge {
+		if li.State == state {
+			return nil
+		}
+		li.State = state
 		if err := database.GetStormDB().Save(&li); err != nil {
 			log.Debugf("Cannot update deleted item: %s", err)
 			return err
@@ -1174,7 +1122,7 @@ func SyncShowsListAdded(shows []*tracker.Item, updating, isUpdateNeeded bool, la
 			continue
 		}
 
-		if _, err := writeShowStrm(id, false, false); err == ErrVideoRemoved {
+		if _, err := writeShowStrm(id, false); err == ErrVideoRemoved {
 			continue
 		} else if err != nil {
 			log.Warningf("Could not write show %s: %s", show.Title, err)
@@ -1290,7 +1238,7 @@ func AddShow(tmdbID string, force bool) (*tmdb.Show, error) {
 		return show, err
 	}
 
-	if _, err := writeShowStrm(ID, true, force); err != nil {
+	if _, err := writeShowStrm(ID, force); err != nil {
 		log.Errorf("Error writing strm for a show: %s", err)
 		return show, err
 	}
@@ -1694,97 +1642,4 @@ func removeEpisodeDuplicates(xbmcHost *xbmc.XBMCHost) (int, error) {
 	}
 
 	return count, nil
-}
-
-// removedEpisodesDebouncer batches removed episodes and offers to clean the Kodi library.
-func removedEpisodesDebouncer() {
-	var episodes []*removedEpisode
-
-	closing := closer.C()
-	timer := time.NewTicker(3 * time.Second)
-	defer timer.Stop()
-	defer close(removedEpisodes)
-
-	for {
-		select {
-		case <-closing:
-			return
-
-		case <-timer.C:
-			if len(episodes) == 0 {
-				break
-			}
-
-			shows := make(map[string][]*removedEpisode, 0)
-			for _, episode := range episodes {
-				shows[episode.ShowName] = append(shows[episode.ShowName], episode)
-			}
-
-			xbmcHost, _ := xbmc.GetLocalXBMCHost()
-			var label string
-			var labels []string
-			if len(episodes) > 1 {
-				for showName, showEpisodes := range shows {
-					var libraryTotal int
-					if !uid.HasShows() {
-						break
-					}
-					show, err := uid.GetShowByTMDB(showEpisodes[0].ShowID)
-					if show != nil && err == nil {
-						libraryTotal = len(show.Episodes)
-					}
-					if libraryTotal == 0 {
-						break
-					}
-					if len(showEpisodes) == libraryTotal {
-						ID := strconv.Itoa(showEpisodes[0].ShowID)
-						if _, _, err := RemoveShow(ID, false); err != nil {
-							log.Error("Unable to remove show after removing all episodes...")
-						}
-					} else {
-						labels = append(labels, fmt.Sprintf("%d episodes of %s", len(showEpisodes), showName))
-					}
-
-					// Add single episodes to removed prefix
-					var tmdbIDs []int
-					for _, showEpisode := range showEpisodes {
-						tmdbIDs = append(tmdbIDs, showEpisode.ID)
-					}
-					if err := updateBatchDBItem(tmdbIDs, StateDeleted, EpisodeType, showEpisodes[0].ShowID); err != nil {
-						log.Error(err)
-					}
-				}
-				if len(labels) > 0 {
-					label = strings.Join(labels, ", ")
-					if xbmcHost != nil && confirmClean(xbmcHost, label) {
-						xbmcHost.VideoLibraryClean()
-					}
-				}
-			} else {
-				for showName, episode := range shows {
-					label = fmt.Sprintf("%s S%02dE%02d", showName, episode[0].Season, episode[0].Episode)
-					if err := updateDBItem(episode[0].ID, StateDeleted, EpisodeType, episode[0].ShowID); err != nil {
-						log.Error(err)
-					}
-				}
-				if xbmcHost != nil && confirmClean(xbmcHost, label) {
-					xbmcHost.VideoLibraryClean()
-				}
-			}
-
-			episodes = make([]*removedEpisode, 0)
-
-		case episode, ok := <-removedEpisodes:
-			if !ok {
-				break
-			}
-			episodes = append(episodes, episode)
-		}
-	}
-}
-
-// confirmClean asks Kodi whether to clean its library after items were removed: a question about Kodi's own library.
-func confirmClean(xbmcHost *xbmc.XBMCHost, label string) bool {
-	yes, _ := ui.Kodi(xbmcHost).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30278];;%s", label), Style: ui.ConfirmFocused, Default: true})
-	return yes
 }

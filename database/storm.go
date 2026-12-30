@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -51,9 +52,13 @@ func InitStormDB(conf *config.Configuration) (*StormDatabase, error) {
 
 // migrateLibraryItems re-keys LibraryItem rows, stored by TMDB ID only, to LibraryItemKey.
 // Rows of different media types that already overwrote each other cannot be restored.
+// It drops the rows of episodes too: nothing reads them, while each list of the library went through all of them.
 func migrateLibraryItems(db *storm.DB) error {
-	var first LibraryItem
-	if err := db.Select().First(&first); err != nil || first.Key != "" {
+	var first, episode LibraryItem
+	if err := db.Select().First(&first); err != nil {
+		return nil
+	}
+	if first.Key != "" && db.One("MediaType", episodeType, &episode) != nil {
 		return nil
 	}
 
@@ -70,6 +75,7 @@ func migrateLibraryItems(db *storm.DB) error {
 	if err := tx.Drop(&LibraryItem{}); err != nil {
 		return err
 	}
+	items = slices.DeleteFunc(items, func(i LibraryItem) bool { return i.MediaType == episodeType })
 	for i := range items {
 		items[i].Key = LibraryItemKey(items[i].MediaType, items[i].ID)
 		if err := tx.Save(&items[i]); err != nil {
@@ -77,7 +83,7 @@ func migrateLibraryItems(db *storm.DB) error {
 		}
 	}
 
-	log.Infof("Migrated %d library items to new keys", len(items))
+	log.Infof("Migrated %d library items", len(items))
 	return tx.Commit()
 }
 

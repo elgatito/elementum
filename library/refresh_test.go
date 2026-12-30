@@ -2,6 +2,10 @@ package library
 
 import (
 	"encoding/json"
+	"errors"
+	"slices"
+	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/elgatito/elementum/config"
@@ -36,6 +40,15 @@ func twoShows(req kodiRequest) any {
 	return "OK"
 }
 
+// resetStatus is atomic, as a timer of the test before can still plan something.
+func resetStatus(status ...*uid.Status) {
+	for _, s := range status {
+		for _, b := range []*atomic.Bool{&s.IsOverall, &s.IsMovies, &s.IsMovie, &s.IsShows, &s.IsEpisodes, &s.IsTracker, &s.IsKodi, &s.IsKodiShows} {
+			b.Store(false)
+		}
+	}
+}
+
 func useKodi(t *testing.T, result any) *uid.Library {
 	l, c := uid.Get(), config.Get()
 	oldConfig := *c
@@ -45,7 +58,8 @@ func useKodi(t *testing.T, result any) *uid.Library {
 	t.Cleanup(func() {
 		*c = oldConfig
 		xbmc.XBMCJSONRPCPort, xbmc.XBMCLocalHost, xbmc.KodiVersion = oldPort, oldHost, oldVersion
-		l.Running, l.Pending, l.Shows, l.Movies, l.UIDs = uid.Status{}, uid.Status{}, nil, nil, nil
+		resetStatus(&l.Running, &l.Pending)
+		l.Shows, l.Movies, l.UIDs = nil, nil, nil
 		playcount.Watched = map[uint64]playcount.WatchedState{}
 	})
 	return l
@@ -67,7 +81,7 @@ func TestRefreshShowsGetsAllEpisodes(t *testing.T) {
 			t.Errorf("show %d: TMDB %d, %d seasons, %d episodes", s.ID, s.UIDs.TMDB, len(s.Seasons), len(s.Episodes))
 		}
 	}
-	if n := len(takePendingShows()); n != 0 {
+	if n := len(takePending(pendingShows)); n != 0 {
 		t.Errorf("%d shows are still pending", n)
 	}
 	if !playcount.GetWatchedEpisodeByTMDB(101, 1, 1) || !playcount.GetWatchedSeasonByTMDB(101, 1) {
@@ -126,5 +140,114 @@ func TestRefreshKeepsSeenOfUnreadShow(t *testing.T) {
 		if n := len(states.kodi); n != c.want {
 			t.Errorf("%+v: %d episodes are known", c, n)
 		}
+	}
+}
+
+// Those who use the library meanwhile must see complete shows, and what Kodi does not answer stays.
+func TestRefreshShowsKeepsWhatIsKnown(t *testing.T) {
+	fails, isRemoved, isEmpty := false, false, false
+	var l *uid.Library
+	l = useKodi(t, func(req kodiRequest) any {
+		if len(l.Shows) != 0 && !uid.IsDuplicateEpisode(101, 1, 1) {
+			t.Errorf("the episode is missing during %s", req.Method)
+		}
+		var params struct{ TVShowID int }
+		json.Unmarshal(req.Params, &params)
+		switch {
+		case fails && (req.Method == "VideoLibrary.GetSeasons" || params.TVShowID == 1):
+			return errors.New("busy")
+		case isRemoved && req.Method == "VideoLibrary.GetSeasons":
+			RefreshShow(2, ActionSafeDelete)
+		case isEmpty:
+			return kodiItem{"limits": kodiItem{"total": 0}}
+		}
+		return twoShows(req)
+	})
+	for range 2 {
+		if err := RefreshShows(); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range l.Shows {
+			if len(s.Seasons) != 1 || len(s.Episodes) != 1 {
+				t.Errorf("requests fail: %v, show %d: %d seasons, %d episodes", fails, s.ID, len(s.Seasons), len(s.Episodes))
+			}
+		}
+		fails = true
+	}
+	fails, isRemoved = false, true
+	if err := RefreshShows(); err != nil || !l.Pending.IsShows.Load() {
+		t.Errorf("a show was removed while it was read, but nothing is planned: %v", err)
+	}
+	isRemoved, isEmpty = false, true
+	if err := RefreshShows(); err != nil || len(l.Shows) != 0 {
+		t.Errorf("Kodi has no shows: %d, %v", len(l.Shows), err)
+	}
+}
+
+// A changed movie is read alone, unless many changed or it can't be read.
+func TestRefreshChangedMovies(t *testing.T) {
+	var asked []string
+	plays := false
+	l := useKodi(t, func(req kodiRequest) any {
+		asked = append(asked, req.Method)
+		var params struct{ MovieID int }
+		json.Unmarshal(req.Params, &params)
+		movie := func(id int) kodiItem {
+			return kodiItem{"movieid": id, "playcount": 1, "uniqueid": kodiItem{"tmdb": strconv.Itoa(700 + id)}}
+		}
+		switch {
+		case req.Method == "XBMC.GetInfoBooleans":
+			return kodiItem{"Player.HasMedia": plays}
+		case req.Method == "VideoLibrary.GetMovies":
+			return kodiItem{"movies": []kodiItem{movie(1), movie(2)}}
+		case params.MovieID > 2:
+			return errors.New("Invalid params.")
+		case req.Method == "VideoLibrary.GetMovieDetails":
+			return kodiItem{"moviedetails": movie(params.MovieID)}
+		}
+		return twoShows(req)
+	})
+	resetStates()
+	t.Cleanup(resetStates)
+	l.Movies = []*uid.Movie{
+		{ID: 1, UIDs: &uid.UniqueIDs{Kodi: 1, TMDB: 701}, Resume: &uid.Resume{}},
+		{ID: 2, UIDs: &uid.UniqueIDs{Kodi: 2, TMDB: 702}, Resume: &uid.Resume{}},
+	}
+	RefreshUIDs()
+
+	RefreshMovie(1, ActionUpdate)
+	refreshPendingMovies()
+	if !slices.Equal(asked, []string{"VideoLibrary.GetMovieDetails"}) || l.Pending.IsMovies.Load() || l.Running.IsAny() {
+		t.Errorf("asked for one changed movie: %v", asked)
+	}
+	if len(l.Movies) != 2 || !playcount.GetWatchedMovieByTMDB(701) || playcount.GetWatchedMovieByTMDB(702) {
+		t.Errorf("%d movies, only the first must be watched", len(l.Movies))
+	}
+
+	PlanMovieUpdate(3) // not in Kodi anymore
+	refreshPendingMovies()
+	if !l.Pending.IsMovies.Load() {
+		t.Error("all movies must be read after a failure")
+	}
+	l.Pending.IsMovies.Store(false)
+	asked = nil
+	for id := range maxSingleMovies + 1 {
+		PlanMovieUpdate(id)
+	}
+	refreshPendingMovies()
+	if len(asked) != 0 || !l.Pending.IsMovies.Load() {
+		t.Errorf("many changed, asked for %v", asked)
+	}
+
+	// A refresh waits for the end of the playback
+	config.Get().LibrarySyncPlaybackEnabled, plays, asked = false, true, nil
+	Refresh()
+	if !l.Pending.IsOverall.Load() || slices.Contains(asked, "VideoLibrary.GetMovies") {
+		t.Errorf("during a playback: planned %v, asked for %v", l.Pending.IsOverall.Load(), asked)
+	}
+	plays = false
+	Refresh()
+	if l.Pending.IsOverall.Load() || l.Pending.IsMovies.Load() || !slices.Contains(asked, "VideoLibrary.GetMovies") {
+		t.Errorf("after the playback: planned %v, asked for %v", l.Pending.IsOverall.Load(), asked)
 	}
 }

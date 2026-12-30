@@ -38,6 +38,9 @@ const (
 	kodiScanRetryDelay    = 5 * time.Minute
 
 	kodiScanning = "Library.IsScanningVideo"
+
+	// maxSingleMovies are read one by one after they changed, with more it is quicker to read all.
+	maxSingleMovies = 20
 )
 
 // RefreshOnScan is launched when scan is finished
@@ -98,7 +101,11 @@ func checkKodiScan() {
 // Refresh is updating library from Kodi
 func Refresh() error {
 	l := uid.Get()
-	if l.Running.IsTracker.Load() || !config.Get().LibraryEnabled {
+	xbmcHost, err := xbmc.GetLocalXBMCHost()
+	if xbmcHost == nil || err != nil {
+		return err
+	} else if l.Running.IsTracker.Load() || !canReadKodi(xbmcHost) {
+		l.Pending.IsOverall.Store(isSyncEnabled()) // ie. for the end of the playback
 		return nil
 	}
 
@@ -125,6 +132,17 @@ func Refresh() error {
 	return nil
 }
 
+func isSyncEnabled() bool {
+	c := config.Get()
+	return c.LibraryEnabled && c.LibrarySyncEnabled
+}
+
+// canReadKodi tells whether the library of Kodi can be read now, which takes a while when it is big.
+func canReadKodi(xbmcHost *xbmc.XBMCHost) bool {
+	return isSyncEnabled() && !uid.Get().Running.IsKodi.Load() &&
+		(config.Get().LibrarySyncPlaybackEnabled || !xbmcHost.PlayerIsPlaying())
+}
+
 // RefreshMovies updates movies in the library
 func RefreshMovies() error {
 	xbmcHost, err := xbmc.GetLocalXBMCHost()
@@ -133,7 +151,7 @@ func RefreshMovies() error {
 	}
 
 	l := uid.Get()
-	if l.Running.IsMovies.Load() || l.Running.IsKodi.Load() || !config.Get().LibraryEnabled || !config.Get().LibrarySyncEnabled || (!config.Get().LibrarySyncPlaybackEnabled && xbmcHost.PlayerIsPlaying()) {
+	if l.Running.IsMovies.Load() || !canReadKodi(xbmcHost) {
 		return nil
 	}
 
@@ -142,62 +160,101 @@ func RefreshMovies() error {
 
 	defer func() {
 		RefreshUIDs()
-		l.Store()
 		l.Running.IsMovies.Store(false)
 	}()
 
+	takePending(pendingMovies)
 	started := time.Now()
 	movies, err := xbmcHost.VideoLibraryGetMovies()
 	if err != nil {
 		return err
-	} else if movies != nil && movies.Limits != nil && movies.Limits.Total == 0 {
-		states.keepKodi(MovieType, nil)
-		return nil
-	} else if movies == nil || movies.Movies == nil {
+	} else if movies == nil || (movies.Movies == nil && (movies.Limits == nil || movies.Limits.Total != 0)) {
 		return errors.New("Could not fetch Movies from Kodi")
 	}
 
-	defer func() {
-		log.Debugf("Fetched %d movies from Kodi Library in %s", len(movies.Movies), time.Since(started))
-	}()
+	items := readMovies(movies.Movies)
+	mu := l.GetMutex(uid.MoviesMutex)
+	mu.Lock()
+	l.Movies = items
+	mu.Unlock()
 
-	items := make([]*uid.Movie, 0, len(movies.Movies))
-	for _, m := range movies.Movies {
+	log.Debugf("Fetched %d movies from Kodi Library in %s", len(items), time.Since(started))
+
+	videos := kodiMovies()
+	states.keepKodi(MovieType, videos)
+	syncKodiWatched(xbmcHost, videos, started)
+	return nil
+}
+
+// refreshPendingMovies updates the movies planned with PlanMovieUpdate.
+func refreshPendingMovies() {
+	l := uid.Get()
+	xbmcHost, _ := xbmc.GetLocalXBMCHost()
+	if xbmcHost == nil || l.Running.IsKodi.Load() {
+		return
+	}
+	l.Pending.IsMovie.Store(false)
+	ids := takePending(pendingMovies)
+	if len(ids) == 0 || !isSyncEnabled() {
+		return
+	} else if len(ids) > maxSingleMovies {
+		PlanMoviesUpdate()
+		return
+	}
+	l.Running.IsMovie.Store(true)
+	defer l.Running.IsMovie.Store(false)
+
+	started := time.Now()
+	movies := make([]*xbmc.VideoLibraryMovieItem, 0, len(ids))
+	for _, id := range ids {
+		m, err := xbmcHost.VideoLibraryGetMovie(id)
+		if err != nil {
+			log.Debugf("Could not read the movie %d from Kodi, reading all: %s", id, err)
+			PlanMoviesUpdate()
+			return
+		}
+		movies = append(movies, m)
+	}
+	items := readMovies(movies)
+
+	mu := l.GetMutex(uid.MoviesMutex)
+	mu.Lock()
+	l.Movies = append(without(l.Movies, func(m *uid.Movie) bool { return slices.Contains(ids, m.ID) }), items...)
+	mu.Unlock()
+	RefreshUIDs()
+
+	syncKodiWatched(xbmcHost, kodiMovies(ids...), started)
+}
+
+// readMovies returns movies as Elementum keeps them, with their TMDB IDs.
+func readMovies(movies []*xbmc.VideoLibraryMovieItem) []*uid.Movie {
+	items := make([]*uid.Movie, 0, len(movies))
+	for _, m := range movies {
 		m.UniqueIDs.Kodi = m.ID
-		if m.UniqueIDs.IMDB == "" && m.IMDBNumber != "" && strings.HasPrefix(m.IMDBNumber, "tt") {
+		if m.UniqueIDs.IMDB == "" && strings.HasPrefix(m.IMDBNumber, "tt") {
 			m.UniqueIDs.IMDB = m.IMDBNumber
 		}
-
-		lm := &uid.Movie{
+		items = append(items, &uid.Movie{
 			ID:         m.ID,
 			Title:      m.Title,
 			File:       m.File,
 			Year:       m.Year,
 			LastPlayed: m.LastPlayed.Time,
 			DateAdded:  m.DateAdded.Time,
-			Resume:     &uid.Resume{},
+			Resume:     readResume(m.Resume),
 			UIDs:       &uid.UniqueIDs{Kodi: m.ID, Playcount: m.PlayCount},
 			XbmcUIDs:   &m.UniqueIDs,
-		}
-
-		if m.Resume != nil {
-			lm.Resume.Position = m.Resume.Position
-			lm.Resume.Total = m.Resume.Total
-		}
-
-		items = append(items, lm)
+		})
 	}
 	forEach(items, func(m *uid.Movie) { parseUniqueID(MovieType, m.UIDs, m.XbmcUIDs, m.File, m.Year) })
+	return items
+}
 
-	mu := l.GetMutex(uid.MoviesMutex)
-	mu.Lock()
-	l.Movies = items
-	mu.Unlock()
-
-	videos := kodiMovies()
-	states.keepKodi(MovieType, videos)
-	syncKodiWatched(xbmcHost, videos, started)
-	return nil
+func readResume(r *xbmc.Resume) *uid.Resume {
+	if r == nil {
+		return &uid.Resume{}
+	}
+	return &uid.Resume{Position: r.Position, Total: r.Total}
 }
 
 // RefreshShows updates shows in the library
@@ -208,11 +265,7 @@ func RefreshShows() error {
 	}
 
 	l := uid.Get()
-	if l.Running.IsShows.Load() ||
-		l.Running.IsKodi.Load() ||
-		!config.Get().LibraryEnabled ||
-		!config.Get().LibrarySyncEnabled ||
-		(!config.Get().LibrarySyncPlaybackEnabled && xbmcHost.PlayerIsPlaying()) {
+	if l.Running.IsShows.Load() || !canReadKodi(xbmcHost) {
 		return nil
 	}
 
@@ -221,7 +274,6 @@ func RefreshShows() error {
 
 	defer func() {
 		RefreshUIDs()
-		l.Store()
 		l.Running.IsShows.Store(false)
 	}()
 
@@ -229,24 +281,19 @@ func RefreshShows() error {
 	shows, err := xbmcHost.VideoLibraryGetShows()
 	if err != nil {
 		return err
-	} else if shows != nil && shows.Limits != nil && shows.Limits.Total == 0 {
-		states.keepKodi(EpisodeType, nil)
-		return nil
-	} else if shows == nil || shows.Shows == nil {
+	} else if shows == nil || (shows.Shows == nil && (shows.Limits == nil || shows.Limits.Total != 0)) {
 		return errors.New("Could not fetch Shows from Kodi")
 	}
 
-	defer func() {
-		log.Debugf("Fetched %d shows from Kodi Library in %s", len(shows.Shows), time.Since(started))
-	}()
-
 	items := make([]*uid.Show, 0, len(shows.Shows))
+	ids := make([]int, 0, len(shows.Shows))
 	for _, s := range shows.Shows {
 		s.UniqueIDs.Kodi = s.ID
-		if s.UniqueIDs.IMDB == "" && s.IMDBNumber != "" && strings.HasPrefix(s.IMDBNumber, "tt") {
+		if s.UniqueIDs.IMDB == "" && strings.HasPrefix(s.IMDBNumber, "tt") {
 			s.UniqueIDs.IMDB = s.IMDBNumber
 		}
 
+		ids = append(ids, s.ID)
 		items = append(items, &uid.Show{
 			ID:         s.ID,
 			Title:      s.Title,
@@ -261,229 +308,171 @@ func RefreshShows() error {
 	}
 	forEach(items, func(s *uid.Show) { parseUniqueID(ShowType, s.UIDs, s.XbmcUIDs, "", s.Year) })
 
+	seasons, err := readSeasons(xbmcHost, ids)
+	if err != nil {
+		log.Warningf("Could not read the seasons from Kodi: %s", err)
+	}
+	takePending(pendingShows) // all are read here
+	episodes, read := readEpisodes(xbmcHost, ids)
+
+	// What Kodi did not answer stays as it was. All is complete before others see it.
+	before := map[int]*uid.Show{}
 	mu := l.GetMutex(uid.ShowsMutex)
+	mu.RLock()
+	for _, s := range l.Shows {
+		before[s.ID] = &uid.Show{Seasons: s.Seasons, Episodes: s.Episodes}
+	}
+	mu.RUnlock()
+	for _, s := range items {
+		identifyShow(s, episodes[s.ID])
+		old := before[s.ID]
+		if seasons != nil {
+			s.Seasons = seasons[s.ID]
+		} else if old != nil {
+			s.Seasons = old.Seasons
+		}
+		if es, ok := episodes[s.ID]; ok {
+			s.Episodes = es
+		} else if old != nil {
+			s.Episodes = old.Episodes
+		}
+	}
 	mu.Lock()
 	l.Shows = items
 	mu.Unlock()
 
-	if err := RefreshSeasons(); err != nil {
-		log.Debugf("RefreshSeasons got an error: %v", err)
+	log.Debugf("Fetched %d shows from Kodi Library in %s", len(items), time.Since(started))
+
+	if len(read) == len(ids) {
+		states.keepKodi(EpisodeType, kodiEpisodes())
 	}
-	// All shows are new here, so all need their episodes, not only the pending ones
-	takePendingShows()
-	ids := make([]int, 0, len(items))
-	for _, s := range items {
-		ids = append(ids, s.ID)
-	}
-	errEpisodes := refreshEpisodes(ids)
-	if errEpisodes != nil {
-		log.Debugf("RefreshEpisodes got an error: %v", errEpisodes)
-	}
-
-	mu.Lock()
-	for _, show := range l.Shows {
-		// If TMDB was not found - try to find it from episodes
-		if show.UIDs.TMDB == 0 {
-			for _, e := range show.Episodes {
-				if !strings.HasSuffix(e.File, ".strm") {
-					continue
-				}
-
-				u := &uid.UniqueIDs{}
-				parseUniqueID(EpisodeType, u, e.XbmcUIDs, e.File, 0)
-				if u.TMDB != 0 {
-					show.UIDs.TMDB = u.TMDB
-					break
-				}
-			}
-		}
-
-		if show.UIDs.TMDB == 0 {
-			continue
-		}
-
-		for _, s := range show.Seasons {
-			s.UIDs.TMDB = show.UIDs.TMDB
-			s.UIDs.TVDB = show.UIDs.TVDB
-			s.UIDs.IMDB = show.UIDs.IMDB
-
-			parseUniqueID(SeasonType, s.UIDs, s.XbmcUIDs, "", 0)
-		}
-		for _, e := range show.Episodes {
-			e.UIDs.TMDB = show.UIDs.TMDB
-			e.UIDs.TVDB = show.UIDs.TVDB
-			e.UIDs.IMDB = show.UIDs.IMDB
-
-			parseUniqueID(EpisodeType, e.UIDs, e.XbmcUIDs, "", 0)
-		}
-	}
-	isRead := !slices.ContainsFunc(l.Shows, func(s *uid.Show) bool { return len(s.Episodes) == 0 }) // else a request may have failed
-	mu.Unlock()
-
-	if errEpisodes == nil {
-		videos := kodiEpisodes()
-		if isRead {
-			states.keepKodi(EpisodeType, videos)
-		}
-		syncKodiWatched(xbmcHost, videos, started)
+	if len(read) != 0 {
+		syncKodiWatched(xbmcHost, kodiEpisodes(read...), started)
 	}
 	return nil
 }
 
-// RefreshSeasons updates seasons list for selected show in the library
-func RefreshSeasons() error {
-	xbmcHost, err := xbmc.GetLocalXBMCHost()
-	if xbmcHost == nil || err != nil {
-		return err
+// identifyShow finds the TMDB ID of a show that has none in the files of its episodes.
+func identifyShow(show *uid.Show, episodes []*uid.Episode) {
+	for _, e := range episodes {
+		if show.UIDs.TMDB != 0 {
+			return
+		}
+		if strings.HasSuffix(e.File, ".strm") {
+			u := &uid.UniqueIDs{}
+			parseUniqueID(EpisodeType, u, e.XbmcUIDs, e.File, 0)
+			show.UIDs.TMDB = u.TMDB
+		}
 	}
+}
 
-	started := time.Now()
-	l := uid.Get()
-
-	// Collect all shows IDs for possibly doing one-by-one calls to Kodi
-	mu := l.GetMutex(uid.ShowsMutex)
-	mu.Lock()
-	shows := make([]int, 0, len(l.Shows))
-	for _, s := range l.Shows {
-		shows = append(shows, s.ID)
-	}
-	mu.Unlock()
-
+// readSeasons returns the seasons of shows from Kodi, by the Kodi ID of the show.
+func readSeasons(xbmcHost *xbmc.XBMCHost, shows []int) (map[int][]*uid.Season, error) {
 	seasons, err := xbmcHost.VideoLibraryGetAllSeasons(shows)
 	if err != nil {
-		return err
-	} else if seasons == nil || seasons.Seasons == nil {
-		return errors.New("Could not fetch Seasons from Kodi")
+		return nil, err
+	} else if seasons == nil {
+		return nil, errors.New("Kodi did not answer")
 	}
 
-	defer func() {
-		log.Debugf("Fetched %d seasons from Kodi Library in %s", len(seasons.Seasons), time.Since(started))
-	}()
-
-	mu.Lock()
-	cleanupCheck := map[int]bool{}
+	ret := map[int][]*uid.Season{}
 	for _, s := range seasons.Seasons {
-		c, err := uid.FindShowByKodi(s.TVShowID)
-		if err != nil || c == nil || c.Seasons == nil {
-			continue
-		}
-
-		if _, ok := cleanupCheck[s.TVShowID]; !ok {
-			c.Seasons = []*uid.Season{}
-			cleanupCheck[s.TVShowID] = true
-		}
-
 		s.UniqueIDs.Kodi = s.ID
-
-		c.Seasons = append(c.Seasons, &uid.Season{
+		item := &uid.Season{
 			ID:       s.ID,
 			Title:    s.Title,
 			Season:   s.Season,
 			Episodes: s.Episodes,
-			UIDs:     &uid.UniqueIDs{Kodi: s.ID, Playcount: s.PlayCount},
+			UIDs:     &uid.UniqueIDs{Playcount: s.PlayCount},
 			XbmcUIDs: &s.UniqueIDs,
-		})
+		}
+		convertKodiIDsToLibrary(item.UIDs, item.XbmcUIDs)
+		ret[s.TVShowID] = append(ret[s.TVShowID], item)
 	}
-	mu.Unlock()
-
-	return nil
+	return ret, nil
 }
 
 // RefreshEpisodes updates the episodes of the shows planned with PlanShowUpdate
 func RefreshEpisodes() error {
-	uid.Get().Pending.IsEpisodes.Store(false)
-	shows := takePendingShows()
+	l := uid.Get()
+	l.Pending.IsEpisodes.Store(false)
+	shows := takePending(pendingShows)
 	if len(shows) == 0 {
 		return nil
 	}
-	defer RefreshUIDs()
-
-	started := time.Now()
-	if err := refreshEpisodes(shows); err != nil {
-		return err
-	}
-	xbmcHost, _ := xbmc.GetLocalXBMCHost()
-	syncKodiWatched(xbmcHost, kodiEpisodes(shows...), started)
-	return nil
-}
-
-func takePendingShows() []int {
-	lock.Lock()
-	defer lock.Unlock()
-
-	shows := slices.Collect(maps.Keys(pendingShows))
-	clear(pendingShows)
-	return shows
-}
-
-// refreshEpisodes updates the episodes of shows, which are their Kodi IDs
-func refreshEpisodes(shows []int) error {
-	l := uid.Get()
-	l.Running.IsEpisodes.Store(true)
-
-	defer func() {
-		l.Running.IsEpisodes.Store(false)
-	}()
-
 	xbmcHost, err := xbmc.GetLocalXBMCHost()
 	if xbmcHost == nil || err != nil {
 		return err
 	}
+	l.Running.IsEpisodes.Store(true)
+	defer func() {
+		RefreshUIDs()
+		l.Running.IsEpisodes.Store(false)
+	}()
 
 	started := time.Now()
-
-	episodes, err := xbmcHost.VideoLibraryGetAllEpisodes(shows)
-	if err != nil {
-		return err
-	} else if episodes == nil || episodes.Episodes == nil {
+	episodes, read := readEpisodes(xbmcHost, shows)
+	if len(read) == 0 {
 		return errors.New("Could not fetch Episodes from Kodi")
 	}
 
-	defer func() {
-		log.Debugf("Fetched %d episodes from Kodi Library in %s", len(episodes.Episodes), time.Since(started))
-	}()
-
 	mu := l.GetMutex(uid.ShowsMutex)
 	mu.Lock()
-	cleanupCheck := map[int]bool{}
-	for _, e := range episodes.Episodes {
-		c, err := uid.FindShowByKodi(e.TVShowID)
-		if err != nil || c == nil || c.Episodes == nil {
-			continue
-		}
-
-		if _, ok := cleanupCheck[e.TVShowID]; !ok {
-			c.Episodes = []*uid.Episode{}
-			cleanupCheck[e.TVShowID] = true
-		}
-
-		e.UniqueIDs.Kodi = e.ID
-		e.UniqueIDs.TMDB = ""
-		e.UniqueIDs.TVDB = ""
-		e.UniqueIDs.Trakt = ""
-		e.UniqueIDs.Unknown = ""
-
-		c.Episodes = append(c.Episodes, &uid.Episode{
-			ID:         e.ID,
-			Title:      e.Title,
-			Season:     e.Season,
-			Episode:    e.Episode,
-			File:       e.File,
-			LastPlayed: e.LastPlayed.Time,
-			DateAdded:  e.DateAdded.Time,
-			Resume:     &uid.Resume{},
-			UIDs:       &uid.UniqueIDs{Kodi: e.ID, Playcount: e.PlayCount},
-			XbmcUIDs:   &e.UniqueIDs,
-		})
-
-		if e.Resume != nil {
-			c.Episodes[len(c.Episodes)-1].Resume.Position = e.Resume.Position
-			c.Episodes[len(c.Episodes)-1].Resume.Total = e.Resume.Total
+	for _, s := range l.Shows {
+		if es, ok := episodes[s.ID]; ok {
+			s.Episodes = es
 		}
 	}
 	mu.Unlock()
 
+	syncKodiWatched(xbmcHost, kodiEpisodes(read...), started)
 	return nil
+}
+
+func takePending(pending map[int]bool) []int {
+	lock.Lock()
+	defer lock.Unlock()
+
+	ids := slices.Collect(maps.Keys(pending))
+	clear(pending)
+	return ids
+}
+
+// readEpisodes returns the episodes of shows from Kodi, by the Kodi ID of the show, and the shows Kodi answered for.
+func readEpisodes(xbmcHost *xbmc.XBMCHost, shows []int) (ret map[int][]*uid.Episode, read []int) {
+	started, count := time.Now(), 0
+	ret = make(map[int][]*uid.Episode, len(shows))
+	for _, id := range shows {
+		episodes, err := xbmcHost.VideoLibraryGetEpisodes(id)
+		if err != nil || episodes == nil {
+			log.Warningf("Could not read the episodes of the show %d from Kodi: %v", id, err)
+			continue
+		}
+		read = append(read, id)
+		items := make([]*uid.Episode, 0, len(episodes.Episodes))
+		for _, e := range episodes.Episodes {
+			ids := &e.UniqueIDs // of the episode, while Elementum uses those of its show
+			ids.Kodi, ids.TMDB, ids.TVDB, ids.Trakt, ids.Unknown = e.ID, "", "", "", ""
+			item := &uid.Episode{
+				ID:         e.ID,
+				Title:      e.Title,
+				Season:     e.Season,
+				Episode:    e.Episode,
+				File:       e.File,
+				LastPlayed: e.LastPlayed.Time,
+				DateAdded:  e.DateAdded.Time,
+				Resume:     readResume(e.Resume),
+				UIDs:       &uid.UniqueIDs{Playcount: e.PlayCount},
+				XbmcUIDs:   &e.UniqueIDs,
+			}
+			convertKodiIDsToLibrary(item.UIDs, item.XbmcUIDs)
+			items = append(items, item)
+		}
+		ret[id] = items
+		count += len(items)
+	}
+	log.Debugf("Fetched %d episodes of %d shows from Kodi Library in %s", count, len(read), time.Since(started))
+	return
 }
 
 // without returns a copy, as others may still go through items.
@@ -497,24 +486,20 @@ func RefreshMovie(kodiID, action int) {
 	if uids == nil || uids.TMDB == 0 {
 		return
 	}
-	PlanMoviesUpdate()
 
-	defer RefreshUIDs()
-
-	mu := uid.Get().GetMutex(uid.MoviesMutex)
-
-	if action == ActionDelete || action == ActionSafeDelete {
-		if action == ActionDelete {
-			if _, _, err := RemoveMovie(uids.TMDB, false); err != nil {
-				log.Warning("Nothing left to remove from Elementum")
-			}
-		}
+	if action == ActionSafeDelete {
+		defer RefreshUIDs()
 
 		l := uid.Get()
+		mu := l.GetMutex(uid.MoviesMutex)
 		mu.Lock()
 		l.Movies = without(l.Movies, func(m *uid.Movie) bool { return m.UIDs.Kodi == kodiID })
 		mu.Unlock()
+		if l.Running.IsMovies.Load() || l.Running.IsMovie.Load() { // what is being read can still have it
+			PlanMoviesUpdate()
+		}
 	} else if action == ActionUpdate {
+		PlanMovieUpdate(kodiID)
 		deleteDBItem(uids.TMDB, MovieType, false, false)
 	}
 }
@@ -525,25 +510,20 @@ func RefreshShow(kodiID, action int) {
 	if uids == nil || uids.TMDB == 0 {
 		return
 	}
-	PlanShowUpdate(uids.Kodi)
-
 	defer RefreshUIDs()
 
 	l := uid.Get()
 	mu := l.GetMutex(uid.ShowsMutex)
 
-	if action == ActionDelete || action == ActionSafeDelete {
-		if action == ActionDelete {
-			id := strconv.Itoa(uids.TMDB)
-			if _, _, err := RemoveShow(id, false); err != nil {
-				log.Warning("Nothing left to remove from Elementum")
-			}
-		}
-
+	if action == ActionSafeDelete {
 		mu.Lock()
 		l.Shows = without(l.Shows, func(s *uid.Show) bool { return s.UIDs.Kodi == kodiID })
 		mu.Unlock()
+		if l.Running.IsShows.Load() {
+			PlanKodiItemsUpdate(ShowType)
+		}
 	} else if action == ActionUpdate {
+		PlanShowUpdate(uids.Kodi)
 		deleteDBItem(uids.TMDB, ShowType, false, false)
 	}
 }
@@ -561,16 +541,10 @@ func RefreshEpisode(kodiID, action int) {
 	l := uid.Get()
 	mu := l.GetMutex(uid.ShowsMutex)
 
-	if action == ActionDelete || action == ActionSafeDelete {
-		if action == ActionDelete {
-			RemoveEpisode(e.UIDs.TMDB, s.UIDs.TMDB, e.Season, e.Episode)
-		}
-
+	if action == ActionSafeDelete {
 		mu.Lock()
 		s.Episodes = without(s.Episodes, func(e *uid.Episode) bool { return e.ID == kodiID })
 		mu.Unlock()
-	} else if action == ActionUpdate {
-		updateDBItem(e.UIDs.TMDB, StateActive, EpisodeType, s.UIDs.TMDB)
 	}
 }
 
@@ -1022,6 +996,14 @@ func PlanTrackerUpdate() {
 // PlanMoviesUpdate ...
 func PlanMoviesUpdate() {
 	uid.Get().Pending.IsMovies.Store(true)
+}
+
+// PlanMovieUpdate plans to read one movie from Kodi, by its Kodi ID
+func PlanMovieUpdate(kodiID int) {
+	lock.Lock()
+	pendingMovies[kodiID] = true
+	lock.Unlock()
+	uid.Get().Pending.IsMovie.Store(true)
 }
 
 // PlanKodiItemsUpdate plans to read all movies, or all shows with their episodes, from Kodi

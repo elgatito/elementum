@@ -33,7 +33,7 @@ func TestShowRemovedFromKodi(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, isDown := listWorld(t)
-			if _, err := writeShowStrm(testShow, true, true); err != nil {
+			if _, err := writeShowStrm(testShow, true); err != nil {
 				t.Fatal(err)
 			}
 			updateDBItem(testShow, StateActive, ShowType, testShow)

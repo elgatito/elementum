@@ -1,6 +1,7 @@
 package xbmc
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -58,28 +59,38 @@ func (h *XBMCHost) VideoLibraryCleanDirectory(directory string, content string, 
 		"directory":   directory,
 		"content":     content,
 	}
-	h.executeJSONRPCO("VideoLibrary.Clean", &retVal, params)
+	h.executeJSONRPC("VideoLibrary.Clean", &retVal, params)
 	return
+}
+
+func movieProperties() []string {
+	list := []string{"imdbnumber", "playcount", "file", "dateadded", "resume"}
+	if KodiVersion > 16 {
+		list = append(list, "uniqueid", "year", "lastplayed")
+	}
+	return list
+}
+
+// VideoLibraryGetMovie returns one movie, by its ID in Kodi
+func (h *XBMCHost) VideoLibraryGetMovie(id int) (*VideoLibraryMovieItem, error) {
+	var ret struct {
+		Movie *VideoLibraryMovieItem `json:"moviedetails"`
+	}
+	err := h.executeJSONRPC("VideoLibrary.GetMovieDetails", &ret, Object{"movieid": id, "properties": movieProperties()})
+	if err == nil && ret.Movie == nil {
+		err = fmt.Errorf("Kodi has no movie %d", id)
+	}
+	return ret.Movie, err
 }
 
 // VideoLibraryGetMovies ...
 func (h *XBMCHost) VideoLibraryGetMovies() (movies *VideoLibraryMovies, err error) {
 	defer perf.ScopeTimer()()
 
-	list := []any{
-		"imdbnumber",
-		"playcount",
-		"file",
-		"dateadded",
-		"resume",
-	}
-	if KodiVersion > 16 {
-		list = append(list, "uniqueid", "year", "lastplayed")
-	}
-	params := map[string]any{"properties": list}
+	params := map[string]any{"properties": movieProperties()}
 
 	for tries := 1; tries <= 3; tries++ {
-		err = h.executeJSONRPCO("VideoLibrary.GetMovies", &movies, params)
+		err = h.executeJSONRPC("VideoLibrary.GetMovies", &movies, params)
 		if movies == nil || (err != nil && !strings.Contains(err.Error(), "invalid error")) {
 			time.Sleep(time.Duration(tries*2) * time.Second)
 			continue
@@ -95,25 +106,15 @@ func (h *XBMCHost) VideoLibraryGetMovies() (movies *VideoLibraryMovies, err erro
 func (h *XBMCHost) VideoLibraryGetElementumMovies() (movies *VideoLibraryMovies, err error) {
 	defer perf.ScopeTimer()()
 
-	list := []any{
-		"imdbnumber",
-		"playcount",
-		"file",
-		"dateadded",
-		"resume",
-	}
 	sorts := map[string]any{
 		"method": "title",
 	}
 
-	if KodiVersion > 16 {
-		list = append(list, "uniqueid", "year", "lastplayed")
-	}
 	params := map[string]any{
-		"properties": list,
+		"properties": movieProperties(),
 		"sort":       sorts,
 	}
-	err = h.executeJSONRPCO("VideoLibrary.GetMovies", &movies, params)
+	err = h.executeJSONRPC("VideoLibrary.GetMovies", &movies, params)
 	if err != nil {
 		log.Errorf("Error getting movies: %#v", err)
 		return
@@ -164,7 +165,7 @@ func (h *XBMCHost) VideoLibraryRemoveEpisode(id int) (retVal string) {
 func (h *XBMCHost) PlayerGetActive() int {
 	params := map[string]any{}
 	items := ActivePlayers{}
-	h.executeJSONRPCO("Player.GetActivePlayers", &items, params)
+	h.executeJSONRPC("Player.GetActivePlayers", &items, params)
 	for _, v := range items {
 		if v.Type == "video" {
 			return v.ID
@@ -179,7 +180,7 @@ func (h *XBMCHost) PlayerGetItem(playerid int) (item *PlayerItemInfo) {
 	params := map[string]any{
 		"playerid": playerid,
 	}
-	h.executeJSONRPCO("Player.GetItem", &item, params)
+	h.executeJSONRPC("Player.GetItem", &item, params)
 	return
 }
 
@@ -199,7 +200,7 @@ func (h *XBMCHost) VideoLibraryGetShows() (shows *VideoLibraryShows, err error) 
 	params := map[string]any{"properties": list}
 
 	for tries := 1; tries <= 3; tries++ {
-		err = h.executeJSONRPCO("VideoLibrary.GetTVShows", &shows, params)
+		err = h.executeJSONRPC("VideoLibrary.GetTVShows", &shows, params)
 		if err != nil {
 			time.Sleep(time.Duration(tries*500) * time.Millisecond)
 			continue
@@ -231,7 +232,7 @@ func (h *XBMCHost) VideoLibraryGetElementumShows() (shows *VideoLibraryShows, er
 		"properties": list,
 		"sort":       sorts,
 	}
-	err = h.executeJSONRPCO("VideoLibrary.GetTVShows", &shows, params)
+	err = h.executeJSONRPC("VideoLibrary.GetTVShows", &shows, params)
 	if err != nil {
 		log.Errorf("Error getting tvshows: %#v", err)
 		return
@@ -267,7 +268,7 @@ func (h *XBMCHost) VideoLibraryGetSeasons(tvshowID int) (seasons *VideoLibrarySe
 		"episode",
 		"playcount",
 	}}
-	err = h.executeJSONRPCO("VideoLibrary.GetSeasons", &seasons, params)
+	err = h.executeJSONRPC("VideoLibrary.GetSeasons", &seasons, params)
 	if err != nil {
 		log.Errorf("Error getting seasons: %#v", err)
 	}
@@ -287,7 +288,7 @@ func (h *XBMCHost) VideoLibraryGetAllSeasons(shows []int) (seasons *VideoLibrary
 		}}
 
 		for tries := 1; tries <= 3; tries++ {
-			err = h.executeJSONRPCO("VideoLibrary.GetSeasons", &seasons, params)
+			err = h.executeJSONRPC("VideoLibrary.GetSeasons", &seasons, params)
 			if seasons == nil || err != nil {
 				time.Sleep(time.Duration(tries*500) * time.Millisecond)
 				continue
@@ -328,29 +329,11 @@ func (h *XBMCHost) VideoLibraryGetEpisodes(tvshowID int) (episodes *VideoLibrary
 	}
 
 	params := map[string]any{"tvshowid": tvshowID, "properties": list}
-	err = h.executeJSONRPCO("VideoLibrary.GetEpisodes", &episodes, params)
+	err = h.executeJSONRPC("VideoLibrary.GetEpisodes", &episodes, params)
 	if err != nil {
 		log.Errorf("Error getting episodes: %#v", err)
 	}
 	return
-}
-
-// VideoLibraryGetAllEpisodes ...
-func (h *XBMCHost) VideoLibraryGetAllEpisodes(shows []int) (episodes *VideoLibraryEpisodes, err error) {
-	defer perf.ScopeTimer()()
-
-	if len(shows) == 0 {
-		return episodes, nil
-	}
-
-	episodes = &VideoLibraryEpisodes{}
-	for _, showID := range shows {
-		if es, err := h.VideoLibraryGetEpisodes(showID); err == nil && es != nil && len(es.Episodes) != 0 {
-			episodes.Episodes = append(episodes.Episodes, es.Episodes...)
-		}
-	}
-
-	return episodes, nil
 }
 
 // SetMovieWatched ...
@@ -364,7 +347,7 @@ func (h *XBMCHost) SetMovieWatched(movieID int, playcount int, position int, tot
 		},
 		"lastplayed": time.Now().Format("2006-01-02 15:04:05"),
 	}
-	h.executeJSONRPCO("VideoLibrary.SetMovieDetails", &ret, params)
+	h.executeJSONRPC("VideoLibrary.SetMovieDetails", &ret, params)
 	return
 }
 
@@ -379,7 +362,7 @@ func (h *XBMCHost) SetMovieWatchedWithDate(movieID int, playcount int, position 
 		},
 		"lastplayed": dt.Format("2006-01-02 15:04:05"),
 	}
-	h.executeJSONRPCO("VideoLibrary.SetMovieDetails", &ret, params)
+	h.executeJSONRPC("VideoLibrary.SetMovieDetails", &ret, params)
 	return
 }
 
@@ -393,7 +376,7 @@ func (h *XBMCHost) SetMovieProgress(movieID int, position int, total int) (ret s
 		},
 		"lastplayed": time.Now().Format("2006-01-02 15:04:05"),
 	}
-	h.executeJSONRPCO("VideoLibrary.SetMovieDetails", &ret, params)
+	h.executeJSONRPC("VideoLibrary.SetMovieDetails", &ret, params)
 	return
 }
 
@@ -407,7 +390,7 @@ func (h *XBMCHost) SetMovieProgressWithDate(movieID int, position int, total int
 		},
 		"lastplayed": dt.Format("2006-01-02 15:04:05"),
 	}
-	h.executeJSONRPCO("VideoLibrary.SetMovieDetails", &ret, params)
+	h.executeJSONRPC("VideoLibrary.SetMovieDetails", &ret, params)
 	return
 }
 
@@ -418,7 +401,7 @@ func (h *XBMCHost) SetMoviePlaycount(movieID int, playcount int) (ret string) {
 		"playcount":  playcount,
 		"lastplayed": time.Now().Format("2006-01-02 15:04:05"),
 	}
-	h.executeJSONRPCO("VideoLibrary.SetMovieDetails", &ret, params)
+	h.executeJSONRPC("VideoLibrary.SetMovieDetails", &ret, params)
 	return
 }
 
@@ -433,7 +416,7 @@ func (h *XBMCHost) SetEpisodeWatched(episodeID int, playcount int, position int,
 		},
 		"lastplayed": time.Now().Format("2006-01-02 15:04:05"),
 	}
-	h.executeJSONRPCO("VideoLibrary.SetEpisodeDetails", &ret, params)
+	h.executeJSONRPC("VideoLibrary.SetEpisodeDetails", &ret, params)
 	return
 }
 
@@ -448,7 +431,7 @@ func (h *XBMCHost) SetEpisodeWatchedWithDate(episodeID int, playcount int, posit
 		},
 		"lastplayed": dt.Format("2006-01-02 15:04:05"),
 	}
-	h.executeJSONRPCO("VideoLibrary.SetEpisodeDetails", &ret, params)
+	h.executeJSONRPC("VideoLibrary.SetEpisodeDetails", &ret, params)
 	return
 }
 
@@ -462,7 +445,7 @@ func (h *XBMCHost) SetEpisodeProgress(episodeID int, position int, total int) (r
 		},
 		"lastplayed": time.Now().Format("2006-01-02 15:04:05"),
 	}
-	h.executeJSONRPCO("VideoLibrary.SetEpisodeDetails", &ret, params)
+	h.executeJSONRPC("VideoLibrary.SetEpisodeDetails", &ret, params)
 	return
 }
 
@@ -476,7 +459,7 @@ func (h *XBMCHost) SetEpisodeProgressWithDate(episodeID int, position int, total
 		},
 		"lastplayed": dt.Format("2006-01-02 15:04:05"),
 	}
-	h.executeJSONRPCO("VideoLibrary.SetEpisodeDetails", &ret, params)
+	h.executeJSONRPC("VideoLibrary.SetEpisodeDetails", &ret, params)
 	return
 }
 
@@ -487,23 +470,7 @@ func (h *XBMCHost) SetEpisodePlaycount(episodeID int, playcount int) (ret string
 		"playcount":  playcount,
 		"lastplayed": time.Now().Format("2006-01-02 15:04:05"),
 	}
-	h.executeJSONRPCO("VideoLibrary.SetEpisodeDetails", &ret, params)
-	return
-}
-
-// SetFileWatched ...
-func (h *XBMCHost) SetFileWatched(file string, playcount int, position int, total int) (ret string) {
-	params := map[string]any{
-		"file":      file,
-		"media":     "video",
-		"playcount": playcount,
-		"resume": map[string]any{
-			"position": position,
-			"total":    total,
-		},
-		"lastplayed": time.Now().Format("2006-01-02 15:04:05"),
-	}
-	h.executeJSONRPCO("Files.SetFileDetails", &ret, params)
+	h.executeJSONRPC("VideoLibrary.SetEpisodeDetails", &ret, params)
 	return
 }
 
@@ -519,7 +486,7 @@ func (h *XBMCHost) SetFileProgress(file string, position int, total int) (ret st
 			"total":    total,
 		},
 	}
-	h.executeJSONRPCO("Files.SetFileDetails", &ret, params)
+	h.executeJSONRPC("Files.SetFileDetails", &ret, params)
 	return
 }
 
@@ -553,18 +520,6 @@ func (h *XBMCHost) UpdatePath(path string) (retVal string) {
 	return
 }
 
-// PlaylistLeft ...
-func (h *XBMCHost) PlaylistLeft() (retVal int) {
-	h.executeJSONRPCEx("Playlist_Left", &retVal, Args{})
-	return
-}
-
-// PlaylistSize ...
-func (h *XBMCHost) PlaylistSize() (retVal int) {
-	h.executeJSONRPCEx("Playlist_Size", &retVal, Args{})
-	return
-}
-
 // PlaylistClear ...
 func (h *XBMCHost) PlaylistClear() (retVal int) {
 	h.executeJSONRPCExTimeout("Playlist_Clear", &retVal, Args{}, dialogRPCTimeout)
@@ -575,12 +530,6 @@ func (h *XBMCHost) PlaylistClear() (retVal int) {
 func (h *XBMCHost) PlayURL(url string) {
 	retVal := ""
 	h.executeJSONRPCEx("Player_Open", &retVal, Args{url})
-}
-
-// PlayURLWithLabels ...
-func (h *XBMCHost) PlayURLWithLabels(host, url string, listItem *ListItem) {
-	retVal := ""
-	go h.executeJSONRPCEx("Player_Open_With_Labels", &retVal, Args{url, listItem.Info})
 }
 
 // PlayURLWithTimeout ...
@@ -611,7 +560,7 @@ func (h *XBMCHost) FilesGetSources() (*FileSources, error) {
 		"media": "video",
 	}
 	items := &FileSources{}
-	err := h.executeJSONRPCO("Files.GetSources", items, params)
+	err := h.executeJSONRPC("Files.GetSources", items, params)
 
 	return items, err
 }
@@ -660,7 +609,7 @@ func (h *XBMCHost) SettingsGetSettingValue(setting string) string {
 	}
 	resp := SettingValue{}
 
-	h.executeJSONRPCO("Settings.GetSettingValue", &resp, params)
+	h.executeJSONRPC("Settings.GetSettingValue", &resp, params)
 	return resp.Value
 }
 
@@ -697,7 +646,7 @@ func (h *XBMCHost) VideoLibraryHasMovies(pathPrefix string) (ret bool, err error
 	}
 
 	var movies *VideoLibraryMovies
-	if err = h.executeJSONRPCO("VideoLibrary.GetMovies", &movies, params); err != nil {
+	if err = h.executeJSONRPC("VideoLibrary.GetMovies", &movies, params); err != nil {
 		log.Errorf("Error getting movies: %#v", err)
 		return
 	}
@@ -727,7 +676,7 @@ func (h *XBMCHost) VideoLibraryHasShows(pathPrefix string) (ret bool, err error)
 	}
 
 	var shows *VideoLibraryShows
-	if err = h.executeJSONRPCO("VideoLibrary.GetTVShows", &shows, params); err != nil {
+	if err = h.executeJSONRPC("VideoLibrary.GetTVShows", &shows, params); err != nil {
 		log.Errorf("Error getting tvshows: %#v", err)
 		return
 	}

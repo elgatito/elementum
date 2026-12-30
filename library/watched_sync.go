@@ -72,14 +72,17 @@ func newKodiVideo(k watchedKey, uids *uid.UniqueIDs, resume *uid.Resume, file st
 	return kodiVideo{k, uids, resume, uids.Playcount, show, fmt.Sprintf("%s%x", kodiPrefix(k.mediaType, uids.Kodi), xxhash.Sum64String(file))}
 }
 
-// kodiMovies returns the movies of the Kodi library. The ID of those that are not identified yet is 0.
-func kodiMovies() (ret []kodiVideo) {
+// kodiMovies returns the movies with these Kodi IDs, or all. The TMDB ID of those that are not identified yet is 0.
+func kodiMovies(ids ...int) (ret []kodiVideo) {
 	l := uid.Get()
 	mu := l.GetMutex(uid.MoviesMutex)
 	mu.RLock()
 	defer mu.RUnlock()
 
 	for _, m := range l.Movies {
+		if len(ids) != 0 && !slices.Contains(ids, m.ID) {
+			continue
+		}
 		ret = append(ret, newKodiVideo(watchedKey{mediaType: MovieType, id: m.UIDs.TMDB}, m.UIDs, m.Resume, m.File, 0))
 	}
 	return
@@ -379,7 +382,7 @@ func (s *watchedStates) fromKodi(videos []kodiVideo, readAt time.Time) (behind [
 		}
 		delete(s.doubts, v.kodiKey)
 	}
-	doubtShows, doubtMovies := map[int]bool{}, false
+	var doubted []kodiVideo
 
 	read := videos
 	if readAt.IsZero() {
@@ -400,11 +403,7 @@ func (s *watchedStates) fromKodi(videos []kodiVideo, readAt time.Time) (behind [
 				confirmed = append(confirmed, v)
 			} else if !ok {
 				s.doubts[v.kodiKey] = doubt{v.watchedKey, seen, time.Now()}
-				if v.mediaType == MovieType {
-					doubtMovies = true
-				} else {
-					doubtShows[v.show] = true
-				}
+				doubted = append(doubted, v)
 			}
 		}
 	}
@@ -426,13 +425,14 @@ func (s *watchedStates) fromKodi(videos []kodiVideo, readAt time.Time) (behind [
 		s.saveKodi()
 	}
 
-	if doubtMovies || len(doubtShows) > 0 {
+	if len(doubted) > 0 {
 		time.AfterFunc(kodiConfirmDelay, func() {
-			if doubtMovies {
-				PlanMoviesUpdate()
-			}
-			for id := range doubtShows {
-				PlanShowUpdate(id)
+			for _, v := range doubted {
+				if v.mediaType == MovieType {
+					PlanMovieUpdate(v.uids.Kodi)
+				} else {
+					PlanShowUpdate(v.show)
+				}
 			}
 		})
 	}

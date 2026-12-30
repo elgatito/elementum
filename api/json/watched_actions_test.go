@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -23,6 +22,7 @@ import (
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
+	"github.com/elgatito/elementum/xbmc/xbmctest"
 )
 
 type watchedTracker struct {
@@ -208,37 +208,14 @@ func TestWatchedTrackerFailureLeavesLocalState(t *testing.T) {
 // kodiWatchedRPC serves both Kodi's library RPC and the add-on fallback on one test port.
 func kodiWatchedRPC(t *testing.T) (<-chan string, string) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldPort, oldExPort := xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort
-	_, port, _ := net.SplitHostPort(listener.Addr().String())
-	xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort = port, port
-	t.Cleanup(func() {
-		listener.Close()
-		xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort = oldPort, oldExPort
-	})
 	methods := make(chan string, 10)
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			func() {
-				defer conn.Close()
-				var req struct {
-					ID     uint64 `json:"id"`
-					Method string `json:"method"`
-				}
-				if json.NewDecoder(conn).Decode(&req) == nil {
-					methods <- req.Method
-					json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "result": "OK"})
-				}
-			}()
-		}
-	}()
+	port := xbmctest.Serve(t, func(req xbmctest.Request) any {
+		methods <- req.Method
+		return "OK"
+	})
+	oldPort, oldExPort := xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort
+	xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort = port, port
+	t.Cleanup(func() { xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort = oldPort, oldExPort })
 	return methods, "127.0.0.1"
 }
 

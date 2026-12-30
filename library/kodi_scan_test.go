@@ -1,55 +1,32 @@
 package library
 
 import (
-	"encoding/json"
-	"net"
 	"testing"
 
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/xbmc"
+	"github.com/elgatito/elementum/xbmc/xbmctest"
 )
 
-type kodiRequest struct {
-	ID     uint64
-	Method string
-	Params json.RawMessage
-}
+type kodiRequest = xbmctest.Request
 
 // fakeKodi answers every JSON-RPC request with result, which can be a func of the request, and returns its port.
 func fakeKodi(t *testing.T, result any) string {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			var req kodiRequest
-			if json.NewDecoder(c).Decode(&req) == nil {
-				result := result
-				if f, ok := result.(func(kodiRequest) any); ok {
-					result = f(req)
-				}
-				json.NewEncoder(c).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
-			}
-			c.Close()
+	return xbmctest.Serve(t, func(req kodiRequest) any {
+		if f, ok := result.(func(kodiRequest) any); ok {
+			return f(req)
 		}
-	}()
-	_, port, _ := net.SplitHostPort(l.Addr().String())
-	return port
+		return result
+	})
 }
 
 // A scan whose end was not notified must not block library updates forever.
 func TestCheckKodiScan(t *testing.T) {
 	l := uid.Get()
-	oldPort, oldHost := xbmc.XBMCExJSONRPCPort, xbmc.XBMCLocalHost
+	oldPort, oldExPort, oldHost := xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort, xbmc.XBMCLocalHost
 	t.Cleanup(func() {
-		xbmc.XBMCExJSONRPCPort, xbmc.XBMCLocalHost = oldPort, oldHost
-		l.Running, l.Pending = uid.Status{}, uid.Status{}
+		xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort, xbmc.XBMCLocalHost = oldPort, oldExPort, oldHost
+		resetStatus(&l.Running, &l.Pending)
 	})
 	xbmc.XBMCLocalHost = &xbmc.XBMCHost{Host: "127.0.0.1"}
 
@@ -62,8 +39,8 @@ func TestCheckKodiScan(t *testing.T) {
 		"Kodi does not answer":   {"1", true},
 		"Kodi answers otherwise": {fakeKodi(t, map[string]bool{}), true},
 	} {
-		xbmc.XBMCExJSONRPCPort = c.port
-		l.Pending = uid.Status{}
+		xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort = c.port, "1"
+		resetStatus(&l.Pending)
 		MarkKodiRefresh()
 		checkKodiScan()
 		if l.Running.IsKodi.Load() != c.want || l.Pending.IsOverall.Load() == c.want {
@@ -82,7 +59,7 @@ func TestRefreshKodiRetries(t *testing.T) {
 		}
 		kodiScanRetry = nil
 		xbmc.XBMCJSONRPCPort, xbmc.XBMCLocalHost = oldPort, oldHost
-		l.Running, l.Pending = uid.Status{}, uid.Status{}
+		resetStatus(&l.Running, &l.Pending)
 	})
 	xbmc.XBMCLocalHost = &xbmc.XBMCHost{Host: "127.0.0.1"}
 

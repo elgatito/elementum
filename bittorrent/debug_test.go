@@ -1,7 +1,6 @@
 package bittorrent
 
 import (
-	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/xbmc"
+	"github.com/elgatito/elementum/xbmc/xbmctest"
 )
 
 func TestDebugBundleWithoutKodi(t *testing.T) {
@@ -39,35 +39,12 @@ func TestDebugBundleChoosesTheLog(t *testing.T) {
 	useLog(t, "own line")
 
 	// The add-on in Kodi: it has the log at a path that is not on this machine
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer c.Close()
-				var req struct {
-					ID     any    `json:"id"`
-					Method string `json:"method"`
-				}
-				if json.NewDecoder(c).Decode(&req) != nil {
-					return
-				}
-				result := any("/no/such/kodi.log")
-				if req.Method == "GetKodiLog" {
-					result = []byte("kodi line")
-				}
-				json.NewEncoder(c).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
-			}()
+	xbmc.XBMCExJSONRPCPort = xbmctest.Serve(t, func(req xbmctest.Request) any {
+		if req.Method == "GetKodiLog" {
+			return []byte("kodi line")
 		}
-	}()
-	_, xbmc.XBMCExJSONRPCPort, _ = net.SplitHostPort(l.Addr().String())
+		return "/no/such/kodi.log"
+	})
 	xbmc.XBMCLocalHost = &xbmc.XBMCHost{Host: "127.0.0.1"}
 
 	for _, c := range []struct {

@@ -5,7 +5,6 @@ import (
 	"net"
 	"time"
 
-	"github.com/elgatito/elementum/jsonrpc"
 	"github.com/gin-gonic/gin"
 
 	"github.com/anacrolix/sync"
@@ -45,6 +44,12 @@ var (
 
 	// dialogCreateTimeout is longer: a call given up on may still open the dialog, which nobody would update.
 	dialogCreateTimeout = 15 * time.Second
+
+	// askKodiTimeout and askAddonPeriod are for askKodi
+	askKodiTimeout = 3 * time.Second
+	askAddonPeriod = 5 * time.Minute
+
+	notAsked sync.Map // addresses that did not answer askKodi, with the time.Time to try again
 
 	mu sync.RWMutex
 )
@@ -227,59 +232,12 @@ func GetXBMCHost(host string) (*XBMCHost, error) {
 	return AddXBMCHost(host)
 }
 
-func (h XBMCHost) getJSONConnection() (net.Conn, error) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(h.Host, XBMCJSONRPCPort), time.Second*5)
-	if err != nil {
-		return nil, err
-	}
-	return conn, conn.SetDeadline(time.Now().Add(jsonRPCTimeout))
+// executeJSONRPC calls Kodi itself.
+func (h XBMCHost) executeJSONRPC(method string, retVal any, params any) error {
+	return logUnreachable(h.call(XBMCJSONRPCPort, method, params, retVal, jsonRPCTimeout), "Kodi")
 }
 
-// getExJSONConnection sets no deadline when timeout is 0: calls to the add-on include dialogs, which wait for the user.
-func (h XBMCHost) getExJSONConnection(timeout time.Duration) (net.Conn, error) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(h.Host, XBMCExJSONRPCPort), time.Second*5)
-	if err != nil || timeout == 0 {
-		return conn, err
-	}
-	return conn, conn.SetDeadline(time.Now().Add(timeout))
-}
-
-func (h XBMCHost) executeJSONRPC(method string, retVal any, args Args) error {
-	if args == nil {
-		args = Args{}
-	}
-	conn, err := h.getJSONConnection()
-	if err != nil {
-		log.Error(err)
-		log.Critical("No available JSON-RPC connection to Kodi")
-		return err
-	}
-	if conn != nil {
-		defer conn.Close()
-		client := jsonrpc.NewClient(conn)
-		return client.Call(method, args, retVal)
-	}
-	return errors.New("No available JSON-RPC connection to Kodi")
-}
-
-func (h XBMCHost) executeJSONRPCO(method string, retVal any, args Object) error {
-	if args == nil {
-		args = Object{}
-	}
-	conn, err := h.getJSONConnection()
-	if err != nil {
-		log.Error(err)
-		log.Critical("No available JSON-RPC connection to Kodi")
-		return err
-	}
-	if conn != nil {
-		defer conn.Close()
-		client := jsonrpc.NewClient(conn)
-		return client.Call(method, args, retVal)
-	}
-	return errors.New("No available JSON-RPC connection to Kodi")
-}
-
+// executeJSONRPCEx calls the add-on without a timeout: many of its calls are dialogs, which wait for the user.
 func (h XBMCHost) executeJSONRPCEx(method string, retVal any, args Args) error {
 	return h.executeJSONRPCExTimeout(method, retVal, args, 0)
 }
@@ -289,17 +247,21 @@ func (h XBMCHost) executeJSONRPCExTimeout(method string, retVal any, args Args, 
 	if args == nil {
 		args = Args{}
 	}
-	args = localizeArgs(h.Lang, args)
-	conn, err := h.getExJSONConnection(timeout)
-	if err != nil {
-		log.Error(err)
-		log.Critical("No available JSON-RPC connection to the add-on")
-		return err
+	return logUnreachable(h.call(XBMCExJSONRPCPort, method, localizeArgs(h.Lang, args), retVal, timeout), "the add-on")
+}
+
+// askKodi calls Kodi for something the add-on can tell as well, for several times the work. It returns false if the add-on
+// has to be asked: Kodi accepts calls from other machines only with a setting that is off by default. That is remembered
+// for a while, because an attempt to connect can take all of the timeout.
+func (h XBMCHost) askKodi(method string, retVal any, params any) bool {
+	addr := net.JoinHostPort(h.Host, XBMCJSONRPCPort)
+	if until, ok := notAsked.Load(addr); ok && time.Now().Before(until.(time.Time)) {
+		return false
 	}
-	if conn != nil {
-		defer conn.Close()
-		client := jsonrpc.NewClient(conn)
-		return client.Call(method, args, retVal)
+	err := h.call(XBMCJSONRPCPort, method, params, retVal, askKodiTimeout)
+	if err != nil && !isAnswer(err) {
+		log.Debugf("Asking the add-on for the next %s, Kodi does not answer %s: %s", askAddonPeriod, method, err)
+		notAsked.Store(addr, time.Now().Add(askAddonPeriod))
 	}
-	return errors.New("No available JSON-RPC connection to the add-on")
+	return err == nil
 }

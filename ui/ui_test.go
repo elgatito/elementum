@@ -3,12 +3,12 @@ package ui
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"reflect"
 	"sync"
 	"testing"
 
 	"github.com/elgatito/elementum/xbmc"
+	"github.com/elgatito/elementum/xbmc/xbmctest"
 )
 
 type call struct {
@@ -25,37 +25,15 @@ type fakeAddon struct {
 
 func startFakeAddon(t *testing.T, results map[string]any) (*fakeAddon, *xbmc.XBMCHost) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
 	f := &fakeAddon{results: results}
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer c.Close()
-				var req struct {
-					Method string `json:"method"`
-					Params []any  `json:"params"`
-					ID     any    `json:"id"`
-				}
-				if json.NewDecoder(c).Decode(&req) != nil {
-					return
-				}
-				f.mu.Lock()
-				f.calls = append(f.calls, call{req.Method, req.Params})
-				res := f.results[req.Method]
-				f.mu.Unlock()
-				_ = json.NewEncoder(c).Encode(map[string]any{"id": req.ID, "result": res, "error": nil})
-			}()
-		}
-	}()
-	_, port, _ := net.SplitHostPort(l.Addr().String())
+	port := xbmctest.Serve(t, func(req xbmctest.Request) any {
+		c := call{Method: req.Method}
+		json.Unmarshal(req.Params, &c.Params)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.calls = append(f.calls, c)
+		return f.results[req.Method]
+	})
 	old := xbmc.XBMCExJSONRPCPort
 	xbmc.XBMCExJSONRPCPort = port
 	t.Cleanup(func() { xbmc.XBMCExJSONRPCPort = old })

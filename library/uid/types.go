@@ -48,14 +48,14 @@ const (
 
 // Status represents library bool statuses
 type Status struct {
-	IsOverall    atomic.Bool
-	IsMovies     atomic.Bool
-	IsShows      atomic.Bool
-	IsEpisodes   atomic.Bool
-	IsTracker    atomic.Bool
-	IsKodi       atomic.Bool
-	IsKodiMovies atomic.Bool
-	IsKodiShows  atomic.Bool
+	IsOverall   atomic.Bool
+	IsMovies    atomic.Bool // all of them
+	IsMovie     atomic.Bool // those that changed
+	IsShows     atomic.Bool
+	IsEpisodes  atomic.Bool
+	IsTracker   atomic.Bool
+	IsKodi      atomic.Bool
+	IsKodiShows atomic.Bool
 }
 
 // UniqueIDs represents all IDs for a library item
@@ -149,6 +149,6 @@ func (s *Status) IsAny() bool {
 		s.IsEpisodes.Load() ||
 		s.IsTracker.Load() ||
 		s.IsKodi.Load() ||
-		s.IsKodiMovies.Load() ||
+		s.IsMovie.Load() ||
 		s.IsKodiShows.Load()
 }

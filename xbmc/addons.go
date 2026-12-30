@@ -66,7 +66,7 @@ func (h *XBMCHost) GetAddonDetails(addonID string) AddonInfoDetails {
 		}}
 
 	addon := AddonInfoDetails{}
-	h.executeJSONRPCO("Addons.GetAddonDetails", &addon, params)
+	h.executeJSONRPC("Addons.GetAddonDetails", &addon, params)
 	return addon
 }
 

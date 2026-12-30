@@ -7,11 +7,3 @@ type DBItem struct {
 	Type     int `json:"type"`
 	TVShowID int `json:"showid"`
 }
-
-type removedEpisode struct {
-	ID       int
-	ShowID   int
-	ShowName string
-	Season   int
-	Episode  int
-}
