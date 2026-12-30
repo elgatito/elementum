@@ -39,12 +39,13 @@ func TestUpdateShowFiles(t *testing.T) {
 	defer srv.Close()
 	reqapi.TMDBAPI.Endpoint = srv.URL // listWorld restores it
 	config.Get().LibraryNFOShows, config.Get().LibraryNFOMovies = true, true
+	config.Args.DisableCacheGet = true // each read is a request
+	defer func() { config.Args.DisableCacheGet = false }()
 
 	dir := filepath.Join(ShowsLibraryPath(), "Files (2000)")
 	write := func(want ...string) {
 		t.Helper()
 		asked = nil
-		database.GetCache().Clear(database.CommonBucket)
 		if _, err := writeShowStrm(id, false); err != nil {
 			t.Fatal(err)
 		}
