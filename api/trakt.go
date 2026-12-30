@@ -96,6 +96,17 @@ func traktView[T any](fetch func(ctx *gin.Context, page int) ([]*T, int, error),
 			ui.ToastOn(ui.For(xbmcHost), err.Error())
 		}
 		render(ctx, entries, total, page)
+
+		if _, hasNext := pageOf(entries, total, page); hasNext {
+			ctx := ctx.Copy() // gin uses the original again after the answer
+			loadNextPage(func() []*T {
+				if total != -1 { // entries is only this page
+					entries, total, _ = fetch(ctx, page+1)
+				}
+				next, _ := pageOf(entries, total, page+1)
+				return next
+			})
+		}
 	}
 }
 
@@ -245,11 +256,11 @@ func newListedEpisode(show *trakt.Show, epi *trakt.Episode) *listedEpisode {
 	language := config.Get().Language
 
 	if !config.Get().ForceUseTrakt && show.IDs.TMDB != 0 {
-		if e.show = tmdb.GetShow(show.IDs.TMDB, language); e.show != nil {
+		e.show, e.season, e.episode = tmdb.ListedEpisodeWithShow(show.IDs.TMDB, epi.Season, epi.Number, language)
+		if e.show != nil {
 			e.showName, e.showOriginalName = e.show.GetName(), e.show.OriginalName
-			e.season = tmdb.GetSeason(show.IDs.TMDB, epi.Season, language, len(e.show.Seasons), false)
 		}
-		if e.episode = tmdb.GetEpisode(show.IDs.TMDB, epi.Season, epi.Number, language); e.episode != nil {
+		if e.episode != nil {
 			e.airDate, airDateFormat = e.episode.GetLowestAirDate(e.airDate, airDateFormat)
 			e.seasonNumber, e.number, e.name = e.episode.SeasonNumber, e.episode.EpisodeNumber, e.episode.Name
 			if e.show != nil {
@@ -276,7 +287,7 @@ func (e *listedEpisode) listItem(dateFormat, colorDate, colorShow, colorEpisode,
 	if e.show != nil && e.season != nil && e.episode != nil {
 		item = e.episode.ToListItem(e.show, e.season)
 	} else {
-		item = e.traktEpisode.ToListItem(e.traktShow, e.show)
+		item = e.traktEpisode.ToListItem(e.traktShow)
 	}
 	if item == nil {
 		return nil

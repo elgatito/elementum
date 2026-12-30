@@ -186,7 +186,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 		history.GET("/uri", HistoryURI)
 	}
 
-	search := r.Group("/search")
+	search := r.Group("/search", nextPage.userFirst)
 	{
 		search.GET("", Search(s))
 		search.GET("/remove", SearchRemove)
@@ -222,7 +222,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 		torrents.GET("/files/:torrentId", ListTorrentFilesWeb(s))
 	}
 
-	movies := r.Group("/movies")
+	movies := r.Group("/movies", nextPage.userFirst)
 	{
 		movies.GET("/", MoviesIndex)
 		movies.GET("/search", SearchMovies)
@@ -287,7 +287,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 			}
 		}
 	}
-	movie := r.Group("/movie")
+	movie := r.Group("/movie", nextPage.userFirst)
 	{
 		movie.GET("/:tmdbId/infolabels", InfoLabelsMovie(s))
 		movie.GET("/:tmdbId/download", MovieRun("download", s))
@@ -310,7 +310,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 		movie.GET("/:tmdbId/unwatched/*ident", ToggleWatched("movie", false))
 	}
 
-	shows := r.Group("/shows")
+	shows := r.Group("/shows", nextPage.userFirst)
 	{
 		shows.GET("/", TVIndex)
 		shows.GET("/search", SearchShows)
@@ -381,7 +381,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 			}
 		}
 	}
-	show := r.Group("/show")
+	show := r.Group("/show", nextPage.userFirst)
 	{
 		show.GET("/:showId/watched", ToggleWatched("show", true))
 		show.GET("/:showId/watched/*ident", ToggleWatched("show", true))

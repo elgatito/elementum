@@ -1,22 +1,20 @@
 package tmdb
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
-	"github.com/jmcvetta/napping"
 
-	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
-	"github.com/elgatito/elementum/fanart"
 	"github.com/elgatito/elementum/library/playcount"
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/util"
-	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -30,33 +28,24 @@ func ListedEpisode(showID int, seasonNumber int, episodeNumber int, language str
 	return getEpisode(showID, seasonNumber, episodeNumber, language, true)
 }
 
+// ListedEpisodeWithShow gets an item of a list with its show and season, all three at the same time.
+func ListedEpisodeWithShow(showID int, seasonNumber int, episodeNumber int, language string) (show *Show, season *Season, episode *Episode) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if show = ListedShow(showID, language); show != nil {
+			show.artSource()
+		}
+	})
+	wg.Go(func() { season = ListedSeason(showID, seasonNumber, language) })
+	episode = ListedEpisode(showID, seasonNumber, episodeNumber, language)
+	wg.Wait()
+	return
+}
+
 func getEpisode(showID int, seasonNumber int, episodeNumber int, language string, stale bool) *Episode {
 	defer perf.ScopeTimer()()
 
-	var episode *Episode
-	languagesList := GetUserLanguages(language)
-
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: fmt.Sprintf("/tv/%d/season/%d/episode/%d", showID, seasonNumber, episodeNumber),
-		Params: napping.Params{
-			"api_key":                apiKey,
-			"append_to_response":     "credits,images,videos,translations,external_ids",
-			"include_image_language": languagesList,
-			"include_video_language": languagesList,
-			"language":               language,
-		}.AsUrlValues(),
-		Result:      &episode,
-		Description: "episode",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
-		CacheStale:  cache.CacheStaleKeep,
-		AllowStale:  stale,
-	}
-
-	req.Do()
-	return episode
+	return details[Episode](fmt.Sprintf("/tv/%d/season/%d/episode/%d", showID, seasonNumber, episodeNumber), "episode", language, "", stale)
 }
 
 // ToListItems ...
@@ -73,13 +62,8 @@ func (episodes EpisodeList) ToListItems(show *Show, season *Season) []*xbmc.List
 			continue
 		}
 
-		if !config.Get().ShowUnairedEpisodes {
-			if episode.AirDate == "" {
-				continue
-			}
-			if _, isAired := util.AirDateWithAiredCheck(episode.AirDate, time.DateOnly, config.Get().ShowEpisodesOnReleaseDay); !isAired {
-				continue
-			}
+		if !config.Get().ShowUnairedEpisodes && !episode.isAired() {
+			continue
 		}
 
 		item := episode.ToListItem(show, season)
@@ -87,6 +71,14 @@ func (episodes EpisodeList) ToListItems(show *Show, season *Season) []*xbmc.List
 		items = append(items, item)
 	}
 	return items
+}
+
+func (episode *Episode) isAired() bool {
+	if episode.AirDate == "" {
+		return false
+	}
+	_, isAired := util.AirDateWithAiredCheck(episode.AirDate, time.DateOnly, config.Get().ShowEpisodesOnReleaseDay)
+	return isAired
 }
 
 // SetArt sets artworks for episode
@@ -100,34 +92,23 @@ func (episode *Episode) SetArt(show *Show, season *Season, item *xbmc.ListItem) 
 		season.SetArt(show, item)
 	}
 
-	imageQualities := GetImageQualities()
-
-	if episode.StillPath != "" {
-		item.Art.Thumbnail = ImageURL(episode.StillPath, imageQualities.Thumbnail)
+	quality := GetImageQualities().Thumbnail
+	if still := ImageURL(episode.StillPath, quality); still != "" {
+		item.Art.Thumbnail = still
 
 		// Last resort: if show and season does not have Poster/FanArt - we use Still
-		if item.Art.Poster == "" {
-			item.Art.Poster = ImageURL(episode.StillPath, imageQualities.Thumbnail)
-		}
-		if item.Art.FanArt == "" {
-			item.Art.FanArt = ImageURL(episode.StillPath, imageQualities.Thumbnail)
-		}
+		item.Art.Poster = cmp.Or(item.Art.Poster, still)
+		item.Art.FanArt = cmp.Or(item.Art.FanArt, still)
 	}
-
-	if item.Art.AvailableArtworks == nil {
-		item.Art.AvailableArtworks = &xbmc.Artworks{}
-	}
-
-	// This only will set available thumbnails
-	SetLocalizedArt(&episode.Entity, item)
-
-	if config.Get().UseFanartTv && show != nil {
-		if show.FanArt == nil && show.ExternalIDs != nil {
-			show.FanArt = fanart.GetShow(util.StrInterfaceToInt(show.ExternalIDs.TVDBID))
+	if episode.Images != nil && len(episode.Images.Stills) > 0 {
+		if item.Art.AvailableArtworks == nil {
+			item.Art.AvailableArtworks = &xbmc.Artworks{}
 		}
-		if show.FanArt != nil && season != nil {
-			item.Art = show.FanArt.ToEpisodeListItemArt(season.Season, item.Art)
+		stills := &gallery{}
+		for _, i := range episode.Images.Stills {
+			stills.add(i.FilePath, 0)
 		}
+		item.Art.AvailableArtworks.Thumbnail = stills.urls(quality)
 	}
 
 	item.Thumbnail = item.Art.Thumbnail
@@ -225,78 +206,11 @@ func (episode *Episode) GetSearchTitle(show *Show) string {
 }
 
 func (episode *Episode) GetName(show *Show) string {
-	if episode.Name != "" || episode.Translations == nil || len(episode.Translations.Translations) == 0 {
-		return episode.Name
-	}
-
-	current := episode.findTranslation(config.Get().Language)
-	if current != nil && current.Data != nil && current.Data.Name != "" {
-		return current.Data.Name
-	}
-
-	current = episode.findTranslation(config.Get().SecondLanguage)
-	if current != nil && current.Data != nil && current.Data.Name != "" {
-		return current.Data.Name
-	}
-
-	if config.Get().Language != "en" && config.Get().SecondLanguage != "en" {
-		current = episode.findTranslation("en")
-		if current != nil && current.Data != nil && current.Data.Name != "" {
-			return current.Data.Name
-		}
-	}
-
-	current = episode.findTranslation(show.OriginalLanguage)
-	if current != nil && current.Data != nil && current.Data.Name != "" {
-		return current.Data.Name
-	}
-
-	return episode.Name
+	return episode.translated(episode.Name, show.OriginalLanguage, translatedName)
 }
 
 func (episode *Episode) overview(show *Show) string {
-	if episode.Overview != "" || episode.Translations == nil || len(episode.Translations.Translations) == 0 {
-		return episode.Overview
-	}
-
-	current := episode.findTranslation(config.Get().Language)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	current = episode.findTranslation(config.Get().SecondLanguage)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	if config.Get().Language != "en" && config.Get().SecondLanguage != "en" {
-		current = episode.findTranslation("en")
-		if current != nil && current.Data != nil && current.Data.Overview != "" {
-			return current.Data.Overview
-		}
-	}
-
-	current = episode.findTranslation(show.OriginalLanguage)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	return episode.Overview
-}
-
-func (episode *Episode) findTranslation(language string) *Translation {
-	if language == "" || episode.Translations == nil || len(episode.Translations.Translations) == 0 {
-		return nil
-	}
-
-	language = strings.ToLower(language)
-	for _, tr := range episode.Translations.Translations {
-		if strings.ToLower(tr.Iso639_1) == language {
-			return tr
-		}
-	}
-
-	return nil
+	return episode.translated(episode.Overview, show.OriginalLanguage, translatedOverview)
 }
 
 func (episode *Episode) GetLowestAirDate(airDate string, airDateFormat string) (newAirDate string, newAirDateFormat string) {

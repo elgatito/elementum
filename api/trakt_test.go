@@ -65,7 +65,11 @@ func stubKodi(t *testing.T, h http.HandlerFunc) func(path string) []kodiItem {
 	cfg.TraktToken, cfg.TrackerProvider, cfg.TraktSyncEnabled, cfg.ResultsPerPage, cfg.Language = "t", "trakt", true, 3, "en"
 	cfg.TraktCalendarsDateFormat, cfg.TraktProgressDateFormat = "yyyy-mm-dd", "yyyy-mm-dd"
 	tracker.Register(trakt.NewProvider())
+	oldDelay := nextPage.delay
+	nextPage.delay = time.Hour // only the tests of the next page load it
 	t.Cleanup(func() {
+		nextPage.halt()
+		nextPage.delay = oldDelay
 		srv.Close()
 		none.Close()
 		*cfg, reqapi.TraktAPI.Endpoint, reqapi.TMDBAPI.Endpoint = oldConfig, oldTrakt, oldTMDB

@@ -281,7 +281,7 @@ func CalendarMovies(ctx *gin.Context) {
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies", filterListItems(items)))
 }
 
-func renderMovies(ctx *gin.Context, movies tmdb.Movies, page int, total int, nameSort bool) {
+func renderMovies(ctx *gin.Context, movies []*tmdb.Movie, page int, total int, nameSort bool) {
 	defer perf.ScopeTimer()()
 
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
@@ -319,65 +319,45 @@ func setMovieItemProgress(xbmcHost *xbmc.XBMCHost, path string, movieID int) {
 func PopularMovies(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	p := tmdb.DiscoverFilters{}
-	p.Genre = ctx.Params.ByName("genre")
-	p.Language = ctx.Params.ByName("language")
-	p.Country = ctx.Params.ByName("country")
-	if p.Genre == "0" {
-		p.Genre = ""
-	}
-
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	movies, total := tmdb.PopularMovies(p, config.Get().Language, page, config.Get().ResultsPerPage)
-	renderMovies(ctx, movies, page, total, false)
+	filters := discoverFilters(ctx)
+	showMovies(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Movie, int) {
+		return tmdb.PopularMovies(filters, language, page, perPage, opts...)
+	})
 }
 
 // RecentMovies ...
 func RecentMovies(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	p := tmdb.DiscoverFilters{}
-	p.Genre = ctx.Params.ByName("genre")
-	p.Language = ctx.Params.ByName("language")
-	p.Country = ctx.Params.ByName("country")
-	if p.Genre == "0" {
-		p.Genre = ""
-	}
-
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	movies, total := tmdb.RecentMovies(p, config.Get().Language, page, config.Get().ResultsPerPage)
-	renderMovies(ctx, movies, page, total, false)
+	filters := discoverFilters(ctx)
+	showMovies(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Movie, int) {
+		return tmdb.RecentMovies(filters, language, page, perPage, opts...)
+	})
 }
 
 // TopRatedMovies ...
 func TopRatedMovies(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	genre := ctx.Params.ByName("genre")
-	if genre == "0" {
-		genre = ""
-	}
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	movies, total := tmdb.TopRatedMovies(genre, config.Get().Language, page, config.Get().ResultsPerPage)
-	renderMovies(ctx, movies, page, total, false)
+	showMovies(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Movie, int) {
+		return tmdb.TopRatedMovies("", language, page, perPage, opts...)
+	})
 }
 
 // IMDBTop250 ...
 func IMDBTop250(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	movies, total := trakt.IMDBTop250(config.Get().Language, page, config.Get().ResultsPerPage)
-	renderMovies(ctx, movies, page, total, false)
+	showMovies(ctx, trakt.IMDBTop250)
 }
 
 // MoviesMostVoted ...
 func MoviesMostVoted(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	movies, total := tmdb.MostVotedMovies("", config.Get().Language, page, config.Get().ResultsPerPage)
-	renderMovies(ctx, movies, page, total, false)
+	showMovies(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Movie, int) {
+		return tmdb.MostVotedMovies("", language, page, perPage, opts...)
+	})
 }
 
 // RandomMovies shows a shuffled random page of popular movies, a new one on every visit

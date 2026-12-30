@@ -1,12 +1,12 @@
 package tmdb
 
 import (
-	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/elgatito/elementum/cache"
@@ -14,10 +14,7 @@ import (
 	"github.com/elgatito/elementum/fanart"
 	"github.com/elgatito/elementum/library/playcount"
 	"github.com/elgatito/elementum/library/uid"
-	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
-	"golang.org/x/text/cases"
-	xlanguage "golang.org/x/text/language"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/jmcvetta/napping"
@@ -38,42 +35,29 @@ func ListedMovie(tmdbID int, language string) *Movie {
 	return getMovie(strconv.Itoa(tmdbID), language, true)
 }
 
+// ListedMovieWithArt is ListedMovie for Kodi, which also needs the images of fanart.tv: both are asked for at the same time.
+func ListedMovieWithArt(tmdbID int, language string) *Movie {
+	var art *fanart.Movie
+	var wg sync.WaitGroup
+	if config.Get().UseFanartTv {
+		wg.Go(func() { art = fanart.GetMovie(tmdbID) })
+	}
+	movie := ListedMovie(tmdbID, language)
+	wg.Wait()
+	if movie != nil {
+		movie.FanArt = art
+	}
+	return movie
+}
+
 func getMovie(movieID string, language string, stale bool) *Movie {
 	defer perf.ScopeTimer()()
 
-	var movie *Movie
-	languagesList := GetUserLanguages(language)
-
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: fmt.Sprintf("/movie/%s", movieID),
-		Params: napping.Params{
-			"api_key":                apiKey,
-			"append_to_response":     "credits,images,videos,translations,external_ids,alternative_titles,release_dates",
-			"include_image_language": languagesList,
-			"include_video_language": languagesList,
-			"language":               language,
-		}.AsUrlValues(),
-		Result:      &movie,
-		Description: "movie",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
-		CacheStale:  cache.CacheStaleKeep,
-		AllowStale:  stale,
-	}
-
-	if req.Do(); movie == nil {
+	movie := details[Movie]("/movie/"+movieID, "movie", language, ",alternative_titles,release_dates", stale)
+	if movie == nil {
 		return nil
 	}
-
-	switch t := movie.RawPopularity.(type) {
-	case string:
-		popularity, _ := strconv.ParseFloat(t, 64)
-		movie.Popularity = popularity
-	case float64:
-		movie.Popularity = t
-	}
+	movie.Popularity = parsePopularity(movie.RawPopularity)
 	return movie
 }
 
@@ -84,92 +68,30 @@ func GetMovies(tmdbIds []int, language string) Movies {
 	return getMany(tmdbIds, func(tmdbID int) *Movie { return ListedMovie(tmdbID, language) })
 }
 
+// MoviesByID gets the movies of a list for Kodi.
+func MoviesByID(ids []int, language string, opts ...ListOption) []*Movie {
+	return getMany(ids, func(id int) *Movie {
+		if slices.Contains(opts, OnlyIDs) {
+			return &Movie{Entity: Entity{ID: id}}
+		}
+		return ListedMovieWithArt(id, language)
+	})
+}
+
 // GetMovieGenres ...
 func GetMovieGenres(language string) []*Genre {
-	defer perf.ScopeTimer()()
-
-	var err error
-	genres := GenreList{}
-
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: "/genre/movie/list",
-		Params: napping.Params{
-			"api_key":  apiKey,
-			"language": language,
-		}.AsUrlValues(),
-		Result:      &genres,
-		Description: "movie genres",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
-		CacheStale:  cache.CacheStaleKeep,
-		AllowStale:  true,
-	}
-
-	// That is a special case, when language in on TMDB, but it results empty names.
-	//   example of this: Catalan language.
-	if err = req.Do(); err == nil && len(genres.Genres) > 0 && genres.Genres[0].Name == "" {
-		req2 := reqapi.Request{
-			API: reqapi.TMDBAPI,
-			URL: "/genre/movie/list",
-			Params: napping.Params{
-				"api_key":  apiKey,
-				"language": "en-US",
-			}.AsUrlValues(),
-			Result:      &genres,
-			Description: "movie genres",
-
-			Cache:       true,
-			CacheExpire: cache.CacheExpireLong,
-			CacheStale:  cache.CacheStaleKeep,
-			AllowStale:  true,
-		}
-
-		err = req2.Do()
-	}
-
-	if err == nil && len(genres.Genres) > 0 {
-		for _, i := range genres.Genres {
-			i.Name = cases.Title(xlanguage.Make(language), cases.NoLower).String(i.Name)
-		}
-
-		slices.SortFunc(genres.Genres, func(a, b *Genre) int {
-			return cmp.Compare(a.Name, b.Name)
-		})
-	}
-	return genres.Genres
+	return getGenres("movie", language)
 }
 
 // SearchMovies ...
 func SearchMovies(query string, language string, page int) (Movies, int) {
 	defer perf.ScopeTimer()()
 
-	var results EntityList
-
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: "/search/movie",
-		Params: napping.Params{
-			"api_key":       apiKey,
-			"query":         query,
-			"page":          strconv.Itoa(page),
-			"language":      language,
-			"include_adult": "false",
-		}.AsUrlValues(),
-		Result:      &results,
-		Description: "search movie",
-	}
-
-	if err := req.Do(); err != nil || (len(results.Results) == 0) {
+	ids, total := searchIDs("movie", query, language, page)
+	if len(ids) == 0 {
 		return nil, 0
 	}
-
-	tmdbIds := make([]int, 0, len(results.Results))
-	for _, movie := range results.Results {
-		tmdbIds = append(tmdbIds, movie.ID)
-	}
-	return GetMovies(tmdbIds, language), results.TotalResults
+	return MoviesByID(ids, language), total
 }
 
 // SearchMoviesPerPage is SearchMovies re-sliced into perPage results per page, like the lists.
@@ -178,41 +100,17 @@ func SearchMoviesPerPage(query string, language string, page int, perPage int, o
 }
 
 func listMovies(endpoint string, params napping.Params, page int, perPage int, opts ...ListOption) (Movies, int) {
-	return listEntities(endpoint, params, page, perPage, "list movies", cache.CacheExpireShort, GetMovieGenres, ListedMovie,
+	return listEntities(endpoint, params, page, perPage, "list movies", cache.CacheExpireShort, GetMovieGenres, ListedMovieWithArt,
 		func(e *Entity, g map[int]string) *Movie { return &Movie{Entity: *e.lite(g)} }, opts)
 }
 
 // PopularMovies ...
 func PopularMovies(params DiscoverFilters, language string, page int, perPage int, opts ...ListOption) (Movies, int) {
-	var p napping.Params
-	if params.Genre != "" {
-		p = napping.Params{
-			"language":                 language,
-			"sort_by":                  "popularity.desc",
-			"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"with_genres":              params.Genre,
-		}
-	} else if params.Country != "" {
-		p = napping.Params{
-			"language":                 language,
-			"sort_by":                  "popularity.desc",
-			"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"with_origin_country":      params.Country,
-		}
-	} else if params.Language != "" {
-		p = napping.Params{
-			"language":                 language,
-			"sort_by":                  "popularity.desc",
-			"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"with_original_language":   params.Language,
-		}
-	} else {
-		p = napping.Params{
-			"language":                 language,
-			"sort_by":                  "popularity.desc",
-			"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
-		}
-	}
+	p := params.narrow(napping.Params{
+		"language":                 language,
+		"sort_by":                  "popularity.desc",
+		"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
+	}, "with_origin_country")
 
 	if params.Year != "" {
 		p["primary_release_year"] = params.Year
@@ -223,39 +121,12 @@ func PopularMovies(params DiscoverFilters, language string, page int, perPage in
 
 // RecentMovies ...
 func RecentMovies(params DiscoverFilters, language string, page int, perPage int, opts ...ListOption) (Movies, int) {
-	var p napping.Params
-	if params.Genre != "" {
-		p = napping.Params{
-			"language":                 language,
-			"sort_by":                  "primary_release_date.desc",
-			"vote_count.gte":           "10",
-			"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"with_genres":              params.Genre,
-		}
-	} else if params.Country != "" {
-		p = napping.Params{
-			"language":                 language,
-			"sort_by":                  "primary_release_date.desc",
-			"vote_count.gte":           "10",
-			"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"region":                   params.Country,
-		}
-	} else if params.Language != "" {
-		p = napping.Params{
-			"language":                 language,
-			"sort_by":                  "primary_release_date.desc",
-			"vote_count.gte":           "10",
-			"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"with_original_language":   params.Language,
-		}
-	} else {
-		p = napping.Params{
-			"language":                 language,
-			"sort_by":                  "primary_release_date.desc",
-			"vote_count.gte":           "10",
-			"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
-		}
-	}
+	p := params.narrow(napping.Params{
+		"language":                 language,
+		"sort_by":                  "primary_release_date.desc",
+		"vote_count.gte":           "10",
+		"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
+	}, "region")
 
 	return listMovies("discover/movie", p, page, perPage, opts...)
 }
@@ -283,21 +154,11 @@ func UpcomingMovies(language string, page int, perPage int, opts ...ListOption) 
 
 // MostVotedMovies ...
 func MostVotedMovies(genre string, language string, page int, perPage int, opts ...ListOption) (Movies, int) {
-	var p napping.Params
-	if genre == "" {
-		p = napping.Params{
-			"language":                 language,
-			"sort_by":                  "vote_count.desc",
-			"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
-		}
-	} else {
-		p = napping.Params{
-			"language":                 language,
-			"sort_by":                  "vote_count.desc",
-			"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"with_genres":              genre,
-		}
-	}
+	p := DiscoverFilters{Genre: genre}.narrow(napping.Params{
+		"language":                 language,
+		"sort_by":                  "vote_count.desc",
+		"primary_release_date.lte": time.Now().UTC().Format(time.DateOnly),
+	}, "")
 	return listMovies("discover/movie", p, page, perPage, opts...)
 }
 
@@ -309,32 +170,10 @@ func (movie *Movie) Year() int {
 
 // SetArt sets artworks for movie
 func (movie *Movie) SetArt(item *xbmc.ListItem) {
-	if item.Art == nil {
-		item.Art = &xbmc.ListItemArt{}
+	if config.Get().UseFanartTv && movie.FanArt == nil {
+		movie.FanArt = fanart.GetMovie(movie.ID)
 	}
-
-	imageQualities := GetImageQualities()
-
-	item.Art.FanArt = ImageURL(movie.BackdropPath, imageQualities.FanArt)
-	item.Art.Thumbnail = ImageURL(movie.BackdropPath, imageQualities.Thumbnail)
-	item.Art.Poster = ImageURL(movie.PosterPath, imageQualities.Poster)
-
-	if item.Art.AvailableArtworks == nil {
-		item.Art.AvailableArtworks = &xbmc.Artworks{}
-	}
-
-	SetLocalizedArt(&movie.Entity, item)
-
-	if config.Get().UseFanartTv {
-		if movie.FanArt == nil {
-			movie.FanArt = fanart.GetMovie(movie.ID)
-		}
-		if movie.FanArt != nil {
-			item.Art = movie.FanArt.ToListItemArt(item.Art)
-		}
-	}
-
-	item.Thumbnail = item.Art.Thumbnail
+	setArt(item, artSource{&movie.Entity, movie.FanArt.Art()})
 }
 
 // ToListItem ...
@@ -433,144 +272,28 @@ func (movie *Movie) GetSearchTitle() string {
 }
 
 func (movie *Movie) GetTitle() string {
-	// If user's language is equal to video's language - we just use Title
-	if movie.Title != "" && movie.Title == movie.OriginalTitle && movie.OriginalLanguage == config.Get().Language {
-		return movie.Title
-	}
-
-	// If we have a title, but we don't have translations - use it
-	if (movie.Title != "" && movie.Title != movie.OriginalTitle) || movie.Translations == nil || len(movie.Translations.Translations) == 0 {
-		return movie.Title
-	}
-
-	// Find translations in this order: Kodi language -> Second language -> English -> Original language
-
-	current := movie.findTranslation(config.Get().Language)
-	if current != nil && current.Data != nil && current.Data.Title != "" {
-		return current.Data.Title
-	}
-
-	current = movie.findTranslation(config.Get().SecondLanguage)
-	if current != nil && current.Data != nil && current.Data.Title != "" {
-		return current.Data.Title
-	}
-
-	if config.Get().Language != "en" && config.Get().SecondLanguage != "en" {
-		current = movie.findTranslation("en")
-		if current != nil && current.Data != nil && current.Data.Title != "" {
-			return current.Data.Title
-		}
-	}
-
-	current = movie.findTranslation(movie.OriginalLanguage)
-	if current != nil && current.Data != nil && current.Data.Title != "" {
-		return current.Data.Title
-	}
-
-	return movie.Title
+	return movie.translatedTitle(movie.Title, movie.OriginalTitle, func(d *TranslationData) string { return d.Title })
 }
 
 func (movie *Movie) overview() string {
-	if movie.Overview != "" || movie.Translations == nil || len(movie.Translations.Translations) == 0 {
-		return movie.Overview
-	}
-
-	current := movie.findTranslation(config.Get().Language)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	current = movie.findTranslation(config.Get().SecondLanguage)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	if config.Get().Language != "en" && config.Get().SecondLanguage != "en" {
-		current = movie.findTranslation("en")
-		if current != nil && current.Data != nil && current.Data.Overview != "" {
-			return current.Data.Overview
-		}
-	}
-
-	current = movie.findTranslation(movie.OriginalLanguage)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	return movie.Overview
+	return movie.translated(movie.Overview, movie.OriginalLanguage, translatedOverview)
 }
 
 func (movie *Movie) tagline() string {
-	if movie.TagLine != "" || movie.Translations == nil || len(movie.Translations.Translations) == 0 {
-		return movie.TagLine
-	}
-
-	current := movie.findTranslation(config.Get().Language)
-	if current != nil && current.Data != nil && current.Data.TagLine != "" {
-		return current.Data.TagLine
-	}
-
-	current = movie.findTranslation(config.Get().SecondLanguage)
-	if current != nil && current.Data != nil && current.Data.TagLine != "" {
-		return current.Data.TagLine
-	}
-
-	if config.Get().Language != "en" && config.Get().SecondLanguage != "en" {
-		current = movie.findTranslation("en")
-		if current != nil && current.Data != nil && current.Data.TagLine != "" {
-			return current.Data.TagLine
-		}
-	}
-
-	current = movie.findTranslation(movie.OriginalLanguage)
-	if current != nil && current.Data != nil && current.Data.TagLine != "" {
-		return current.Data.TagLine
-	}
-
-	return movie.TagLine
-}
-
-func (movie *Movie) findTranslation(language string) *Translation {
-	if language == "" || movie.Translations == nil || len(movie.Translations.Translations) == 0 {
-		return nil
-	}
-
-	language = strings.ToLower(language)
-	for _, tr := range movie.Translations.Translations {
-		if strings.ToLower(tr.Iso639_1) == language {
-			return tr
-		}
-	}
-
-	return nil
+	return movie.translated(movie.TagLine, movie.OriginalLanguage, translatedTagLine)
 }
 
 // GetCountries returns list of countries
 func (movie *Movie) GetCountries() []string {
-	countries := make([]string, 0, len(movie.ProductionCountries))
-	for _, country := range movie.ProductionCountries {
-		countries = append(countries, country.Name)
-	}
-
-	return countries
+	return names(movie.ProductionCountries, countryName)
 }
 
 // GetStudios returns list of studios
 func (movie *Movie) GetStudios() []string {
-	studios := make([]string, 0, len(movie.ProductionCompanies))
-	for _, company := range movie.ProductionCompanies {
-		studios = append(studios, company.Name)
-	}
-
-	return studios
+	return names(movie.ProductionCompanies, logoName)
 }
 
 // GetGenres returns list of genres
 func (movie *Movie) GetGenres() []string {
-	genres := make([]string, 0, len(movie.Genres))
-	for _, genre := range movie.Genres {
-		genres = append(genres, genre.Name)
-	}
-
-	return genres
+	return names(movie.Genres, idName)
 }

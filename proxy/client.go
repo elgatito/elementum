@@ -23,17 +23,15 @@ var (
 	// InternalProxyURL holds parsed internal proxy url
 	internalProxyURL, _ = url.Parse(fmt.Sprintf("http://%s:%d", "127.0.0.1", ProxyPort))
 
-	directTransport = newClientTransport(CustomDialContext, func(r *http.Request) (*url.URL, error) {
-		if p := directProxy.Load(); p != nil && *p != nil {
-			return (*p)(r)
-		}
-		return nil, nil
-	})
+	directTransport = newClientTransport(CustomDialContext, chosenProxy)
 	// directProxy is changed by Reload while requests are running
 	directProxy atomic.Pointer[proxyFunc]
 
 	directClient = &http.Client{
 		Transport: directTransport,
+	}
+	apiClient = &http.Client{
+		Transport: newAPITransport(),
 	}
 
 	proxyTransport = newClientTransport(dialer.DialContext, http.ProxyURL(internalProxyURL))
@@ -56,6 +54,24 @@ func newClientTransport(dial func(context.Context, string, string) (net.Conn, er
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: time.Minute,
 	}
+}
+
+// newAPITransport is the direct transport with HTTP/2: a list needs many answers of one service at once, and
+// they come 2 to 4 times faster over one connection. Torrent sites stay with HTTP/1.1, some judge a client by it.
+func newAPITransport() *http.Transport {
+	t := newClientTransport(CustomDialContext, chosenProxy)
+	t.ForceAttemptHTTP2 = true
+	// All requests share the connection, so one that died, like after a sleep, has to be noticed
+	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 10 * time.Second}
+	return t
+}
+
+// chosenProxy is the proxy the settings ask for.
+func chosenProxy(r *http.Request) (*url.URL, error) {
+	if p := directProxy.Load(); p != nil && *p != nil {
+		return (*p)(r)
+	}
+	return nil, nil
 }
 
 // Reload applies proxy configuration: DNS resolvers, the direct client
@@ -96,6 +112,15 @@ func GetClient() *http.Client {
 	}
 
 	return proxyClient
+}
+
+// GetAPIClient is GetClient for the services with an API, like TMDB and the trackers.
+func GetAPIClient() *http.Client {
+	if c := GetClient(); c != directClient {
+		return c
+	}
+
+	return apiClient
 }
 
 // GetProxyClient returns the client sending requests through the internal proxy

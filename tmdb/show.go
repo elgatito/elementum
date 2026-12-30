@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/elgatito/elementum/cache"
@@ -19,8 +20,6 @@ import (
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
-	"golang.org/x/text/cases"
-	xlanguage "golang.org/x/text/language"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/jmcvetta/napping"
@@ -42,6 +41,21 @@ func ListedShow(showID int, language string) *Show {
 	return getShow(showID, language, true)
 }
 
+// ListedShowWithArt is ListedShow for Kodi, which also needs the images of fanart.tv and the number of aired episodes.
+func ListedShowWithArt(showID int, language string) *Show {
+	show := ListedShow(showID, language)
+	if show == nil {
+		return nil
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { show.artSource() })
+	if config.Get().ShowUnwatchedEpisodesNumber {
+		show.loadPartlyAired()
+	}
+	wg.Wait()
+	return show
+}
+
 func getShow(showID int, language string, stale bool) (show *Show) {
 	if showID == 0 {
 		return
@@ -49,41 +63,11 @@ func getShow(showID int, language string, stale bool) (show *Show) {
 
 	defer perf.ScopeTimer()()
 
-	languagesList := GetUserLanguages(language)
-
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: fmt.Sprintf("/tv/%d", showID),
-		Params: napping.Params{
-			"api_key":                apiKey,
-			"append_to_response":     "credits,images,videos,translations,external_ids,alternative_titles,content_ratings",
-			"include_image_language": languagesList,
-			"include_video_language": languagesList,
-			"language":               language,
-		}.AsUrlValues(),
-		Result:      &show,
-		Description: "show",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
-		CacheStale:  cache.CacheStaleKeep,
-		AllowStale:  stale,
-	}
-
-	req.Do()
+	show = details[Show](fmt.Sprintf("/tv/%d", showID), "show", language, ",alternative_titles,content_ratings", stale)
 	if show == nil {
 		return nil
 	}
-
-	switch t := show.RawPopularity.(type) {
-	case string:
-		if popularity, err := strconv.ParseFloat(t, 64); err == nil {
-			show.Popularity = popularity
-		}
-	case float64:
-		show.Popularity = t
-	}
-
+	show.Popularity = parsePopularity(show.RawPopularity)
 	return show
 }
 
@@ -96,30 +80,11 @@ func GetShows(showIds []int, language string) Shows {
 
 // SearchShows ...
 func SearchShows(query string, language string, page int) (Shows, int) {
-	var results EntityList
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: "/search/tv",
-		Params: napping.Params{
-			"api_key":       apiKey,
-			"query":         query,
-			"page":          strconv.Itoa(page),
-			"language":      language,
-			"include_adult": "false",
-		}.AsUrlValues(),
-		Result:      &results,
-		Description: "search show",
-	}
-
-	if err := req.Do(); err != nil || (len(results.Results) == 0) {
+	ids, total := searchIDs("tv", query, language, page)
+	if len(ids) == 0 {
 		return nil, 0
 	}
-
-	tmdbIds := make([]int, 0, len(results.Results))
-	for _, entity := range results.Results {
-		tmdbIds = append(tmdbIds, entity.ID)
-	}
-	return GetShows(tmdbIds, language), results.TotalResults
+	return getMany(ids, func(id int) *Show { return ListedShowWithArt(id, language) }), total
 }
 
 // SearchShowsPerPage is SearchShows re-sliced into perPage results per page, like the lists.
@@ -128,41 +93,17 @@ func SearchShowsPerPage(query string, language string, page int, perPage int, op
 }
 
 func listShows(endpoint string, params napping.Params, page int, perPage int, opts ...ListOption) (Shows, int) {
-	return listEntities(endpoint, params, page, perPage, "list shows", cache.CacheExpireMedium, GetTVGenres, ListedShow,
+	return listEntities(endpoint, params, page, perPage, "list shows", cache.CacheExpireMedium, GetTVGenres, ListedShowWithArt,
 		func(e *Entity, g map[int]string) *Show { return &Show{Entity: *e.lite(g)} }, opts)
 }
 
 // PopularShows ...
 func PopularShows(params DiscoverFilters, language string, page int, perPage int, opts ...ListOption) (Shows, int) {
-	var p napping.Params
-	if params.Genre != "" {
-		p = napping.Params{
-			"language":           language,
-			"sort_by":            "popularity.desc",
-			"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"with_genres":        params.Genre,
-		}
-	} else if params.Country != "" {
-		p = napping.Params{
-			"language":            language,
-			"sort_by":             "popularity.desc",
-			"first_air_date.lte":  time.Now().UTC().Format(time.DateOnly),
-			"with_origin_country": params.Country,
-		}
-	} else if params.Language != "" {
-		p = napping.Params{
-			"language":               language,
-			"sort_by":                "popularity.desc",
-			"first_air_date.lte":     time.Now().UTC().Format(time.DateOnly),
-			"with_original_language": params.Language,
-		}
-	} else {
-		p = napping.Params{
-			"language":           language,
-			"sort_by":            "popularity.desc",
-			"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
-		}
-	}
+	p := params.narrow(napping.Params{
+		"language":           language,
+		"sort_by":            "popularity.desc",
+		"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
+	}, "with_origin_country")
 
 	if params.Year != "" {
 		p["first_air_date_year"] = params.Year
@@ -220,71 +161,22 @@ func PersonShows(personID int) []int {
 
 // RecentShows ...
 func RecentShows(params DiscoverFilters, language string, page int, perPage int, opts ...ListOption) (Shows, int) {
-	var p napping.Params
-	if params.Genre != "" {
-		p = napping.Params{
-			"language":           language,
-			"sort_by":            "first_air_date.desc",
-			"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"with_genres":        params.Genre,
-		}
-	} else if params.Country != "" {
-		p = napping.Params{
-			"language":           language,
-			"sort_by":            "first_air_date.desc",
-			"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"region":             params.Country,
-		}
-	} else if params.Language != "" {
-		p = napping.Params{
-			"language":               language,
-			"sort_by":                "first_air_date.desc",
-			"first_air_date.lte":     time.Now().UTC().Format(time.DateOnly),
-			"with_original_language": params.Language,
-		}
-	} else {
-		p = napping.Params{
-			"language":           language,
-			"sort_by":            "first_air_date.desc",
-			"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
-		}
-	}
+	p := params.narrow(napping.Params{
+		"language":           language,
+		"sort_by":            "first_air_date.desc",
+		"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
+	}, "region")
 
 	return listShows("discover/tv", p, page, perPage, opts...)
 }
 
 // RecentEpisodes ...
 func RecentEpisodes(params DiscoverFilters, language string, page int, perPage int, opts ...ListOption) (Shows, int) {
-	var p napping.Params
-
-	if params.Genre != "" {
-		p = napping.Params{
-			"language":           language,
-			"air_date.gte":       time.Now().UTC().AddDate(0, 0, -3).Format(time.DateOnly),
-			"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"with_genres":        params.Genre,
-		}
-	} else if params.Country != "" {
-		p = napping.Params{
-			"language":           language,
-			"air_date.gte":       time.Now().UTC().AddDate(0, 0, -3).Format(time.DateOnly),
-			"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
-			"region":             params.Country,
-		}
-	} else if params.Language != "" {
-		p = napping.Params{
-			"language":               language,
-			"air_date.gte":           time.Now().UTC().AddDate(0, 0, -3).Format(time.DateOnly),
-			"first_air_date.lte":     time.Now().UTC().Format(time.DateOnly),
-			"with_original_language": params.Language,
-		}
-	} else {
-		p = napping.Params{
-			"language":           language,
-			"air_date.gte":       time.Now().UTC().AddDate(0, 0, -3).Format(time.DateOnly),
-			"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
-		}
-	}
+	p := params.narrow(napping.Params{
+		"language":           language,
+		"air_date.gte":       time.Now().UTC().AddDate(0, 0, -3).Format(time.DateOnly),
+		"first_air_date.lte": time.Now().UTC().Format(time.DateOnly),
+	}, "region")
 
 	return listShows("discover/tv", p, page, perPage, opts...)
 }
@@ -317,58 +209,7 @@ func MostVotedShows(genre string, language string, page int, perPage int, opts .
 
 // GetTVGenres ...
 func GetTVGenres(language string) []*Genre {
-	genres := GenreList{}
-	var err error
-
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: "/genre/tv/list",
-		Params: napping.Params{
-			"api_key":  apiKey,
-			"language": language,
-		}.AsUrlValues(),
-		Result:      &genres,
-		Description: "show genres",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
-		CacheStale:  cache.CacheStaleKeep,
-		AllowStale:  true,
-	}
-
-	// That is a special case, when language in on TMDB, but it results empty names.
-	//   example of this: Catalan language.
-	if err = req.Do(); err == nil && len(genres.Genres) > 0 && genres.Genres[0].Name == "" {
-		req2 := reqapi.Request{
-			API: reqapi.TMDBAPI,
-			URL: "/genre/tv/list",
-			Params: napping.Params{
-				"api_key":  apiKey,
-				"language": "en-US",
-			}.AsUrlValues(),
-			Result:      &genres,
-			Description: "show genres",
-
-			Cache:       true,
-			CacheExpire: cache.CacheExpireLong,
-			CacheStale:  cache.CacheStaleKeep,
-			AllowStale:  true,
-		}
-
-		err = req2.Do()
-	}
-
-	if err == nil && len(genres.Genres) > 0 {
-		for _, i := range genres.Genres {
-			i.Name = cases.Title(xlanguage.Make(language), cases.NoLower).String(i.Name)
-		}
-
-		slices.SortFunc(genres.Genres, func(a, b *Genre) int {
-			return cmp.Compare(a.Name, b.Name)
-		})
-
-	}
-	return genres.Genres
+	return getGenres("tv", language)
 }
 
 // GetSeasonEpisodes ...
@@ -433,33 +274,15 @@ func (show *Show) ShowInfoWithTVDBShow(episode *Episode, tvdbShow *tvdb.Show) (a
 
 // SetArt sets artworks for show
 func (show *Show) SetArt(item *xbmc.ListItem) {
-	if item.Art == nil {
-		item.Art = &xbmc.ListItemArt{}
+	setArt(item, show.artSource())
+	item.Art.TvShowPoster = item.Art.Poster
+}
+
+func (show *Show) artSource() artSource {
+	if config.Get().UseFanartTv && show.FanArt == nil && show.ExternalIDs != nil {
+		show.FanArt = fanart.GetShow(util.StrInterfaceToInt(show.ExternalIDs.TVDBID))
 	}
-
-	imageQualities := GetImageQualities()
-
-	item.Art.FanArt = ImageURL(show.BackdropPath, imageQualities.FanArt)
-	item.Art.Thumbnail = ImageURL(show.BackdropPath, imageQualities.Thumbnail)
-	item.Art.Poster = ImageURL(show.PosterPath, imageQualities.Poster)
-	item.Art.TvShowPoster = ImageURL(show.PosterPath, imageQualities.Poster)
-
-	if item.Art.AvailableArtworks == nil {
-		item.Art.AvailableArtworks = &xbmc.Artworks{}
-	}
-
-	SetLocalizedArt(&show.Entity, item)
-
-	if config.Get().UseFanartTv {
-		if show.FanArt == nil && show.ExternalIDs != nil {
-			show.FanArt = fanart.GetShow(util.StrInterfaceToInt(show.ExternalIDs.TVDBID))
-		}
-		if show.FanArt != nil {
-			item.Art = show.FanArt.ToListItemArt(item.Art)
-		}
-	}
-
-	item.Thumbnail = item.Art.Thumbnail
+	return artSource{&show.Entity, show.FanArt.Art()}
 }
 
 // ToListItem ...
@@ -573,115 +396,15 @@ func (show *Show) mpaa() string {
 }
 
 func (show *Show) GetName() string {
-	// If user's language is equal to video's language - we just use Name
-	if show.Name != "" && show.Name == show.OriginalName && show.OriginalLanguage == config.Get().Language {
-		return show.Name
-	}
-
-	// If we have a title, but we don't have translations - use it
-	if (show.Name != "" && show.Name != show.OriginalName) || show.Translations == nil || len(show.Translations.Translations) == 0 {
-		return show.Name
-	}
-
-	// Find translations in this order: Kodi language -> Second language -> English -> Original language
-
-	current := show.findTranslation(config.Get().Language)
-	if current != nil && current.Data != nil && current.Data.Name != "" {
-		return current.Data.Name
-	}
-
-	current = show.findTranslation(config.Get().SecondLanguage)
-	if current != nil && current.Data != nil && current.Data.Name != "" {
-		return current.Data.Name
-	}
-
-	if config.Get().Language != "en" && config.Get().SecondLanguage != "en" {
-		current = show.findTranslation("en")
-		if current != nil && current.Data != nil && current.Data.Name != "" {
-			return current.Data.Name
-		}
-	}
-
-	current = show.findTranslation(show.OriginalLanguage)
-	if current != nil && current.Data != nil && current.Data.Name != "" {
-		return current.Data.Name
-	}
-
-	return show.Name
+	return show.translatedTitle(show.Name, show.OriginalName, translatedName)
 }
 
 func (show *Show) overview() string {
-	if show.Overview != "" || show.Translations == nil || len(show.Translations.Translations) == 0 {
-		return show.Overview
-	}
-
-	current := show.findTranslation(config.Get().Language)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	current = show.findTranslation(config.Get().SecondLanguage)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	if config.Get().Language != "en" && config.Get().SecondLanguage != "en" {
-		current = show.findTranslation("en")
-		if current != nil && current.Data != nil && current.Data.Overview != "" {
-			return current.Data.Overview
-		}
-	}
-
-	current = show.findTranslation(show.OriginalLanguage)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	return show.Overview
+	return show.translated(show.Overview, show.OriginalLanguage, translatedOverview)
 }
+
 func (show *Show) tagline() string {
-	if show.TagLine != "" || show.Translations == nil || len(show.Translations.Translations) == 0 {
-		return show.TagLine
-	}
-
-	current := show.findTranslation(config.Get().Language)
-	if current != nil && current.Data != nil && current.Data.TagLine != "" {
-		return current.Data.TagLine
-	}
-
-	current = show.findTranslation(config.Get().SecondLanguage)
-	if current != nil && current.Data != nil && current.Data.TagLine != "" {
-		return current.Data.TagLine
-	}
-
-	if config.Get().Language != "en" && config.Get().SecondLanguage != "en" {
-		current = show.findTranslation("en")
-		if current != nil && current.Data != nil && current.Data.TagLine != "" {
-			return current.Data.TagLine
-		}
-	}
-
-	current = show.findTranslation(show.OriginalLanguage)
-	if current != nil && current.Data != nil && current.Data.TagLine != "" {
-		return current.Data.TagLine
-	}
-
-	return show.TagLine
-}
-
-func (show *Show) findTranslation(language string) *Translation {
-	if language == "" || show.Translations == nil || len(show.Translations.Translations) == 0 {
-		return nil
-	}
-
-	language = strings.ToLower(language)
-	for _, tr := range show.Translations.Translations {
-		if strings.ToLower(tr.Iso639_1) == language {
-			return tr
-		}
-	}
-
-	return nil
+	return show.translated(show.TagLine, show.OriginalLanguage, translatedTagLine)
 }
 
 // CountWatchedEpisodesNumber returns number of watched episodes
@@ -699,8 +422,14 @@ func (show *Show) CountWatchedEpisodesNumber() (watchedEpisodes int) {
 	return
 }
 
+// loadPartlyAired gets the episodes of the seasons that cannot be counted without them.
+func (show *Show) loadPartlyAired() {
+	show.Seasons.load(show.ID, func(season *Season) bool { return season.isPartlyAired(show) })
+}
+
 // CountEpisodesNumber returns number of episodes taking into account unaired and special
 func (show *Show) CountEpisodesNumber() (episodes int) {
+	show.loadPartlyAired()
 	for _, season := range show.Seasons {
 		if season == nil {
 			continue
@@ -770,12 +499,7 @@ func (show *Show) CountRealSeasons() int {
 
 // GetCountries returns list of countries
 func (show *Show) GetCountries() []string {
-	countries := make([]string, 0, len(show.ProductionCountries))
-	for _, country := range show.ProductionCountries {
-		countries = append(countries, country.Name)
-	}
-
-	return countries
+	return names(show.ProductionCountries, countryName)
 }
 
 // GetStudios returns list of studios
@@ -799,32 +523,17 @@ func (show *Show) GetStudios() []string {
 
 // GetProductionCompanies returns list of production companies
 func (show *Show) GetProductionCompanies() []string {
-	companies := make([]string, 0, len(show.ProductionCompanies))
-	for _, company := range show.ProductionCompanies {
-		companies = append(companies, company.Name)
-	}
-
-	return companies
+	return names(show.ProductionCompanies, logoName)
 }
 
 // GetNetworks returns list of networks
 func (show *Show) GetNetworks() []string {
-	networks := make([]string, 0, len(show.Networks))
-	for _, network := range show.Networks {
-		networks = append(networks, network.Name)
-	}
-
-	return networks
+	return names(show.Networks, logoName)
 }
 
 // GetGenres returns list of genres
 func (show *Show) GetGenres() []string {
-	genres := make([]string, 0, len(show.Genres))
-	for _, genre := range show.Genres {
-		genres = append(genres, genre.Name)
-	}
-
-	return genres
+	return names(show.Genres, idName)
 }
 
 func (show *Show) EnsureSeason(season int) *Season {
@@ -837,11 +546,11 @@ func (show *Show) EnsureSeason(season int) *Season {
 			continue
 		}
 
-		if len(s.Episodes) > 0 {
-			return s
+		if len(s.Episodes) == 0 {
+			if loaded := ListedSeason(show.ID, season, config.Get().Language); loaded != nil {
+				show.Seasons[idx] = loaded
+			}
 		}
-
-		show.Seasons[idx] = GetSeason(show.ID, season, config.Get().Language, len(show.Seasons), false)
 		return show.Seasons[idx]
 	}
 

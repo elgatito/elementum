@@ -215,7 +215,7 @@ func CalendarShows(ctx *gin.Context) {
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_tvshows", filterListItems(items)))
 }
 
-func renderShows(ctx *gin.Context, shows tmdb.Shows, page int, total int, nameSort bool) {
+func renderShows(ctx *gin.Context, shows []*tmdb.Show, page int, total int, nameSort bool) {
 	renderTMDB(ctx, "tvshows", shows, page, total, nameSort, func(show *tmdb.Show) *xbmc.ListItem {
 		return setShowItem(show.ToListItem(), show.ID)
 	})
@@ -225,17 +225,10 @@ func renderShows(ctx *gin.Context, shows tmdb.Shows, page int, total int, nameSo
 func PopularShows(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	p := tmdb.DiscoverFilters{}
-	p.Genre = ctx.Params.ByName("genre")
-	p.Language = ctx.Params.ByName("language")
-	p.Country = ctx.Params.ByName("country")
-	if p.Genre == "0" {
-		p.Genre = ""
-	}
-
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	shows, total := tmdb.PopularShows(p, config.Get().Language, page, config.Get().ResultsPerPage)
-	renderShows(ctx, shows, page, total, false)
+	filters := discoverFilters(ctx)
+	showShows(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Show, int) {
+		return tmdb.PopularShows(filters, language, page, perPage, opts...)
+	})
 }
 
 // RandomShows shows a shuffled random page of popular shows, a new one on every visit
@@ -265,52 +258,38 @@ func PersonShows(ctx *gin.Context) {
 func RecentShows(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	p := tmdb.DiscoverFilters{}
-	p.Genre = ctx.Params.ByName("genre")
-	p.Language = ctx.Params.ByName("language")
-	p.Country = ctx.Params.ByName("country")
-	if p.Genre == "0" {
-		p.Genre = ""
-	}
-
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	shows, total := tmdb.RecentShows(p, config.Get().Language, page, config.Get().ResultsPerPage)
-	renderShows(ctx, shows, page, total, false)
+	filters := discoverFilters(ctx)
+	showShows(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Show, int) {
+		return tmdb.RecentShows(filters, language, page, perPage, opts...)
+	})
 }
 
 // RecentEpisodes ...
 func RecentEpisodes(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	p := tmdb.DiscoverFilters{}
-	p.Genre = ctx.Params.ByName("genre")
-	p.Language = ctx.Params.ByName("language")
-	p.Country = ctx.Params.ByName("country")
-	if p.Genre == "0" {
-		p.Genre = ""
-	}
-
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	shows, total := tmdb.RecentEpisodes(p, config.Get().Language, page, config.Get().ResultsPerPage)
-	renderShows(ctx, shows, page, total, false)
+	filters := discoverFilters(ctx)
+	showShows(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Show, int) {
+		return tmdb.RecentEpisodes(filters, language, page, perPage, opts...)
+	})
 }
 
 // TopRatedShows ...
 func TopRatedShows(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	shows, total := tmdb.TopRatedShows("", config.Get().Language, page, config.Get().ResultsPerPage)
-	renderShows(ctx, shows, page, total, false)
+	showShows(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Show, int) {
+		return tmdb.TopRatedShows("", language, page, perPage, opts...)
+	})
 }
 
 // TVMostVoted ...
 func TVMostVoted(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	shows, total := tmdb.MostVotedShows("", config.Get().Language, page, config.Get().ResultsPerPage)
-	renderShows(ctx, shows, page, total, false)
+	showShows(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Show, int) {
+		return tmdb.MostVotedShows("", language, page, perPage, opts...)
+	})
 }
 
 // SearchShows ...
@@ -463,7 +442,7 @@ func ShowEpisodes(ctx *gin.Context) {
 		go func(idx int, seasonNumber int) {
 			defer wg.Done()
 
-			season := tmdb.GetSeason(showID, seasonNumber, language, len(show.Seasons), true)
+			season := tmdb.GetSeason(showID, seasonNumber, language, true)
 			if season == nil {
 				ctx.Error(errors.New("Unable to find season"))
 				return
@@ -521,7 +500,7 @@ func showSeasonLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, showID int, s
 		return nil
 	}
 
-	season := tmdb.GetSeason(showID, seasonNumber, config.Get().Language, len(show.Seasons), true)
+	season := tmdb.GetSeason(showID, seasonNumber, config.Get().Language, true)
 	if season == nil {
 		return nil
 	}
@@ -579,7 +558,7 @@ func ShowSeasonLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 
-		season := tmdb.GetSeason(showID, seasonNumber, config.Get().Language, len(show.Seasons), true)
+		season := tmdb.GetSeason(showID, seasonNumber, config.Get().Language, true)
 		if season == nil {
 			ctx.Error(errors.New("Unable to find season"))
 			return

@@ -10,85 +10,75 @@ import (
 	"strings"
 	"time"
 
-	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
-	"github.com/elgatito/elementum/fanart"
 	"github.com/elgatito/elementum/library/playcount"
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/util"
-	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/anacrolix/sync"
-	"github.com/jmcvetta/napping"
 )
 
-// GetSeason ...
-func GetSeason(showID int, seasonNumber int, language string, seasonsCount int, includeEpisodes bool) *Season {
+// GetSeason returns a season. With fillEpisodes its episodes have a name and an overview also when TMDB does not have them
+// in the language.
+func GetSeason(showID int, seasonNumber int, language string, fillEpisodes bool) *Season {
+	season := getSeason(showID, seasonNumber, language, false)
+	if season != nil && fillEpisodes {
+		season.fillEpisodes(showID, language)
+	}
+	return season
+}
+
+// ListedSeason is GetSeason for an item of a list: an expired season is returned at once and refreshed in the background.
+func ListedSeason(showID int, seasonNumber int, language string) *Season {
+	return getSeason(showID, seasonNumber, language, true)
+}
+
+func getSeason(showID int, seasonNumber int, language string, stale bool) *Season {
 	defer perf.ScopeTimer()()
 
-	var season *Season
-	languagesList := GetUserLanguages(language)
-
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: fmt.Sprintf("/tv/%d/season/%d", showID, seasonNumber),
-		Params: napping.Params{
-			"api_key":                apiKey,
-			"append_to_response":     "credits,images,videos,translations,external_ids",
-			"include_image_language": languagesList,
-			"include_video_language": languagesList,
-			"language":               language,
-		}.AsUrlValues(),
-		Result:      &season,
-		Description: "season",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
+	season := details[Season](fmt.Sprintf("/tv/%d/season/%d", showID, seasonNumber), "season", language, "", stale)
+	if season != nil {
+		season.EpisodeCount = len(season.Episodes)
 	}
+	return season
+}
 
-	req.Do()
-
-	if season == nil {
-		return nil
+// fillEpisodes takes missing names and overviews of the episodes from the season in the other languages of the user,
+// then in the original one. Asking for each episode instead makes a request per episode.
+func (season *Season) fillEpisodes(showID int, language string) {
+	missing := func(e *Episode) bool {
+		return e != nil && (e.Name == "" || e.Overview == "") && (config.Get().ShowUnairedEpisodes || e.isAired())
 	}
-
-	season.EpisodeCount = len(season.Episodes)
-
-	// Fix for shows that have translations but return empty strings
-	// for episode names and overviews.
-	// We detect if episodes have their name filled, and if not re-query
-	// with no language set.
-	// See https://github.com/scakemyer/plugin.video.quasar/issues/249
-	if season.EpisodeCount > 0 && includeEpisodes {
-		// If we have empty Names/Overviews then we need to collect Translations separately
-		wg := sync.WaitGroup{}
-		for i, episode := range season.Episodes {
-			// TODO: episode.Translations is always nil when we get episode from season endpoint, so check is useless
-			// TODO: episode.Images is always nil when we get episode from season endpoint, thus no extra Thumbnails for Kodi
-			if episode.Translations == nil && (episode.Name == "" || episode.Overview == "") {
-				// Usually unaired episode does not have translated info, so we get inside if,
-				// but we should not get data about unaired episodes if not needed
-				if !config.Get().ShowUnairedEpisodes {
-					if episode.AirDate == "" {
-						continue
-					}
-					if _, isAired := util.AirDateWithAiredCheck(episode.AirDate, time.DateOnly, config.Get().ShowEpisodesOnReleaseDay); !isAired {
-						continue
-					}
-				}
-				wg.Add(1)
-				go func(idx int, episode *Episode) {
-					defer wg.Done()
-					season.Episodes[idx] = GetEpisode(showID, seasonNumber, idx+1, language)
-				}(i, episode)
+	fill := func(language string) {
+		other := getSeason(showID, season.Season, language, true)
+		if other == nil {
+			return
+		}
+		for _, e := range season.Episodes {
+			if !missing(e) {
+				continue
+			}
+			if o := other.GetEpisode(e.EpisodeNumber); o != nil {
+				e.Name, e.Overview = cmp.Or(e.Name, o.Name), cmp.Or(e.Overview, o.Overview)
 			}
 		}
-		wg.Wait()
 	}
 
-	return season
+	languages := userLanguages(language)
+	for _, l := range languages[1:] {
+		if !slices.ContainsFunc(season.Episodes, missing) {
+			return
+		}
+		fill(l)
+	}
+	if !slices.ContainsFunc(season.Episodes, missing) {
+		return
+	}
+	if show := ListedShow(showID, language); show != nil && show.OriginalLanguage != "" && !slices.Contains(languages, show.OriginalLanguage) {
+		fill(show.OriginalLanguage)
+	}
 }
 
 // ToListItems ...
@@ -98,38 +88,18 @@ func (seasons SeasonList) ToListItems(show *Show) []*xbmc.ListItem {
 	items := make([]*xbmc.ListItem, 0, len(seasons))
 	specials := make(xbmc.ListItems, 0)
 
-	if config.Get().ShowSeasonsOrder == 0 {
-		slices.SortFunc(seasons, func(a, b *Season) int {
-			if a == nil || b == nil {
-				return 0
-			}
+	slices.SortFunc(seasons, func(a, b *Season) int {
+		if a == nil || b == nil {
+			return 0
+		}
+		if config.Get().ShowSeasonsOrder == 0 {
 			return cmp.Compare(a.Season, b.Season)
-		})
-	} else {
-		slices.SortFunc(seasons, func(a, b *Season) int {
-			if a == nil || b == nil {
-				return 0
-			}
-			return cmp.Compare(b.Season, a.Season)
-		})
-	}
-
-	// If we have empty Names/Overviews then we need to collect Translations separately
-	wg := sync.WaitGroup{}
-	for i, season := range seasons {
-		if season == nil {
-			continue
 		}
+		return cmp.Compare(b.Season, a.Season)
+	})
 
-		if season.Translations == nil && (season.Name == "" || season.Overview == "" || len(season.Episodes) == 0) {
-			wg.Add(1)
-			go func(idx int, season *Season) {
-				defer wg.Done()
-				seasons[idx] = GetSeason(show.ID, season.Season, config.Get().Language, len(seasons), false)
-			}(i, season)
-		}
-	}
-	wg.Wait()
+	// The seasons of a show have no episodes, translations and images
+	seasons.load(show.ID, func(season *Season) bool { return season.Translations == nil })
 
 	for _, season := range seasons {
 		if season == nil || season.EpisodeCount == 0 {
@@ -157,44 +127,34 @@ func (seasons SeasonList) ToListItems(show *Show) []*xbmc.ListItem {
 	return append(items, specials...)
 }
 
+// load replaces the seasons that need it with ones that have everything, all at the same time. One that TMDB does not
+// give stays as it is.
+func (seasons SeasonList) load(showID int, needed func(*Season) bool) {
+	loaded := make([]*Season, len(seasons))
+	var wg sync.WaitGroup
+	for i, season := range seasons {
+		if season != nil && len(season.Episodes) == 0 && needed(season) {
+			wg.Go(func() { loaded[i] = ListedSeason(showID, season.Season, config.Get().Language) })
+		}
+	}
+	wg.Wait()
+	for i, season := range loaded {
+		if season != nil {
+			seasons[i] = season
+		}
+	}
+}
+
 // SetArt sets artworks for season
 func (season *Season) SetArt(show *Show, item *xbmc.ListItem) {
-	if item.Art == nil {
-		item.Art = &xbmc.ListItemArt{}
+	sources := []artSource{{Entity: &season.Entity}}
+	if show != nil { // Use the show's artwork as a fallback
+		source := show.artSource()
+		sources[0].fanart = show.FanArt.SeasonArt(season.Season)
+		sources = append(sources, source)
 	}
-
-	// Use the show's artwork as a fallback
-	if show != nil {
-		show.SetArt(item)
-	}
-
-	imageQualities := GetImageQualities()
-
-	if season.BackdropPath != "" { // TODO: looks like BackdropPath is always empty for season
-		item.Art.FanArt = ImageURL(season.BackdropPath, imageQualities.FanArt)
-		item.Art.Thumbnail = ImageURL(season.BackdropPath, imageQualities.Thumbnail)
-	}
-	if season.PosterPath != "" { // Try to use Poster of season if available
-		item.Art.Poster = ImageURL(season.PosterPath, imageQualities.Poster)
-		item.Art.TvShowPoster = ImageURL(season.PosterPath, imageQualities.Poster)
-	}
-
-	if item.Art.AvailableArtworks == nil {
-		item.Art.AvailableArtworks = &xbmc.Artworks{}
-	}
-
-	SetLocalizedArt(&season.Entity, item)
-
-	if config.Get().UseFanartTv && show != nil {
-		if show.FanArt == nil && show.ExternalIDs != nil {
-			show.FanArt = fanart.GetShow(util.StrInterfaceToInt(show.ExternalIDs.TVDBID))
-		}
-		if show.FanArt != nil {
-			item.Art = show.FanArt.ToSeasonListItemArt(season.Season, item.Art)
-		}
-	}
-
-	item.Thumbnail = item.Art.Thumbnail
+	setArt(item, sources...)
+	item.Art.TvShowPoster = item.Art.Poster
 }
 
 // ToListItem ...
@@ -263,185 +223,85 @@ func (season *Season) ToListItem(show *Show) *xbmc.ListItem {
 
 	SetTrailer(&season.Entity, item)
 
-	if season.Credits == nil && show.Credits != nil {
+	if show.Credits != nil && (season.Credits == nil || len(season.Credits.Cast) == 0) {
 		season.Credits = show.Credits
 	}
 	if season.Credits != nil {
-		item.CastMembers = show.Credits.GetCastMembers()
-		item.Info.Director = show.Credits.GetDirectors()
-		item.Info.Writer = show.Credits.GetWriters()
+		item.CastMembers = season.Credits.GetCastMembers()
+		item.Info.Director = season.Credits.GetDirectors()
+		item.Info.Writer = season.Credits.GetWriters()
 	}
 
 	return item
 }
 
 func (season *Season) GetName(show *Show) string {
-	if season.Name != "" || season.Translations == nil || len(season.Translations.Translations) == 0 {
-		return season.Name
-	}
-
-	current := season.findTranslation(config.Get().Language)
-	if current != nil && current.Data != nil && current.Data.Name != "" {
-		return current.Data.Name
-	}
-
-	current = season.findTranslation(config.Get().SecondLanguage)
-	if current != nil && current.Data != nil && current.Data.Name != "" {
-		return current.Data.Name
-	}
-
-	if config.Get().Language != "en" && config.Get().SecondLanguage != "en" {
-		current = season.findTranslation("en")
-		if current != nil && current.Data != nil && current.Data.Name != "" {
-			return current.Data.Name
-		}
-	}
-
-	current = season.findTranslation(show.OriginalLanguage)
-	if current != nil && current.Data != nil && current.Data.Name != "" {
-		return current.Data.Name
-	}
-
-	return season.Name
+	return season.translated(season.Name, show.OriginalLanguage, translatedName)
 }
 
 func (season *Season) overview(show *Show) string {
-	if season.Overview != "" || season.Translations == nil || len(season.Translations.Translations) == 0 {
-		return season.Overview
-	}
-
-	current := season.findTranslation(config.Get().Language)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	current = season.findTranslation(config.Get().SecondLanguage)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	if config.Get().Language != "en" && config.Get().SecondLanguage != "en" {
-		current = season.findTranslation("en")
-		if current != nil && current.Data != nil && current.Data.Overview != "" {
-			return current.Data.Overview
-		}
-	}
-
-	current = season.findTranslation(show.OriginalLanguage)
-	if current != nil && current.Data != nil && current.Data.Overview != "" {
-		return current.Data.Overview
-	}
-
-	return season.Overview
+	return season.translated(season.Overview, show.OriginalLanguage, translatedOverview)
 }
 
-func (season *Season) findTranslation(language string) *Translation {
-	if language == "" || season.Translations == nil || len(season.Translations.Translations) == 0 {
+// isPartlyAired tells that only the list of its episodes shows which ones of the season have to be counted.
+func (season *Season) isPartlyAired(show *Show) bool {
+	c := config.Get()
+	if c.ShowUnairedEpisodes || (season.Season <= 0 && !c.ShowSeasonsSpecials) || show.IsSeasonAired(season.Season) {
+		return false
+	}
+	if show.LastEpisodeToAir != nil && show.LastEpisodeToAir.SeasonNumber == season.Season {
+		return false
+	}
+	// Nothing of a season that starts later has aired
+	starts, err := time.Parse(time.DateOnly, season.AirDate)
+	return err != nil || starts.Before(time.Now().AddDate(0, 0, 1))
+}
+
+// countedEpisodes returns numbers of the episodes that count: aired ones, or all when the settings ask for it.
+func (season *Season) countedEpisodes(show *Show) (numbers []int) {
+	if show == nil || (season.Season <= 0 && !config.Get().ShowSeasonsSpecials) {
 		return nil
 	}
 
-	language = strings.ToLower(language)
-	for _, tr := range season.Translations.Translations {
-		if tr == nil {
-			continue
+	count := season.EpisodeCount
+	if season.isPartlyAired(show) {
+		if s := show.EnsureSeason(season.Season); s != nil && s.Episodes != nil {
+			for _, episode := range s.Episodes {
+				if episode != nil && episode.isAired() {
+					numbers = append(numbers, episode.EpisodeNumber)
+				}
+			}
+			return numbers
 		}
-
-		if strings.ToLower(tr.Iso639_1) == language {
-			return tr
+	} else if !config.Get().ShowUnairedEpisodes && !show.IsSeasonAired(season.Season) {
+		count = 0
+		if show.LastEpisodeToAir != nil && show.LastEpisodeToAir.SeasonNumber == season.Season {
+			count = show.LastEpisodeToAir.EpisodeNumber
 		}
 	}
-
-	return nil
+	for i := range count {
+		numbers = append(numbers, i+1)
+	}
+	return numbers
 }
 
 // CountWatchedEpisodesNumber returns number of watched episodes
 func (season *Season) CountWatchedEpisodesNumber(show *Show) (watchedEpisodes int) {
-	c := config.Get()
-	if !c.ShowSeasonsSpecials && season.Season <= 0 {
-		return
+	numbers := season.countedEpisodes(show)
+	if len(numbers) > 0 && playcount.GetWatchedSeasonByTMDB(show.ID, season.Season) {
+		return len(numbers)
 	}
-	if show == nil {
-		return
-	}
-
-	if playcount.GetWatchedSeasonByTMDB(show.ID, season.Season) {
-		return season.EpisodeCount
-	}
-
-	if show.IsSeasonAired(season.Season) || c.ShowUnairedEpisodes {
-		for i := 1; i <= season.EpisodeCount; i++ {
-			if playcount.GetWatchedEpisodeByTMDB(show.ID, season.Season, i) {
-				watchedEpisodes++
-			}
-		}
-	} else if show.LastEpisodeToAir != nil && show.LastEpisodeToAir.SeasonNumber == season.Season {
-		for i := 1; i <= show.LastEpisodeToAir.EpisodeNumber; i++ {
-			if playcount.GetWatchedEpisodeByTMDB(show.ID, season.Season, i) {
-				watchedEpisodes++
-			}
-		}
-	} else {
-		s := show.EnsureSeason(season.Season)
-		if s == nil || s.Episodes == nil {
-			return
-		}
-
-		for _, episode := range s.Episodes {
-			if episode == nil {
-				continue
-			} else if !c.ShowUnairedEpisodes {
-				if episode.AirDate == "" {
-					continue
-				}
-				if _, isAired := util.AirDateWithAiredCheck(episode.AirDate, time.DateOnly, c.ShowEpisodesOnReleaseDay); !isAired {
-					continue
-				}
-			}
-
-			if playcount.GetWatchedEpisodeByTMDB(show.ID, episode.SeasonNumber, episode.EpisodeNumber) {
-				watchedEpisodes++
-			}
+	for _, number := range numbers {
+		if playcount.GetWatchedEpisodeByTMDB(show.ID, season.Season, number) {
+			watchedEpisodes++
 		}
 	}
 	return
 }
 
 // CountEpisodesNumber returns number of episodes
-func (season *Season) CountEpisodesNumber(show *Show) (episodes int) {
-	c := config.Get()
-	if !c.ShowSeasonsSpecials && season.Season <= 0 {
-		return
-	}
-	if show == nil {
-		return
-	}
-
-	if show.IsSeasonAired(season.Season) || c.ShowUnairedEpisodes {
-		return season.EpisodeCount
-	} else if show.LastEpisodeToAir != nil && show.LastEpisodeToAir.SeasonNumber == season.Season {
-		return show.LastEpisodeToAir.EpisodeNumber
-	} else {
-		s := show.EnsureSeason(season.Season)
-		if s == nil || s.Episodes == nil {
-			return season.EpisodeCount
-		}
-
-		for _, episode := range s.Episodes {
-			if episode == nil {
-				continue
-			} else if !c.ShowUnairedEpisodes {
-				if episode.AirDate == "" {
-					continue
-				}
-				if _, isAired := util.AirDateWithAiredCheck(episode.AirDate, time.DateOnly, c.ShowEpisodesOnReleaseDay); !isAired {
-					continue
-				}
-			}
-
-			episodes++
-		}
-		return
-	}
+func (season *Season) CountEpisodesNumber(show *Show) int {
+	return len(season.countedEpisodes(show))
 }
 
 // HasEpisode checks if episode with specific number is available in the episodes list
@@ -502,7 +362,7 @@ func GetShowSeasonEpisode(showID, seasonNumber, episodeNumber int, language stri
 		return nil, nil, nil, errors.New("Unable to find show")
 	}
 
-	season := GetSeason(showID, seasonNumber, language, len(show.Seasons), true)
+	season := GetSeason(showID, seasonNumber, language, true)
 	if season == nil {
 		return nil, nil, nil, errors.New("Unable to find season")
 	}

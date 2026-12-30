@@ -276,15 +276,15 @@ func AdvancedSearchResults(mediaType string) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		defer perf.ScopeTimer()()
 
-		page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
 		filters := ctx.Request.URL.Query()
-		language, perPage := config.Get().Language, config.Get().ResultsPerPage
 		if mediaType == "movies" {
-			movies, total := tmdb.FindMovies(filters, language, page, perPage)
-			renderMovies(ctx, movies, page, total, false)
+			showMovies(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Movie, int) {
+				return tmdb.FindMovies(filters, language, page, perPage, opts...)
+			})
 		} else {
-			shows, total := tmdb.FindShows(filters, language, page, perPage)
-			renderShows(ctx, shows, page, total, false)
+			showShows(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Show, int) {
+				return tmdb.FindShows(filters, language, page, perPage, opts...)
+			})
 		}
 	}
 }

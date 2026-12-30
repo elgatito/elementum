@@ -7,9 +7,7 @@ import (
 	"strconv"
 
 	"github.com/elgatito/elementum/cache"
-	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/util/reqapi"
-	"github.com/elgatito/elementum/xbmc"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/jmcvetta/napping"
@@ -17,6 +15,7 @@ import (
 
 //go:generate go tool msgp -o msgp.go -io=false -tests=false
 //msgp:tag json
+//msgp:ignore Art
 
 const (
 	// ClientID ...
@@ -89,9 +88,18 @@ func GetHeader() http.Header {
 	}
 }
 
-// GetMovie ...
-func GetMovie(tmdbID int) (movie *Movie) {
-	if tmdbID == 0 {
+// GetMovie returns the images of a movie, nil when fanart.tv has none.
+func GetMovie(tmdbID int) *Movie {
+	return get[Movie]("movies", tmdbID, "movie fanart")
+}
+
+// GetShow returns the images of a show, nil when fanart.tv has none.
+func GetShow(tvdbID int) *Show {
+	return get[Show]("tv", tvdbID, "show fanart")
+}
+
+func get[T any](kind string, id int, description string) (result *T) {
+	if id == 0 {
 		return nil
 	}
 
@@ -99,374 +107,94 @@ func GetMovie(tmdbID int) (movie *Movie) {
 
 	req := reqapi.Request{
 		API:         reqapi.FanartAPI,
-		URL:         fmt.Sprintf("/movies/%d", tmdbID),
+		URL:         fmt.Sprintf("/%s/%d", kind, id),
 		Header:      GetHeader(),
 		Params:      napping.Params{}.AsUrlValues(),
-		Result:      &movie,
-		Description: "movie fanart",
+		Result:      &result,
+		Description: description,
 
 		Cache:       true,
 		CacheExpire: cache.CacheExpireLong,
+		CacheStale:  cache.CacheStaleKeep,
+		AllowStale:  true,
 	}
 
 	req.Do()
 	return
 }
 
-// GetShow ...
-func GetShow(tvdbID int) (show *Show) {
-	if tvdbID == 0 {
-		return nil
+// Art is the images of a title by their kind, the better lists first and each of them by its likes.
+type Art struct {
+	Poster, Banner, Background, ClearArt, ClearLogo, Landscape, DiscArt []*Image
+}
+
+// Art returns the images of the movie.
+func (fa *Movie) Art() (art Art) {
+	if fa == nil {
+		return
 	}
-
-	defer perf.ScopeTimer()()
-
-	req := reqapi.Request{
-		API:         reqapi.FanartAPI,
-		URL:         fmt.Sprintf("/tv/%d", tvdbID),
-		Header:      GetHeader(),
-		Params:      napping.Params{}.AsUrlValues(),
-		Result:      &show,
-		Description: "show fanart",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
+	for _, disc := range fa.MovieDisc {
+		if disc != nil {
+			art.DiscArt = append(art.DiscArt, &disc.Image)
+		}
 	}
-
-	req.Do()
+	art.Poster = fa.MoviePoster
+	art.Banner = fa.MovieBanner
+	art.Background = fa.MovieBackground
+	art.ClearArt = slices.Concat(fa.HDMovieClearArt, fa.MovieClearArt)
+	art.ClearLogo = slices.Concat(fa.HDMovieLogo, fa.MovieLogo)
+	art.Landscape = fa.MovieThumb
 	return
 }
 
-// GetMultipleImage returns multiple images in a list
-func GetMultipleImage(old string, lists ...[]*Image) []string {
-	if len(lists) == 0 {
-		return []string{old}
+// Art returns the images of the show itself.
+func (fa *Show) Art() (art Art) {
+	if fa == nil {
+		return
 	}
+	return Art{
+		Poster:     images(fa.TVPoster),
+		Banner:     images(fa.TVBanner),
+		Background: images(fa.ShowBackground),
+		ClearArt:   images(fa.HDClearArt, fa.ClearArt),
+		ClearLogo:  images(fa.HdtvLogo, fa.ClearLogo),
+		Landscape:  images(fa.TVThumb),
+	}
+}
 
-	res := []string{}
-	language := config.Get().Language
-	secondLanguage := config.Get().SecondLanguage
+// SeasonArt returns only the images made for the season.
+func (fa *Show) SeasonArt(season int) (art Art) {
+	if fa == nil {
+		return
+	}
+	other := func(i *ShowImage) bool { return i == nil || i.Season != strconv.Itoa(season) }
+	return Art{
+		Poster:    images(slices.DeleteFunc(slices.Clone(fa.SeasonPoster), other)),
+		Banner:    images(slices.DeleteFunc(slices.Clone(fa.SeasonBanner), other)),
+		Landscape: images(slices.DeleteFunc(slices.Clone(fa.SeasonThumb), other)),
+	}
+}
 
-	for _, l := range lists {
-		for _, i := range l {
-			if i == nil {
-				continue
-			}
-
-			if i.Lang == language && !contains(res, i.URL) {
-				res = append(res, i.URL)
-			}
-			if i.Lang == secondLanguage || i.Lang == "" {
-				if !contains(res, i.URL) {
-					res = append(res, i.URL)
-				}
+func images(lists ...[]*ShowImage) (res []*Image) {
+	for _, list := range lists {
+		for _, i := range list {
+			if i != nil {
+				res = append(res, &i.Image)
 			}
 		}
 	}
-
-	if len(res) > 0 {
-		return res
-	}
-	return []string{old}
+	return
 }
 
-// GetBestImage returns best image from multiple lists,
-// according to the lang setting. Taking order of lists into account.
-func GetBestImage(old string, lists ...[]*Image) string {
-	if len(lists) == 0 {
+// Language is the ISO 639-1 language of the image, empty for one without text.
+func (i *Image) Language() string {
+	switch i.Lang {
+	case "00", "xx":
 		return ""
+	case "cz":
+		return "cs"
+	case "ua":
+		return "uk"
 	}
-
-	language := config.Get().Language
-	secondLanguage := config.Get().SecondLanguage
-
-	for _, l := range lists {
-		bestLikes := 0
-		bestItem := ""
-
-		for _, i := range l {
-			if i == nil {
-				continue
-			}
-
-			if i.Lang == language {
-				return i.URL
-			}
-			if i.Lang == secondLanguage || i.Lang == "" {
-				if likes := likeConvert(i.Likes); likes > bestLikes {
-					bestItem = i.URL
-					bestLikes = likes
-				}
-			}
-		}
-
-		if bestLikes > 0 {
-			return bestItem
-		}
-	}
-
-	return old
-}
-
-// GetMultipleShowImage returns multiple images in a list
-func GetMultipleShowImage(season, old string, lists ...[]*ShowImage) []string {
-	if len(lists) == 0 {
-		return []string{old}
-	}
-
-	res := []string{}
-	language := config.Get().Language
-	secondLanguage := config.Get().SecondLanguage
-
-	for _, l := range lists {
-		for _, i := range l {
-			if i == nil {
-				continue
-			}
-
-			if season == "" || i.Season == season {
-				if i.Lang == language && !contains(res, i.URL) {
-					res = append(res, i.URL)
-				}
-				if i.Lang == secondLanguage || i.Lang == "" {
-					if !contains(res, i.URL) {
-						res = append(res, i.URL)
-					}
-				}
-			}
-		}
-
-		if len(res) > 0 {
-			return res
-		}
-
-		for _, i := range l {
-			if i == nil {
-				continue
-			}
-
-			if season == "" || i.Season == "0" || i.Season == "" {
-				if i.Lang == language && !contains(res, i.URL) {
-					res = append(res, i.URL)
-				}
-				if i.Lang == secondLanguage || i.Lang == "" {
-					if !contains(res, i.URL) {
-						res = append(res, i.URL)
-					}
-				}
-			}
-		}
-	}
-
-	if len(res) > 0 {
-		return res
-	}
-	return []string{old}
-}
-
-// GetBestShowImage returns best image from multiple lists,
-// according to the lang setting. Taking order of lists into account.
-func GetBestShowImage(season string, isStrict bool, old string, lists ...[]*ShowImage) string {
-	if len(lists) == 0 {
-		return ""
-	}
-
-	idx := 0
-	language := config.Get().Language
-	secondLanguage := config.Get().SecondLanguage
-
-	for _, l := range lists {
-		idx++
-
-		bestLikes := 0
-		bestItem := ""
-
-		for _, i := range l {
-			if i == nil {
-				continue
-			}
-
-			if season == "" || i.Season == season {
-				if i.Lang == language {
-					return i.URL
-				}
-				if i.Lang == secondLanguage || i.Lang == "" {
-					if likes := likeConvert(i.Likes); likes > bestLikes {
-						bestItem = i.URL
-						bestLikes = likes
-					}
-				}
-			}
-		}
-
-		if bestLikes > 0 {
-			return bestItem
-		}
-
-		for _, i := range l {
-			if i == nil {
-				continue
-			}
-
-			// Take item with season=0 only if this is not a strict mode,
-			//    which means first array is season dedicated, and 0 means special.
-			if season == "" || (i.Season == "0" && (!isStrict || idx > 1)) || i.Season == "" {
-				if i.Lang == language {
-					return i.URL
-				}
-				if i.Lang == secondLanguage || i.Lang == "" {
-					if likes := likeConvert(i.Likes); likes > bestLikes {
-						bestItem = i.URL
-						bestLikes = likes
-					}
-				}
-			}
-		}
-
-		if bestLikes > 0 {
-			return bestItem
-		}
-	}
-
-	return old
-}
-
-// ToListItemArt ...
-func (fa *Movie) ToListItemArt(old *xbmc.ListItemArt) *xbmc.ListItemArt {
-	if old == nil {
-		old = &xbmc.ListItemArt{}
-	}
-
-	availableArtworks := &xbmc.Artworks{
-		Poster:    GetMultipleImage(old.Poster, fa.MoviePoster),
-		Banner:    GetMultipleImage(old.Banner, fa.MovieBanner),
-		FanArt:    GetMultipleImage(old.FanArt, fa.MovieBackground),
-		ClearArt:  GetMultipleImage(old.ClearArt, fa.HDMovieClearArt, fa.MovieClearArt),
-		ClearLogo: GetMultipleImage(old.ClearLogo, fa.HDMovieLogo, fa.MovieLogo),
-		Landscape: GetMultipleImage(old.Landscape, fa.MovieThumb),
-		KeyArt:    GetMultipleImage(old.KeyArt, fa.MovieBackground),
-		DiscArt:   GetMultipleImage(old.DiscArt, disksToImages(fa.MovieDisc)),
-	}
-	return &xbmc.ListItemArt{
-		Poster:            GetBestImage(old.Poster, fa.MoviePoster),
-		Thumbnail:         old.Thumbnail,
-		Banner:            GetBestImage(old.Banner, fa.MovieBanner),
-		FanArt:            GetBestImage(old.FanArt, fa.MovieBackground),
-		FanArts:           GetMultipleImage(old.FanArt, fa.MovieBackground),
-		ClearArt:          GetBestImage(old.ClearArt, fa.HDMovieClearArt, fa.MovieClearArt),
-		ClearLogo:         GetBestImage(old.ClearLogo, fa.HDMovieLogo, fa.MovieLogo),
-		Landscape:         GetBestImage(old.Landscape, fa.MovieThumb),
-		KeyArt:            GetBestImage(old.KeyArt, fa.MovieBackground),
-		DiscArt:           GetBestImage(old.DiscArt, disksToImages(fa.MovieDisc)),
-		AvailableArtworks: availableArtworks,
-	}
-}
-
-// ToListItemArt ...
-func (fa *Show) ToListItemArt(old *xbmc.ListItemArt) *xbmc.ListItemArt {
-	if old == nil {
-		old = &xbmc.ListItemArt{}
-	}
-
-	availableArtworks := &xbmc.Artworks{
-		Poster:    GetMultipleShowImage("", old.Poster, fa.TVPoster),
-		Banner:    GetMultipleShowImage("", old.Banner, fa.TVBanner),
-		FanArt:    GetMultipleShowImage("", old.FanArt, fa.ShowBackground),
-		ClearArt:  GetMultipleShowImage("", old.ClearArt, fa.HDClearArt, fa.ClearArt),
-		ClearLogo: GetMultipleShowImage("", old.ClearLogo, fa.HdtvLogo, fa.ClearLogo),
-		Landscape: GetMultipleShowImage("", old.Landscape, fa.TVThumb),
-		KeyArt:    GetMultipleShowImage("", old.KeyArt, fa.ShowBackground),
-	}
-	return &xbmc.ListItemArt{
-		TvShowPoster:      GetBestShowImage("", false, old.Poster, fa.TVPoster),
-		Poster:            GetBestShowImage("", false, old.Poster, fa.TVPoster),
-		Thumbnail:         old.Thumbnail,
-		Banner:            GetBestShowImage("", false, old.Banner, fa.TVBanner),
-		FanArt:            GetBestShowImage("", false, old.FanArt, fa.ShowBackground),
-		FanArts:           GetMultipleShowImage("", old.FanArt, fa.ShowBackground),
-		ClearArt:          GetBestShowImage("", false, old.ClearArt, fa.HDClearArt, fa.ClearArt),
-		ClearLogo:         GetBestShowImage("", false, old.ClearLogo, fa.HdtvLogo, fa.ClearLogo),
-		Landscape:         GetBestShowImage("", false, old.Landscape, fa.TVThumb),
-		KeyArt:            GetBestShowImage("", false, old.KeyArt, fa.ShowBackground),
-		AvailableArtworks: availableArtworks,
-	}
-}
-
-// ToSeasonListItemArt ...
-func (fa *Show) ToSeasonListItemArt(season int, old *xbmc.ListItemArt) *xbmc.ListItemArt {
-	s := strconv.Itoa(season)
-	if old == nil {
-		old = &xbmc.ListItemArt{}
-	}
-
-	availableArtworks := &xbmc.Artworks{
-		Poster:    GetMultipleShowImage(s, old.Poster, fa.SeasonPoster, fa.TVPoster),
-		Banner:    GetMultipleShowImage(s, old.Banner, fa.SeasonBanner, fa.TVBanner),
-		FanArt:    GetMultipleShowImage(s, old.FanArt, fa.ShowBackground),
-		ClearArt:  GetMultipleShowImage(s, old.ClearArt, fa.HDClearArt, fa.ClearArt),
-		ClearLogo: GetMultipleShowImage(s, old.ClearLogo, fa.HdtvLogo, fa.ClearLogo),
-		Landscape: GetMultipleShowImage(s, old.Landscape, fa.SeasonThumb, fa.TVThumb),
-		KeyArt:    GetMultipleShowImage(s, old.KeyArt, fa.ShowBackground),
-	}
-	return &xbmc.ListItemArt{
-		TvShowPoster:      GetBestShowImage("", true, old.Poster, fa.SeasonPoster, fa.TVPoster),
-		Poster:            GetBestShowImage(s, true, old.Poster, fa.SeasonPoster, fa.TVPoster),
-		Thumbnail:         old.Thumbnail,
-		Banner:            GetBestShowImage(s, true, old.Banner, fa.SeasonBanner, fa.TVBanner),
-		FanArt:            GetBestShowImage(s, false, old.FanArt, fa.ShowBackground),
-		FanArts:           GetMultipleShowImage(s, old.FanArt, fa.ShowBackground),
-		ClearArt:          GetBestShowImage(s, false, old.ClearArt, fa.HDClearArt, fa.ClearArt),
-		ClearLogo:         GetBestShowImage(s, false, old.ClearLogo, fa.HdtvLogo, fa.ClearLogo),
-		Landscape:         GetBestShowImage(s, true, old.Landscape, fa.SeasonThumb, fa.TVThumb),
-		KeyArt:            GetBestShowImage(s, false, old.KeyArt, fa.ShowBackground),
-		AvailableArtworks: availableArtworks,
-	}
-}
-
-// ToEpisodeListItemArt ...
-func (fa *Show) ToEpisodeListItemArt(season int, old *xbmc.ListItemArt) *xbmc.ListItemArt {
-	s := strconv.Itoa(season)
-	if old == nil {
-		old = &xbmc.ListItemArt{}
-	}
-
-	availableArtworks := &xbmc.Artworks{
-		Poster:    GetMultipleShowImage(s, old.Poster, fa.SeasonPoster, fa.TVPoster),
-		Banner:    GetMultipleShowImage(s, old.Banner, fa.SeasonBanner, fa.TVBanner),
-		FanArt:    GetMultipleShowImage(s, old.FanArt, fa.ShowBackground),
-		ClearArt:  GetMultipleShowImage(s, old.ClearArt, fa.HDClearArt, fa.ClearArt),
-		ClearLogo: GetMultipleShowImage(s, old.ClearLogo, fa.HdtvLogo, fa.ClearLogo),
-		Landscape: GetMultipleShowImage(s, old.Landscape, fa.SeasonThumb, fa.TVThumb),
-		KeyArt:    GetMultipleShowImage(s, old.KeyArt, fa.ShowBackground),
-	}
-	return &xbmc.ListItemArt{
-		TvShowPoster:      GetBestShowImage("", true, old.Poster, fa.SeasonPoster, fa.TVPoster),
-		Poster:            GetBestShowImage(s, true, old.Poster, fa.SeasonPoster, fa.TVPoster),
-		Thumbnail:         old.Thumbnail,
-		Banner:            GetBestShowImage(s, true, old.Banner, fa.SeasonBanner, fa.TVBanner),
-		FanArt:            GetBestShowImage(s, false, old.FanArt, fa.ShowBackground),
-		FanArts:           GetMultipleShowImage(s, old.FanArt, fa.ShowBackground),
-		ClearArt:          GetBestShowImage(s, false, old.ClearArt, fa.HDClearArt, fa.ClearArt),
-		ClearLogo:         GetBestShowImage(s, false, old.ClearLogo, fa.HdtvLogo, fa.ClearLogo),
-		Landscape:         GetBestShowImage(s, true, old.Landscape, fa.SeasonThumb, fa.TVThumb),
-		KeyArt:            GetBestShowImage(s, false, old.KeyArt, fa.ShowBackground),
-		AvailableArtworks: availableArtworks,
-	}
-}
-
-func likeConvert(likes string) int {
-	i, _ := strconv.Atoi(likes)
-	return i
-}
-
-func contains(slice []string, val string) bool {
-	return slices.Contains(slice, val)
-}
-
-func disksToImages(disks []*Disk) []*Image {
-	images := make([]*Image, len(disks))
-	for i, disk := range disks {
-		images[i] = &disk.Image
-	}
-	return images
+	return i.Lang
 }

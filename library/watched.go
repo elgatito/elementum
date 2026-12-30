@@ -37,7 +37,7 @@ func SetWatched(item tracker.Item, watched bool) error {
 		if season == nil {
 			continue
 		}
-		s := tmdb.GetSeason(item.IDs.TMDB, season.Season, config.Get().Language, 0, false)
+		s := tmdb.GetSeason(item.IDs.TMDB, season.Season, config.Get().Language, false)
 		if s == nil || s.ID == 0 {
 			return ErrWatchedMetadata
 		}
@@ -138,7 +138,7 @@ func KodiWatchedSetter(item tracker.Item) func(h *xbmc.XBMCHost, playcount int) 
 			// As in SetWatched, a season or a show marks only what is aired
 			if pc > 0 && item.Type != tracker.EpisodeType {
 				if _, ok := seasons[e.Season]; !ok {
-					seasons[e.Season] = tmdb.GetSeason(item.IDs.TMDB, e.Season, config.Get().Language, 0, false)
+					seasons[e.Season] = tmdb.GetSeason(item.IDs.TMDB, e.Season, config.Get().Language, false)
 				}
 				if s := seasons[e.Season]; s != nil {
 					if episode := s.GetEpisode(e.Episode); episode != nil && !isAired(episode) {

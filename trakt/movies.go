@@ -45,7 +45,7 @@ func ListItemsMovies(user, listID string) ([]*Movie, error) {
 }
 
 // IMDBTop250 lists IMDb's Top 250 movies by rank, from the Trakt list that follows it. The total is negative when it failed.
-func IMDBTop250(language string, page, perPage int) (tmdb.Movies, int) {
+func IMDBTop250(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Movie, int) {
 	defer perf.ScopeTimer()()
 
 	var list []*ListItem
@@ -73,7 +73,7 @@ func IMDBTop250(language string, page, perPage int) (tmdb.Movies, int) {
 			ids = append(ids, m.IDs.TMDB)
 		}
 	}
-	return tmdb.GetMovies(ids, language), getPagination(req.ResponseHeader).ItemCount
+	return tmdb.MoviesByID(ids, language, opts...), getPagination(req.ResponseHeader).ItemCount
 }
 
 // CalendarMovies reads a page of a movie calendar, and the length of the calendar.
@@ -109,7 +109,7 @@ func (movie *Movie) ToListItem() (item *xbmc.ListItem) {
 
 	var tmdbMovie *tmdb.Movie
 	if movie.IDs.TMDB != 0 {
-		if tmdbMovie = tmdb.ListedMovie(movie.IDs.TMDB, config.Get().Language); tmdbMovie != nil {
+		if tmdbMovie = tmdb.ListedMovieWithArt(movie.IDs.TMDB, config.Get().Language); tmdbMovie != nil {
 			if !config.Get().ForceUseTrakt {
 				item = tmdbMovie.ToListItem()
 			}

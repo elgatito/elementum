@@ -95,6 +95,17 @@ func (r *RateLimiter) Try() (ok bool, remaining time.Duration) {
 	return true, 0
 }
 
+// HalfUsed tells work that can wait to leave the rest of the calls for what is needed now.
+func (r *RateLimiter) HalfUsed() bool {
+	r.mtx.Lock()
+	defer r.mtx.Unlock()
+	used := 0
+	for e := r.times.Back(); e != nil && time.Since(e.Value.(time.Time)) < r.interval; e = e.Prev() {
+		used++
+	}
+	return used*2 >= r.limit
+}
+
 // CoolDown is checking HTTP headers if we need to wait
 func (r *RateLimiter) CoolDown(headers http.Header) {
 	if len(headers) == 0 {

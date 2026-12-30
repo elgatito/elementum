@@ -209,7 +209,7 @@ func assignedItem(b *TorrentItem) (id int, item database.BTItem) {
 		}
 		return
 	case b.Episode == nil:
-		if s := tmdb.GetSeason(b.TmdbId, *b.Season, lang, 0, false); s != nil {
+		if s := tmdb.GetSeason(b.TmdbId, *b.Season, lang, false); s != nil {
 			id = s.ID
 		}
 	default:

@@ -23,6 +23,8 @@ import (
 	"github.com/anacrolix/sync"
 	"github.com/jmcvetta/napping"
 	"github.com/op/go-logging"
+	"golang.org/x/text/cases"
+	xlanguage "golang.org/x/text/language"
 )
 
 const (
@@ -163,6 +165,138 @@ func getMany[T any](ids []int, fetch func(int) *T) []*T {
 	wg.Wait()
 	return items
 }
+
+// details gets a movie, show, season or episode with all that its list item shows. stale allows an expired one, which
+// is then refreshed in the background.
+func details[T any](path, description, language, extra string, stale bool) (result *T) {
+	languages := GetUserLanguages(language)
+	req := reqapi.Request{
+		API: reqapi.TMDBAPI,
+		URL: path,
+		Params: napping.Params{
+			"api_key":                apiKey,
+			"append_to_response":     "credits,images,videos,translations,external_ids" + extra,
+			"include_image_language": languages,
+			"include_video_language": languages,
+			"language":               language,
+		}.AsUrlValues(),
+		Result:      &result,
+		Description: description,
+
+		Cache:       true,
+		CacheExpire: cache.CacheExpireLong,
+		CacheStale:  cache.CacheStaleKeep,
+		AllowStale:  stale,
+	}
+
+	req.Do()
+	return result
+}
+
+// parsePopularity reads a number TMDB sometimes sends as a string.
+func parsePopularity(raw any) float64 {
+	switch t := raw.(type) {
+	case string:
+		popularity, _ := strconv.ParseFloat(t, 64)
+		return popularity
+	case float64:
+		return t
+	}
+	return 0
+}
+
+// searchIDs returns ids of the movies ("movie") or shows ("tv") found by the text and how many there are in total.
+func searchIDs(kind, query, language string, page int) (ids []int, total int) {
+	var results EntityList
+	req := reqapi.Request{
+		API: reqapi.TMDBAPI,
+		URL: "/search/" + kind,
+		Params: napping.Params{
+			"api_key":       apiKey,
+			"query":         query,
+			"page":          strconv.Itoa(page),
+			"language":      language,
+			"include_adult": "false",
+		}.AsUrlValues(),
+		Result:      &results,
+		Description: "search " + kind,
+	}
+
+	if err := req.Do(); err != nil {
+		return nil, 0
+	}
+	for _, e := range results.Results {
+		ids = append(ids, e.ID)
+	}
+	return ids, results.TotalResults
+}
+
+// getGenres returns the genres of movies ("movie") or shows ("tv") by name.
+func getGenres(kind, language string) []*Genre {
+	defer perf.ScopeTimer()()
+
+	genres := GenreList{}
+	// Some languages TMDB has, like Catalan, come with empty names
+	for _, l := range []string{language, "en-US"} {
+		req := reqapi.Request{
+			API: reqapi.TMDBAPI,
+			URL: "/genre/" + kind + "/list",
+			Params: napping.Params{
+				"api_key":  apiKey,
+				"language": l,
+			}.AsUrlValues(),
+			Result:      &genres,
+			Description: kind + " genres",
+
+			Cache:       true,
+			CacheExpire: cache.CacheExpireLong,
+			CacheStale:  cache.CacheStaleKeep,
+			AllowStale:  true,
+		}
+		if err := req.Do(); err != nil {
+			return genres.Genres
+		}
+		if len(genres.Genres) == 0 || genres.Genres[0].Name != "" {
+			break
+		}
+	}
+
+	for _, i := range genres.Genres {
+		i.Name = cases.Title(xlanguage.Make(language), cases.NoLower).String(i.Name)
+	}
+	slices.SortFunc(genres.Genres, func(a, b *Genre) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return genres.Genres
+}
+
+// narrow adds the chosen genre, country or language to the parameters of a discover request.
+func (f DiscoverFilters) narrow(params napping.Params, countryParam string) napping.Params {
+	switch {
+	case f.Genre != "":
+		params["with_genres"] = f.Genre
+	case f.Country != "":
+		params[countryParam] = f.Country
+	case f.Language != "":
+		params["with_original_language"] = f.Language
+	}
+	return params
+}
+
+// names returns the names of the genres, countries, companies and so on.
+func names[T any](entries []*T, name func(*T) string) []string {
+	res := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e != nil {
+			res = append(res, name(e))
+		}
+	}
+	return res
+}
+
+func idName(e *IDName) string       { return e.Name }
+func logoName(e *IDNameLogo) string { return e.Name }
+func countryName(e *Country) string { return e.Name }
 
 // Find ...
 func Find(externalID string, externalSource string) *FindResult {
@@ -371,116 +505,6 @@ func GetImageQualities() (imageQualities ImageQualityBundle) {
 	}
 }
 
-// GetLocalizedImages returns localized image, all images, images with text and images without text, so those can be used to set Kodi Arts
-// To find localized image we use: user's language -> second language -> English.
-func GetLocalizedImages(images []*Image, imageQuality ImageQualityIdentifier) (localizedImage string, allImages []string, imagesWithText []string, imagesWithoutText []string) {
-	foundLanguageSpecificImage := false
-	imagesWithSecondLanguageText := make([]string, 0)
-	for _, image := range images {
-		if strings.HasSuffix(image.FilePath, ".svg") { //Kodi does not support svg images
-			continue
-		}
-
-		imageURL := ImageURL(image.FilePath, imageQuality)
-		allImages = append(allImages, imageURL)
-
-		if image.Iso639_1 == "" {
-			imagesWithoutText = append(imagesWithoutText, imageURL)
-		} else {
-			imagesWithText = append(imagesWithText, imageURL)
-			if image.Iso639_1 == config.Get().SecondLanguage {
-				imagesWithSecondLanguageText = append(imagesWithSecondLanguageText, imageURL)
-			}
-		}
-
-		// Try find localized image
-		if !foundLanguageSpecificImage && image.Iso639_1 == config.Get().Language {
-			localizedImage = imageURL
-			foundLanguageSpecificImage = true // we take first image, it has top rating
-		}
-	}
-	// If there is no localized image - try to use SecondLanguage, then English (since
-	// we always get SecondLanguage and English images as backup)
-	if !foundLanguageSpecificImage {
-		if len(imagesWithSecondLanguageText) > 0 {
-			localizedImage = imagesWithSecondLanguageText[0]
-		} else if len(imagesWithText) > 0 { // this list will have only English images
-			localizedImage = imagesWithText[0]
-		}
-	}
-
-	return
-}
-
-func SetLocalizedArt(video *Entity, item *xbmc.ListItem) {
-	if video.Images != nil {
-		imageQualities := GetImageQualities()
-
-		localizedBackdrop, _, backdropsWithText, _ := GetLocalizedImages(video.Images.Backdrops, imageQualities.Landscape)
-		// Landscape should be with text
-		if localizedBackdrop != "" { // We set Landscape only if there is a localized backdrop with text
-			item.Art.Landscape = localizedBackdrop // otherwise we let skin construct Landscape
-		}
-		// Do not assign empty list since fallback Art could have been be set in parent (e.g. season and show)
-		if len(backdropsWithText) > 0 {
-			item.Art.AvailableArtworks.Landscape = backdropsWithText
-		}
-
-		_, _, _, backdropsWithoutText := GetLocalizedImages(video.Images.Backdrops, imageQualities.FanArt)
-		// FanArt should be without text and it is already set by default, so set only AvailableArtworks
-		if len(backdropsWithoutText) > 0 {
-			item.Art.FanArts = backdropsWithoutText
-			item.Art.AvailableArtworks.FanArt = backdropsWithoutText
-		}
-
-		localizedPoster, allPosters, _, _ := GetLocalizedImages(video.Images.Posters, imageQualities.Poster)
-		// for Poster: user's language -> second language -> English -> original language (will be automatically provided by API as a fallback)
-		if localizedPoster != "" {
-			item.Art.Poster = localizedPoster
-		}
-		if len(allPosters) > 0 {
-			item.Art.AvailableArtworks.Poster = allPosters
-		}
-
-		localizedLogo, allLogos, _, _ := GetLocalizedImages(video.Images.Logos, imageQualities.Logo)
-		if localizedLogo != "" {
-			item.Art.ClearLogo = localizedLogo
-		}
-		if len(allLogos) > 0 {
-			item.Art.AvailableArtworks.ClearLogo = allLogos
-		}
-
-		// Thumbnail does not have localization, so set only AvailableArtworks
-		_, allStills, _, _ := GetLocalizedImages(video.Images.Stills, imageQualities.Thumbnail)
-		if len(allStills) > 0 {
-			item.Art.AvailableArtworks.Thumbnail = allStills
-		}
-	}
-}
-
-// GetUserLanguages returns list of languages to be used with include_*_language query parameters.
-// language is the requested one (Kodi passes the configured language, the API the caller's lang).
-func GetUserLanguages(language string) (languagesList string) {
-	// TMDB image languages are ISO 639-1, drop a region like in "de-DE" or "de_DE"
-	language, _, _ = strings.Cut(strings.ReplaceAll(language, "_", "-"), "-")
-	if language == "" {
-		language = config.Get().Language
-	}
-	languagesList = language
-	// Add second language as fallback
-	if s := config.Get().SecondLanguage; s != "" && s != language {
-		languagesList = fmt.Sprintf("%s,%s", languagesList, s)
-	}
-	// Add English as fallback
-	if language != "en" && config.Get().SecondLanguage != "en" {
-		languagesList = fmt.Sprintf("%s,en", languagesList)
-	}
-	// Always add "no text" images
-	languagesList = fmt.Sprintf("%s,null", languagesList)
-
-	return
-}
-
 func SetTrailer(entity *Entity, item *xbmc.ListItem) {
 	if entity.Videos != nil {
 		for _, trailer := range entity.Videos.Videos {
@@ -500,6 +524,9 @@ type ListOption int
 // requested language are filled from the same list page in en-US (one more cached request per page). This is best-effort: search pages can rank differently in en-US,
 // so some overviews may stay empty.
 const Lite ListOption = 1
+
+// OnlyIDs is for loading the items later: they have what the list gives, without genres and with nothing filled in.
+const OnlyIDs ListOption = 2
 
 // liteGenres returns the genre names by id when opts has Lite, else nil.
 func liteGenres(opts []ListOption, fetch func() []*Genre) map[int]string {
@@ -645,7 +672,7 @@ func listEntities[T any](endpoint string, params napping.Params, page int, perPa
 					continue
 				}
 
-				if genres != nil {
+				if genres != nil || slices.Contains(opts, OnlyIDs) {
 					items[rindex] = lite(entity, genres)
 					wgItems.Done()
 					continue

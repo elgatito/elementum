@@ -2401,9 +2401,9 @@ func (z *IDNameLogo) Msgsize() (s int) {
 // MarshalMsg implements msgp.Marshaler
 func (z *Image) MarshalMsg(b []byte) (o []byte, err error) {
 	o = msgp.Require(b, z.Msgsize())
-	// map header, size 4
+	// map header, size 5
 	// string "file_path"
-	o = append(o, 0x84, 0xa9, 0x66, 0x69, 0x6c, 0x65, 0x5f, 0x70, 0x61, 0x74, 0x68)
+	o = append(o, 0x85, 0xa9, 0x66, 0x69, 0x6c, 0x65, 0x5f, 0x70, 0x61, 0x74, 0x68)
 	o = msgp.AppendString(o, z.FilePath)
 	// string "height"
 	o = append(o, 0xa6, 0x68, 0x65, 0x69, 0x67, 0x68, 0x74)
@@ -2411,6 +2411,9 @@ func (z *Image) MarshalMsg(b []byte) (o []byte, err error) {
 	// string "iso_639_1"
 	o = append(o, 0xa9, 0x69, 0x73, 0x6f, 0x5f, 0x36, 0x33, 0x39, 0x5f, 0x31)
 	o = msgp.AppendString(o, z.Iso639_1)
+	// string "iso_3166_1"
+	o = append(o, 0xaa, 0x69, 0x73, 0x6f, 0x5f, 0x33, 0x31, 0x36, 0x36, 0x5f, 0x31)
+	o = msgp.AppendString(o, z.Iso3166_1)
 	// string "width"
 	o = append(o, 0xa5, 0x77, 0x69, 0x64, 0x74, 0x68)
 	o = msgp.AppendInt(o, z.Width)
@@ -2453,6 +2456,12 @@ func (z *Image) UnmarshalMsg(bts []byte) (o []byte, err error) {
 				err = msgp.WrapError(err, "Iso639_1")
 				return
 			}
+		case "iso_3166_1":
+			z.Iso3166_1, bts, err = msgp.ReadStringBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "Iso3166_1")
+				return
+			}
 		case "width":
 			z.Width, bts, err = msgp.ReadIntBytes(bts)
 			if err != nil {
@@ -2473,7 +2482,7 @@ func (z *Image) UnmarshalMsg(bts []byte) (o []byte, err error) {
 
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *Image) Msgsize() (s int) {
-	s = 1 + 10 + msgp.StringPrefixSize + len(z.FilePath) + 7 + msgp.IntSize + 10 + msgp.StringPrefixSize + len(z.Iso639_1) + 6 + msgp.IntSize
+	s = 1 + 10 + msgp.StringPrefixSize + len(z.FilePath) + 7 + msgp.IntSize + 10 + msgp.StringPrefixSize + len(z.Iso639_1) + 11 + msgp.StringPrefixSize + len(z.Iso3166_1) + 6 + msgp.IntSize
 	return
 }
 

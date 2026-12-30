@@ -322,8 +322,7 @@ func (Server) GetSeason(c *gin.Context, id TmdbIdParam, number SeasonParam, p Ge
 	if !ok {
 		return
 	}
-	// seasonsCount is unused by GetSeason, so no GetShow is needed for it.
-	s := tmdb.GetSeason(id, number, lang, 0, true)
+	s := tmdb.GetSeason(id, number, lang, true)
 	if s == nil || s.ID == 0 {
 		fail(c, tmdbNotFound)
 		return

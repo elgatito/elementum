@@ -167,7 +167,7 @@ func diagnoseSubject(xbmcHost *xbmc.XBMCHost, kind int, query string) (method, s
 	number, _ := ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30830]", Default: defaultNumber})
 	fmt.Sscanf(strings.ToUpper(number), "S%dE%d", &seasonNumber, &episodeNumber)
 
-	season := tmdb.GetSeason(show.ID, seasonNumber, language, len(show.Seasons), true)
+	season := tmdb.GetSeason(show.ID, seasonNumber, language, true)
 	if season == nil {
 		return
 	}

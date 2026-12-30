@@ -1278,7 +1278,7 @@ func (btp *Player) smartMatch(choices []*CandidateFile) {
 		if season == nil || season.EpisodeCount == 0 {
 			continue
 		}
-		tmdbSeason := tmdb.GetSeason(btp.p.ShowID, season.Season, config.Get().Language, len(show.Seasons), true)
+		tmdbSeason := tmdb.GetSeason(btp.p.ShowID, season.Season, config.Get().Language, true)
 		if tmdbSeason == nil {
 			continue
 		}
@@ -1819,7 +1819,7 @@ func getNextShowSeasonEpisode(showID, seasonNumber, episodeNumber int) (*tmdb.Sh
 		return nil, nil, nil, errors.New("Unable to find show")
 	}
 
-	season := tmdb.GetSeason(showID, seasonNumber, config.Get().Language, len(show.Seasons), true)
+	season := tmdb.GetSeason(showID, seasonNumber, config.Get().Language, true)
 	if season == nil {
 		return nil, nil, nil, errors.New("Unable to find season")
 	}

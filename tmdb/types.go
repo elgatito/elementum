@@ -182,10 +182,11 @@ type LanguageList struct {
 
 // Image ...
 type Image struct {
-	FilePath string `json:"file_path"`
-	Height   int    `json:"height"`
-	Iso639_1 string `json:"iso_639_1"`
-	Width    int    `json:"width"`
+	FilePath  string `json:"file_path"`
+	Height    int    `json:"height"`
+	Iso639_1  string `json:"iso_639_1"`
+	Iso3166_1 string `json:"iso_3166_1"`
+	Width     int    `json:"width"`
 }
 
 // Images ...

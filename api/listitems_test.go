@@ -8,10 +8,14 @@ import (
 	"github.com/elgatito/elementum/xbmc"
 )
 
-func TestPageOf(t *testing.T) {
+func setResultsPerPage(t *testing.T, n int) {
 	old := config.Get().ResultsPerPage
-	config.Get().ResultsPerPage = 2
+	config.Get().ResultsPerPage = n
 	t.Cleanup(func() { config.Get().ResultsPerPage = old })
+}
+
+func TestPageOf(t *testing.T) {
+	setResultsPerPage(t, 2)
 
 	all := []*int{new(int), new(int), new(int)}
 	for _, c := range []struct {

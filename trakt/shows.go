@@ -169,7 +169,7 @@ func (show *Show) ToListItem() (item *xbmc.ListItem) {
 
 	var tmdbShow *tmdb.Show
 	if show.IDs.TMDB != 0 {
-		if tmdbShow = tmdb.ListedShow(show.IDs.TMDB, config.Get().Language); tmdbShow != nil {
+		if tmdbShow = tmdb.ListedShowWithArt(show.IDs.TMDB, config.Get().Language); tmdbShow != nil {
 			if !config.Get().ForceUseTrakt {
 				item = tmdbShow.ToListItem()
 			}
@@ -235,28 +235,20 @@ func (show *Show) ToListItem() (item *xbmc.ListItem) {
 }
 
 // ToListItem ...
-func (episode *Episode) ToListItem(show *Show, tmdbShow *tmdb.Show) (item *xbmc.ListItem) {
+func (episode *Episode) ToListItem(show *Show) (item *xbmc.ListItem) {
 	defer perf.ScopeTimer()()
 
 	if show == nil || show.IDs == nil || episode == nil || episode.IDs == nil {
 		return nil
 	}
 
+	var tmdbShow *tmdb.Show
 	var tmdbSeason *tmdb.Season
 	var tmdbEpisode *tmdb.Episode
 	if show.IDs.TMDB != 0 {
-		if tmdbShow == nil {
-			tmdbShow = tmdb.GetShow(show.IDs.TMDB, config.Get().Language)
-		}
-
-		if tmdbShow != nil {
-			if tmdbSeason = tmdb.GetSeason(show.IDs.TMDB, episode.Season, config.Get().Language, len(tmdbShow.Seasons), false); tmdbSeason != nil {
-				if tmdbEpisode = tmdb.GetEpisode(show.IDs.TMDB, episode.Season, episode.Number, config.Get().Language); tmdbEpisode != nil {
-					if !config.Get().ForceUseTrakt {
-						item = tmdbEpisode.ToListItem(tmdbShow, tmdbSeason)
-					}
-				}
-			}
+		tmdbShow, tmdbSeason, tmdbEpisode = tmdb.ListedEpisodeWithShow(show.IDs.TMDB, episode.Season, episode.Number, config.Get().Language)
+		if tmdbShow != nil && tmdbSeason != nil && tmdbEpisode != nil && !config.Get().ForceUseTrakt {
+			item = tmdbEpisode.ToListItem(tmdbShow, tmdbSeason)
 		}
 	}
 
@@ -303,7 +295,7 @@ func (episode *Episode) ToListItem(show *Show, tmdbShow *tmdb.Show) (item *xbmc.
 				ShowTMDBId: strconv.Itoa(show.IDs.TMDB),
 			},
 		}
-		if tmdbEpisode != nil {
+		if tmdbShow != nil && tmdbSeason != nil && tmdbEpisode != nil {
 			tmdbEpisode.SetArt(tmdbShow, tmdbSeason, item)
 		}
 	}

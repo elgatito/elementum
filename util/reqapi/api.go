@@ -78,6 +78,6 @@ func (api *API) GetURL(url string) string {
 
 func (api *API) GetSession() *napping.Session {
 	return &napping.Session{
-		Client: proxy.GetClient(),
+		Client: proxy.GetAPIClient(),
 	}
 }

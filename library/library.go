@@ -552,7 +552,7 @@ func writeShowStrm(showID int, adding, force bool) (*tmdb.Show, error) {
 			continue
 		}
 
-		seasonTMDB := tmdb.GetSeason(showID, season.Season, config.Get().Language, len(show.Seasons), false)
+		seasonTMDB := tmdb.GetSeason(showID, season.Season, config.Get().Language, false)
 		if seasonTMDB == nil {
 			continue
 		}

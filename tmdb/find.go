@@ -233,6 +233,9 @@ func titleSearch[T any](search func(page int) ([]*T, int), describe func(*T) tit
 func FindMovies(filters url.Values, language string, page, perPage int, opts ...ListOption) (Movies, int) {
 	params := findParams("movies", filters)
 	if title := filters.Get("title"); title != "" {
+		if slices.Contains(opts, OnlyIDs) {
+			return nil, 0 // the search has loaded all its pages already
+		}
 		return titleSearch(func(pg int) ([]*Movie, int) { return SearchMovies(title, language, pg) }, movieSearchItem, params, page, perPage)
 	}
 	return DiscoverMovies(params, language, page, perPage, opts...)
@@ -242,6 +245,9 @@ func FindMovies(filters url.Values, language string, page, perPage int, opts ...
 func FindShows(filters url.Values, language string, page, perPage int, opts ...ListOption) (Shows, int) {
 	params := findParams("shows", filters)
 	if title := filters.Get("title"); title != "" {
+		if slices.Contains(opts, OnlyIDs) {
+			return nil, 0
+		}
 		return titleSearch(func(pg int) ([]*Show, int) { return SearchShows(title, language, pg) }, showSearchItem, params, page, perPage)
 	}
 	return DiscoverShows(params, language, page, perPage, opts...)
