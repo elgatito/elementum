@@ -1353,8 +1353,8 @@ func (s *Service) onAlertsConsumer() {
 					splitMessage := strings.Split(alertMessage, ":")
 					splitIP := strings.Split(splitMessage[len(splitMessage)-1], ".")
 					alertMessage = strings.Join(splitMessage[:len(splitMessage)-1], ":") + splitIP[0] + ".XX.XX.XX"
-				case lt.CacheFlushedAlertAlertType:
-					if t := s.getTorrentByHandle(lt.SwigcptrCacheFlushedAlert(alertPtr).GetHandle()); t != nil {
+				case lt.CacheFlushedAlertAlertType, lt.FileRenamedAlertAlertType, lt.FileRenameFailedAlertAlertType:
+					if t := s.getTorrentByHandle(lt.SwigcptrTorrentAlert(alertPtr).GetHandle()); t != nil {
 						infoHash = t.InfoHash()
 					}
 				case lt.MetadataReceivedAlertAlertType:

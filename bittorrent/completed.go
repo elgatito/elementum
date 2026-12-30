@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -278,6 +279,7 @@ func (t *Torrent) switchFiles(moves []*fileMove, copied bool) error {
 	}
 
 	failed := 0
+	moved := []*fileMove{} // files of the torrent, without those unpacked from archives
 	for _, m := range moves {
 		from := m.src
 		if copied {
@@ -290,13 +292,18 @@ func (t *Torrent) switchFiles(moves []*fileMove, copied bool) error {
 		}
 		log.Warningf("%s moved to %s", m.name, m.dst)
 		if m.index >= 0 {
-			// With the file in its new place already, this changes only what libtorrent knows
-			t.withHandle(func(th lt.TorrentHandle) { th.RenameFile(m.index, m.dst) })
+			moved = append(moved, m)
 		}
 	}
 	t.removeEmptyFolders(moves)
 
-	if err := t.flushFiles(); err != nil {
+	// With the files in their new places already, this changes only what libtorrent knows. Resume data asked for before all
+	// alerts are there can have the old paths, libtorrent finishes its jobs in any order.
+	if err := t.askLibtorrent(func(th lt.TorrentHandle) {
+		for _, m := range moved {
+			th.RenameFile(m.index, m.dst)
+		}
+	}, len(moved), lt.FileRenamedAlertAlertType, lt.FileRenameFailedAlertAlertType); err != nil {
 		log.Warningf("Not sure that libtorrent uses the moved files of %s: %s", t.Name(), err)
 	}
 	if failed > 0 {
@@ -358,30 +365,36 @@ func missingMovedFile(resumeData []byte) string {
 	return ""
 }
 
-// flushFiles waits until libtorrent has written its cache of the torrent and closed the files, and has done what was asked before
+// flushFiles waits until libtorrent has written its cache of the torrent and closed the files
 func (t *Torrent) flushFiles() error {
+	return t.askLibtorrent(func(th lt.TorrentHandle) { th.FlushCache() }, 1, lt.CacheFlushedAlertAlertType)
+}
+
+// askLibtorrent asks for something that is done in the background, and waits for the given number of alerts about it
+func (t *Torrent) askLibtorrent(ask func(th lt.TorrentHandle), count int, alertTypes ...int) error {
 	alerts, done := t.Service.Alerts()
 	defer close(done)
 
-	if !t.withHandle(func(th lt.TorrentHandle) { th.FlushCache() }) {
+	if !t.withHandle(ask) {
 		return errMoveLater
 	}
 
 	timeout := time.NewTimer(flushFilesTimeout)
 	defer timeout.Stop()
-	for {
+	for count > 0 {
 		select {
 		case alert, ok := <-alerts:
 			if !ok { // the service is closing
 				return errMoveLater
 			}
-			if alert.Type == lt.CacheFlushedAlertAlertType && alert.InfoHash == t.InfoHash() {
-				return nil
+			if slices.Contains(alertTypes, alert.Type) && alert.InfoHash == t.InfoHash() {
+				count--
 			}
 		case <-timeout.C:
-			return fmt.Errorf("Files are still being written after %s", flushFilesTimeout)
+			return fmt.Errorf("libtorrent is still busy with the files after %s", flushFilesTimeout)
 		}
 	}
+	return nil
 }
 
 // sameDisk reports whether a file can be renamed from one folder into the other, which works only within a disk

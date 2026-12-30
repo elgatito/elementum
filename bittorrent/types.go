@@ -83,7 +83,7 @@ const (
 const (
 	moveAttempts   = 3
 	moveRetryDelay = 10 * time.Second
-	// flushFilesTimeout is how long libtorrent may take to write its cache before a move
+	// flushFilesTimeout is how long libtorrent may take to write its cache or to rename files for a move
 	flushFilesTimeout = time.Minute
 )
 

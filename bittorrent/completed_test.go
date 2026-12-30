@@ -1,6 +1,7 @@
 package bittorrent
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"errors"
 	"maps"
@@ -306,6 +307,12 @@ func testMoveCompleted(t *testing.T, completed string) {
 	}
 
 	tor.UpdateStatus(0)
+	// Alerts of other flushes must not be taken for the end of the move, the old paths would be saved then
+	tor.withHandle(func(th lt.TorrentHandle) {
+		for range 200 {
+			th.FlushCache()
+		}
+	})
 	if err := s.moveCompleted(tor, item); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +364,10 @@ func testMoveCompleted(t *testing.T, completed string) {
 	if err := os.WriteFile(uri, tor.GetMetadata(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "resume data", func() bool { return util.FileExists(resume) })
+	waitFor(t, "resume data with the new paths", func() bool {
+		b, _ := os.ReadFile(resume)
+		return bytes.Contains(b, []byte(filepath.Join(completed, "01 (2).mkv")))
+	})
 	restarted := func(firstTime bool) *Torrent {
 		t.Helper()
 		s.RemoveTorrent(ui.For(nil), tor, RemoveOptions{ForceDrop: true, ForceKeepTorrentData: true})
