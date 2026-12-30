@@ -26,10 +26,9 @@ type builtinDialog struct {
 	lang string
 }
 
-// ask is Kodi's keyboard: "" on cancel.
-func (d builtinDialog) ask(def, title string, hidden bool) string {
-	s, _ := ui.Kodi(d.h).Input(context.Background(), ui.Question{Title: title, Default: def, Hidden: hidden})
-	return s
+// ask is Kodi's keyboard; false on cancel, so that what is stored stays.
+func (d builtinDialog) ask(def, title string, hidden bool) (string, bool) {
+	return ui.Kodi(d.h).Input(context.Background(), ui.Question{Title: title, Default: def, Hidden: hidden})
 }
 
 // choose is Kodi's list dialog: the chosen index, -1 on cancel.
@@ -213,14 +212,14 @@ func (d builtinDialog) cookieSync() error {
 		}
 		menu = append(menu,
 			menuEntry{d.t("Encryption password (optional)"), mark, func() error {
-				password := d.ask("", d.t("Encryption password (optional)"), true)
-				if password == "" {
-					return nil // cancelled: the stored one stays
+				password, ok := d.ask("", d.t("Encryption password (optional)"), true)
+				if !ok {
+					return nil
 				}
 				return burst.SaveOption(d.dir, "cookie_sync_password", password)
 			}},
 			menuEntry{d.t("File name (optional)"), text("cookie_sync_filename"), func() error {
-				name := d.ask(text("cookie_sync_filename"), d.t("File name (optional)"), false)
+				name, _ := d.ask(text("cookie_sync_filename"), d.t("File name (optional)"), false)
 				if name == "" {
 					return nil // cancelled; the name is needed
 				}
@@ -357,23 +356,28 @@ func (d builtinDialog) editLogins() error {
 		for n := range fields {
 			fields[n].Icon = d.icon(list[i].ID)
 		}
+		edit := func(value *string, def, title string, hidden bool) {
+			if s, ok := d.ask(def, title, hidden); ok {
+				*value = s
+			}
+		}
 		switch d.h.ListDialogDetails(list[i].Name, fields, -1) {
 		case 0:
-			set.Username = d.ask(set.Username, d.t("Username"), false)
+			edit(&set.Username, set.Username, d.t("Username"), false)
 		case 1:
-			set.Password = d.ask("", d.t("Password"), true)
+			edit(&set.Password, "", d.t("Password"), true)
 		case 2:
-			set.Passkey = d.ask("", d.t("Passkey"), true)
+			edit(&set.Passkey, "", d.t("Passkey"), true)
 		case 3:
-			set.Alias = d.ask(set.Alias, d.t("Domain Alias [Optional]"), false)
+			edit(&set.Alias, set.Alias, d.t("Domain Alias [Optional]"), false)
 		case 4:
 			if kind := d.choose(list[i].Name, d.t("All"), d.t("Movies"), d.t("Shows")); kind >= 0 {
 				set.Contains = []string{"", "movies", "shows"}[kind]
 			}
 		case 5:
-			set.Cookies = d.ask("", d.t("Browser cookies")+" (name=value; ...)", false)
+			edit(&set.Cookies, "", d.t("Browser cookies")+" (name=value; ...)", false)
 		case 6:
-			set.UserAgent = d.ask(set.UserAgent, d.t("User Agent"), false)
+			edit(&set.UserAgent, set.UserAgent, d.t("User Agent"), false)
 		default:
 			continue
 		}
@@ -464,12 +468,15 @@ func (d builtinDialog) editOptions(group string) error {
 			if o.Secret() {
 				current = ""
 			}
-			answer := d.ask(current, d.label(o), o.Secret())
+			answer, ok := d.ask(current, d.label(o), o.Secret())
+			if !ok {
+				continue
+			}
 			value = answer
 			if _, isNumber := o.Default.(float64); isNumber {
 				n, err := strconv.ParseFloat(answer, 64)
 				if err != nil {
-					continue // cancelled, or not a number
+					continue // not a number
 				}
 				value = n
 			}

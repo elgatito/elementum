@@ -55,6 +55,7 @@ var (
 
 	mu      sync.Mutex
 	sources []Source
+	matched = map[string]int{} // guide -> how many channels it has programmes for; a new map after each change of sources
 	load    = sync.OnceFunc(loadAll)
 )
 
@@ -64,6 +65,7 @@ func contentFile(id string) string { return filepath.Join(dir(), id) }
 func loadAll() {
 	mu.Lock()
 	defer mu.Unlock()
+	matched = map[string]int{}
 	data, err := os.ReadFile(filepath.Join(dir(), "sources.json"))
 	if err != nil {
 		return // none yet
@@ -83,24 +85,16 @@ func loadAll() {
 	}
 }
 
-// write saves a file that can hold the provider's login. A crash leaves the old one.
-func write(name string, data []byte) error {
-	if err := os.MkdirAll(dir(), 0700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(name+".tmp", data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(name+".tmp", name)
-}
-
-// save writes the list; mu is held.
+// save writes the list, which can hold the providers' logins; mu is held.
 func save(list []Source) error {
 	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return err
 	}
-	return write(filepath.Join(dir(), "sources.json"), data)
+	if err := os.MkdirAll(dir(), 0700); err != nil {
+		return err
+	}
+	return util.ReplaceFile(filepath.Join(dir(), "sources.json"), data, 0600, true)
 }
 
 // Sources returns the sources and guides in the order they were added.
@@ -116,15 +110,26 @@ func (p Source) Count() int {
 	if !p.Guide {
 		return len(p.channels)
 	}
-	n := 0
-	channels := Channels("", nil, false)
+	load()
+	mu.Lock()
+	list, known := slices.Clone(sources), matched // of the same moment
+	n, ok := known[p.ID]
+	mu.Unlock()
+	if ok {
+		return n
+	}
 	readGuides([]Source{p}, func(programmes *bolt.Cursor, names *bolt.Bucket) {
-		for _, c := range channels {
-			if findChannel(c, programmes, names) != nil {
-				n++
+		for _, s := range list {
+			for i := range s.channels {
+				if findChannel(&s.channels[i], programmes, names) != nil {
+					n++
+				}
 			}
 		}
 	})
+	mu.Lock()
+	defer mu.Unlock()
+	known[p.ID] = n // nobody reads it if the sources have changed meanwhile
 	return n
 }
 
@@ -157,7 +162,7 @@ func Add(ctx context.Context, p Source, text string) (Source, error) {
 	if err := save(list); err != nil {
 		return p, err
 	}
-	sources = list
+	sources, matched = list, map[string]int{}
 	return p, nil
 }
 
@@ -245,7 +250,7 @@ func Remove(id string) error {
 	if err := save(list); err != nil {
 		return err
 	}
-	sources = list
+	sources, matched = list, map[string]int{}
 	guideFiles.Lock()
 	defer guideFiles.Unlock()
 	os.Remove(contentFile(id))
@@ -291,7 +296,7 @@ func Refresh(ctx context.Context, id string) (Source, error) {
 		p.tried, p.Error = fresh.tried, err.Error()
 	} else {
 		fresh.Updated, fresh.Error = fresh.tried, ""
-		*p = fresh
+		*p, matched = fresh, map[string]int{}
 	}
 	if err := save(sources); err != nil {
 		log.Errorf("Can't save the list of playlists: %s", err)
@@ -395,23 +400,30 @@ func Groups(id string) []Group {
 }
 
 // Channels lists the channels of a playlist (of all when id is "") and group (of all when nil), by number or by name.
-func Channels(id string, group *string, byName bool) []Channel {
-	var out []Channel
-	for _, p := range Sources() {
+func Channels(id string, group *string, byName bool) []*Channel {
+	list, n := Sources(), 0
+	for _, p := range list {
+		n += len(p.channels)
+	}
+	out := make([]*Channel, 0, n)
+	for _, p := range list {
 		if id != "" && p.ID != id {
 			continue
 		}
-		for _, c := range p.channels {
-			if group == nil || slices.Contains(c.Groups, *group) || (*group == "" && len(c.Groups) == 0) {
+		for i := range p.channels {
+			if c := &p.channels[i]; group == nil || slices.Contains(c.Groups, *group) || (*group == "" && len(c.Groups) == 0) {
 				out = append(out, c)
 			}
 		}
 	}
-	slices.SortStableFunc(out, func(a, b Channel) int {
-		if byName {
-			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-		}
-		return a.Number - b.Number
-	})
+	if !byName {
+		slices.SortStableFunc(out, func(a, b *Channel) int { return a.Number - b.Number })
+		return out
+	}
+	names := make(map[*Channel]string, len(out))
+	for _, c := range out {
+		names[c] = strings.ToLower(c.Name)
+	}
+	slices.SortStableFunc(out, func(a, b *Channel) int { return strings.Compare(names[a], names[b]) })
 	return out
 }

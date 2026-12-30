@@ -14,6 +14,7 @@ import (
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/jellyfin"
+	"github.com/elgatito/elementum/util"
 )
 
 const jellyfinDebounce = 10 * time.Second
@@ -22,10 +23,18 @@ var (
 	jellyfinTimerMu sync.Mutex // guards the timer only: a request must not wait for a running sync
 	jellyfinTimer   *time.Timer
 	jellyfinSyncMu  sync.Mutex // one sync at a time
+	jellyfinLast    mirrorRun  // guarded by jellyfinSyncMu
 
 	strmMovieRe   = regexp.MustCompile(`^/library/movie/play/(\d+)`)
 	strmEpisodeRe = regexp.MustCompile(`^/library/show/play/(\d+)/(\d+)/(\d+)`)
 )
+
+// mirrorRun is a sync that wrote all it had to. The next one reads only what is as new as the newest file then. Times
+// are compared with each other and not with our clock: the library can be on another computer.
+type mirrorRun struct {
+	src, dst, base string
+	newest         time.Time
+}
 
 // RequestJellyfinSync mirrors the library to Jellyfin soon: calls within the debounce window make one sync.
 func RequestJellyfinSync() {
@@ -43,20 +52,20 @@ func RequestJellyfinSync() {
 }
 
 // jellyfinStrm turns the content of a Kodi .strm into the play URL Jellyfin uses, "" if it is not an Elementum link.
-func jellyfinStrm(content string) string {
+func jellyfinStrm(base, content string) string {
 	rest, ok := strings.CutPrefix(strings.TrimSpace(content), "plugin://"+config.Get().Info.ID)
 	if !ok {
 		return ""
 	}
 	if m := strmMovieRe.FindStringSubmatch(rest); m != nil {
 		id, _ := strconv.Atoi(m[1])
-		return jellyfin.PlayURL(jellyfin.MoviePath(id))
+		return jellyfin.PlayURL(base, jellyfin.MoviePath(id))
 	}
 	if m := strmEpisodeRe.FindStringSubmatch(rest); m != nil {
 		show, _ := strconv.Atoi(m[1])
 		season, _ := strconv.Atoi(m[2])
 		episode, _ := strconv.Atoi(m[3])
-		return jellyfin.PlayURL(jellyfin.EpisodePath(show, season, episode))
+		return jellyfin.PlayURL(base, jellyfin.EpisodePath(show, season, episode))
 	}
 	return ""
 }
@@ -86,6 +95,9 @@ func SyncJellyfin() (updates []jellyfin.Update) {
 	// Deleting follows from what the walk saw: a library it could not read fully (an offline share) would empty
 	// the mirror, and Jellyfin would drop the items with their watched state. So an unreadable folder stops the sync.
 	want := map[string]bool{}
+	last, run := jellyfinLast, mirrorRun{src: src, dst: dst, base: jellyfin.BaseURL()}
+	jellyfinLast = mirrorRun{}
+	same, failed := last.src == src && last.dst == dst && last.base == run.base, false
 	walkErr := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -96,14 +108,23 @@ func SyncJellyfin() (updates []jellyfin.Update) {
 		}
 		rel, _ := filepath.Rel(src, p)
 		out := filepath.Join(dst, rel)
+		if st, err := os.Stat(p); err == nil {
+			if st.ModTime().After(run.newest) {
+				run.newest = st.ModTime()
+			}
+			if same && st.ModTime().Before(last.newest) && util.FileExists(out) {
+				want[out] = true
+				return nil
+			}
+		}
 		data, err := os.ReadFile(p)
 		if err != nil {
-			want[out] = true // keep its mirror copy
+			want[out], failed = true, true // keep its mirror copy
 			log.Warningf("Jellyfin mirror: cannot read %s: %s", p, err)
 			return nil
 		}
 		if ext == ".strm" {
-			url := jellyfinStrm(string(data))
+			url := jellyfinStrm(run.base, string(data))
 			if url == "" {
 				log.Debugf("Jellyfin mirror: %s is not an Elementum link, skipped", p)
 				return nil
@@ -116,10 +137,12 @@ func SyncJellyfin() (updates []jellyfin.Update) {
 			return nil
 		}
 		if err := os.MkdirAll(filepath.Dir(out), 0755); err != nil {
+			failed = true
 			log.Warningf("Jellyfin mirror: %s", err)
 			return nil
 		}
 		if err := os.WriteFile(out, data, 0644); err != nil {
+			failed = true
 			log.Warningf("Jellyfin mirror: %s", err)
 			return nil
 		}
@@ -134,6 +157,9 @@ func SyncJellyfin() (updates []jellyfin.Update) {
 	if walkErr != nil {
 		log.Warningf("Jellyfin mirror: cannot read the library, not syncing: %s", walkErr)
 		return updates
+	}
+	if !failed {
+		jellyfinLast = run
 	}
 
 	var dirs []string

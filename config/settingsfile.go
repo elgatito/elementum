@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -110,32 +111,6 @@ func validateBundle(b *ConfigBundle) error {
 		return errors.New("Settings is missing")
 	}
 	return nil
-}
-
-// writeFileAtomic writes next to path and renames, so readers never see a partial file. Mode is 0600.
-func writeFileAtomic(path string, content []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	_, err = tmp.Write(content)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(name, 0600)
-	}
-	if err == nil {
-		err = os.Rename(name, path)
-	}
-	if err != nil {
-		os.Remove(name)
-	}
-	return err
 }
 
 func statStamp(path string) (fileStamp, error) {
@@ -316,7 +291,7 @@ func updateSettingsFile(path string, values map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(path, out); err != nil {
+	if err := util.ReplaceFile(path, out, 0600, true); err != nil {
 		return err
 	}
 	// Our own write must not trigger a reload, but a foreign change since the stamp must still be seen.

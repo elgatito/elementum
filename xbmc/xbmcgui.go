@@ -195,10 +195,13 @@ func (h *XBMCHost) SetWindowProperty(key string, value string) {
 }
 
 // Keyboard ...
-func (h *XBMCHost) Keyboard(args ...any) string {
-	var retVal string
+func (h *XBMCHost) Keyboard(args ...any) (text string, confirmed bool) {
+	var retVal *string // null when it was cancelled
 	h.executeJSONRPCEx("Keyboard", &retVal, args)
-	return retVal
+	if retVal == nil {
+		return "", false
+	}
+	return *retVal, true
 }
 
 // Dialog ...

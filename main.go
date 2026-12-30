@@ -1,13 +1,11 @@
 package main
 
 import (
-	"expvar"
 	"fmt"
 	"io"
 	stdlog "log"
 	"net"
 	"net/http"
-	"net/http/pprof"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -17,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/anacrolix/missinggo/perf"
 	"github.com/anacrolix/sync"
 	"github.com/anacrolix/tagflag"
 	"github.com/op/go-logging"
@@ -144,19 +141,6 @@ func setupLogging() {
 		log.Warningf("Could not write the log to %s, using the folder in the settings: %s", config.Args.LogPath, err)
 		config.Args.LogPath = ""
 	}
-}
-
-// debugVars is expvar.Handler without the command line: it has the login, and the debug bundle is uploaded to a public site.
-func debugVars(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	sep := "{\n"
-	expvar.Do(func(kv expvar.KeyValue) {
-		if kv.Key != "cmdline" {
-			fmt.Fprintf(w, "%s%q: %s", sep, kv.Key, kv.Value)
-			sep = ",\n"
-		}
-	})
-	fmt.Fprint(w, "\n}\n")
 }
 
 func main() {
@@ -296,21 +280,6 @@ func main() {
 
 	// Make sure HTTP mux is empty
 	http.DefaultServeMux = new(http.ServeMux)
-
-	// Debug handlers
-	http.HandleFunc("/debug/pprof/", pprof.Index)
-	http.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-	http.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	http.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-	http.HandleFunc("/debug/pprof/trace", pprof.Trace)
-	http.HandleFunc("/debug/perf", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=UTF-8")
-		perf.WriteEventsTable(w)
-	})
-	http.HandleFunc("/debug/lockTimes", func(w http.ResponseWriter, r *http.Request) {
-		sync.PrintLockTimes(w)
-	})
-	http.HandleFunc("/debug/vars", debugVars)
 
 	http.Handle("/", api.Routes(s, shutdown, console, config.LogFile))
 

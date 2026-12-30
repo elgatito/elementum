@@ -1389,16 +1389,20 @@ func (t *Torrent) SaveMetainfo(path string) (string, error) {
 		return path, fmt.Errorf("Directory %s does not exist", path)
 	}
 
+	durable := path != config.Get().Info.TempPath
 	path = filepath.Join(path, t.InfoHash()+".torrent")
 	// If .torrent file is already created - do not modify it, to avoid breaking the sorting.
-	if _, err := os.Stat(path); err == nil {
+	// An empty one is what a power cut can leave.
+	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
 		return path, nil
 	}
 
-	out, _ := t.UpdateDatabaseMetadata(t.GetMetadata())
-	os.WriteFile(path, out, 0644)
+	out, err := t.UpdateDatabaseMetadata(t.GetMetadata())
+	if len(out) == 0 {
+		return path, fmt.Errorf("Torrent has no metadata to save: %v", err)
+	}
 
-	return path, nil
+	return path, util.ReplaceFile(path, out, 0644, durable)
 }
 
 // GetReadaheadSize ...
@@ -1663,9 +1667,9 @@ func (t *Torrent) onMetadataReceived() {
 
 	go func() {
 		if t.IsMemoryStorage() {
-			os.Create(t.memoryStorageFile)
+			os.WriteFile(t.memoryStorageFile, nil, 0644)
 		} else {
-			os.Create(t.fileStorageFile)
+			os.WriteFile(t.fileStorageFile, nil, 0644)
 		}
 
 		// After metadata is fetched for a torrent, we should
@@ -2159,8 +2163,10 @@ func (t *Torrent) ChooseFile(btp *Player, host ui.Host) (*File, int, error) {
 					searchTitle += " | "
 				}
 				searchTitle += fmt.Sprintf("S%dE%d", btp.p.Season, btp.p.Episode)
-			} else if m := tmdb.GetMovieByID(strconv.Itoa(btp.p.TMDBId), config.Get().Language); m != nil {
-				searchTitle += m.GetTitle()
+			} else if btp.p.ContentType == movieType { // a search by text has an id that TMDB does not know
+				if m := tmdb.GetMovie(btp.p.TMDBId, config.Get().Language); m != nil {
+					searchTitle += m.GetTitle()
+				}
 			}
 		}
 

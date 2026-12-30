@@ -531,3 +531,21 @@ func TestAddRightAfterRemoval(t *testing.T) {
 		t.Error("got the torrent that is about to be removed")
 	}
 }
+
+// A power cut can leave an empty torrent file, with which the torrent is gone after a restart.
+func TestSaveMetainfoReplacesAnEmptyFile(t *testing.T) {
+	cfg := *config.Get()
+	cfg.DownloadPath, cfg.TorrentsPath = t.TempDir(), t.TempDir()
+	tor := seedingTorrent(t, &cfg, "a.mkv")
+	dir := t.TempDir()
+	file := filepath.Join(dir, tor.InfoHash()+".torrent")
+	for before, want := range map[string]string{"": string(tor.GetMetadata()), "kept": "kept"} {
+		if err := os.WriteFile(file, []byte(before), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := tor.SaveMetainfo(dir)
+		if got, _ := os.ReadFile(file); err != nil || string(got) != want {
+			t.Errorf("a file with %q became %q, %v", before, got, err)
+		}
+	}
+}

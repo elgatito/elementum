@@ -768,24 +768,18 @@ func saveTorrentFile(file multipart.File, header *multipart.FileHeader) (string,
 
 	defer perf.ScopeTimer()()
 
-	var err error
 	path := filepath.Join(config.Get().TorrentsPath, filepath.Base(header.Filename))
 	log.Debugf("Saving incoming torrent file to: %s", path)
 
-	if _, err = os.Stat(path); err == nil {
-		err = os.Remove(path)
-		if err != nil {
-			return "", fmt.Errorf("Could not remove the file: %s", err)
-		}
+	if header.Size > bittorrent.MaxTorrentSize {
+		return "", fmt.Errorf("The file is too big for a torrent: %d bytes", header.Size)
 	}
-
-	out, err := os.Create(path)
+	b, err := io.ReadAll(file)
 	if err != nil {
-		return "", fmt.Errorf("Could not create file: %s", err)
+		return "", fmt.Errorf("Could not read the file: %s", err)
 	}
-	defer out.Close()
-	if _, err = io.Copy(out, file); err != nil {
-		return "", fmt.Errorf("Could not write file content: %s", err)
+	if err := util.ReplaceFile(path, b, 0644, false); err != nil {
+		return "", fmt.Errorf("Could not write the file: %s", err)
 	}
 
 	return path, nil

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/url"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -33,8 +32,6 @@ type Stream struct {
 }
 
 var (
-	attrRe = regexp.MustCompile(`([\w-]+)="([^"]*)"`)
-
 	errNoChannels = errors.New("no channels found: it is not an M3U playlist, or it has no http(s) channels")
 	errOneStream  = errors.New("this is the address of one stream, not of a playlist")
 )
@@ -54,9 +51,9 @@ func parse(data []byte) ([]Channel, error) {
 		case line == "":
 		case key == "#EXTINF":
 			cur = Channel{}
-			for _, m := range attrRe.FindAllStringSubmatch(value, -1) {
-				v := strings.TrimSpace(m[2])
-				switch strings.ToLower(m[1]) {
+			name := attributes(value, func(key, v string) {
+				v = strings.TrimSpace(v)
+				switch strings.ToLower(key) {
 				case "tvg-chno", "channel-number":
 					cur.Number, _ = strconv.Atoi(v)
 				case "tvg-logo":
@@ -71,9 +68,9 @@ func parse(data []byte) ([]Channel, error) {
 				case "group-title":
 					cur.Groups = groups(v)
 				}
-			}
-			if _, name, _ := strings.Cut(attrRe.ReplaceAllString(value, ""), ","); strings.TrimSpace(name) != "" {
-				cur.Name = strings.TrimSpace(name)
+			})
+			if name = strings.TrimSpace(name); name != "" {
+				cur.Name = name
 			}
 		case key == "#EXTGRP" && len(cur.Groups) == 0:
 			cur.Groups = groups(value)
@@ -117,6 +114,45 @@ func parse(data []byte) ([]Channel, error) {
 		return nil, errNoChannels
 	}
 	return out, nil
+}
+
+// attributes calls f with each key="value" and returns what follows the first comma outside of them: the channel's name.
+func attributes(s string, f func(key, value string)) (name string) {
+	found := false
+	outside := func(text string) {
+		if !found {
+			if _, text, found = strings.Cut(text, ","); !found {
+				return
+			}
+		}
+		name += text
+	}
+	for from := 0; ; {
+		eq := strings.Index(s[from:], `="`)
+		if eq < 0 {
+			break
+		}
+		eq += from
+		start := eq
+		for start > 0 && isKey(s[start-1]) {
+			start--
+		}
+		end := strings.IndexByte(s[eq+2:], '"')
+		if start == eq || end < 0 {
+			from = eq + 2 // not an attribute
+			continue
+		}
+		end += eq + 2
+		outside(s[:start])
+		f(s[start:eq], s[eq+2:end])
+		s, from = s[end+1:], 0
+	}
+	outside(s)
+	return name
+}
+
+func isKey(c byte) bool {
+	return c == '-' || c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
 func groups(s string) (out []string) {

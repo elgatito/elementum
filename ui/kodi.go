@@ -84,8 +84,7 @@ func (k KodiHost) Input(_ context.Context, q Question) (string, bool) {
 		return "", false
 	}
 	def, _ := q.Default.(string)
-	s := h.Keyboard(def, q.Title, q.Hidden)
-	return s, s != ""
+	return h.Keyboard(def, q.Title, q.Hidden)
 }
 
 func (k KodiHost) Text(_ context.Context, title, body string) bool {

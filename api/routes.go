@@ -168,6 +168,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 	r.Any("/debug/all", bittorrent.DebugAll(s))
 	r.Any("/debug/bundle", bittorrent.DebugBundle(s, false))
 	r.Any("/debug/elementum", bittorrent.DebugBundle(s, true))
+	debugRoutes(r)
 
 	r.Any("/reload", Reload(s))
 	r.Any("/notification", Notification(s))

@@ -1,7 +1,6 @@
 package bittorrent
 
 import (
-	"cmp"
 	"compress/gzip"
 	"crypto/sha1"
 	"encoding/base32"
@@ -26,6 +25,7 @@ import (
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/proxy"
+	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -240,7 +240,7 @@ const (
 	xtPrefix = "urn:btih:"
 	torCache = "http://itorrents.org/torrent/%s.torrent"
 
-	maxTorrentSize = 64 << 20 // the biggest ones have a few megabytes
+	MaxTorrentSize = 64 << 20 // the biggest ones have a few megabytes
 )
 
 // UnmarshalJSON ...
@@ -566,9 +566,9 @@ func (t *TorrentFile) Download() ([]byte, error) {
 			return nil, err
 		}
 	}
-	b, err := io.ReadAll(io.LimitReader(reader, maxTorrentSize+1))
-	if err == nil && len(b) > maxTorrentSize {
-		return nil, fmt.Errorf("Request %s returned more than %d bytes", uri, maxTorrentSize)
+	b, err := io.ReadAll(io.LimitReader(reader, MaxTorrentSize+1))
+	if err == nil && len(b) > MaxTorrentSize {
+		return nil, fmt.Errorf("Request %s returned more than %d bytes", uri, MaxTorrentSize)
 	}
 	return b, err
 }
@@ -616,20 +616,7 @@ func (t *TorrentFile) GenerateFileName() string {
 }
 
 // saveTorrentFile replaces the file as a whole: several providers can find, and save, the same torrent at once.
-func saveTorrentFile(path string, b []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "*.tmp")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(b)
-	if err = cmp.Or(err, tmp.Close()); err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-	}
-	return err
-}
+func saveTorrentFile(path string, b []byte) error { return util.ReplaceFile(path, b, 0600, false) }
 
 // matchTags returns the value of the first tag in the name, 0 when it has none.
 func matchTags(name string, tags []tag) int {

@@ -184,7 +184,7 @@ func SelectNetworkInterface(ctx *gin.Context) {
 		return
 	}
 
-	items := make([]string, 0, len(ifaces))
+	items, names := []string{}, []string{} // what is shown, and the interface of each
 
 	for _, i := range ifaces {
 		var name, address string
@@ -216,19 +216,19 @@ func SelectNetworkInterface(ctx *gin.Context) {
 			name = fmt.Sprintf("[B]%s[/B]", i.Name)
 		}
 
-		items = append(items, name)
+		items, names = append(items, name), append(names, i.Name)
 	}
 
 	choice := -1
 	if idx, answered := ui.For(xbmcHost).Select(context.Background(), ui.Question{Title: "LOCALIZE[30474]", Options: items}); answered {
 		choice = idx[0]
 	}
-	if choice >= 0 && choice < len(ifaces) {
+	if choice >= 0 {
 		config.SetSetting("listen_autodetect_ip", "false")
 		if typeName == "listen" {
-			config.SetSetting("listen_interfaces", ifaces[choice].Name)
+			config.SetSetting("listen_interfaces", names[choice])
 		} else {
-			config.SetSetting("outgoing_interfaces", ifaces[choice].Name)
+			config.SetSetting("outgoing_interfaces", names[choice])
 		}
 	}
 

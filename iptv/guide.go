@@ -236,7 +236,7 @@ func readGuide(file string, f func(programmes *bolt.Cursor, names *bolt.Bucket))
 }
 
 // findChannel returns what the keys of a channel's programmes begin with, or nil when the guide has none.
-func findChannel(c Channel, programmes *bolt.Cursor, names *bolt.Bucket) []byte {
+func findChannel(c *Channel, programmes *bolt.Cursor, names *bolt.Bucket) []byte {
 	ids := []string{c.guideID}
 	for _, name := range []string{c.guideName, c.Name} {
 		if name = plain(name); name != "" {
@@ -257,7 +257,7 @@ func findChannel(c Channel, programmes *bolt.Cursor, names *bolt.Bucket) []byte 
 
 // Schedules tells what the channels show from one time to another, and at least what is on at the first and what is
 // next. The first guide that knows a channel is taken.
-func Schedules(sources []Source, channels []Channel, from, to time.Time) [][]Programme {
+func Schedules(sources []Source, channels []*Channel, from, to time.Time) [][]Programme {
 	out := make([][]Programme, len(channels))
 	readGuides(sources, func(programmes *bolt.Cursor, names *bolt.Bucket) {
 		for i, c := range channels {

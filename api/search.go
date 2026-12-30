@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -57,7 +58,7 @@ func Search(s *bittorrent.Service) gin.HandlerFunc {
 		// Update query last use date to show it on the top
 		database.GetStorm().AddSearchHistory(historyType, query)
 
-		fakeTmdbID := strconv.Itoa(int(xxhash.Sum64String(query)))
+		fakeTmdbID := searchID(query)
 		existingTorrent := s.HasTorrentByQuery(query)
 		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || (existingTorrent.IsNextFile.Load() && config.Get().SmartEpisodeChoose) || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
 			xbmcHost.PlayURLWithTimeout(URLQuery(
@@ -164,6 +165,12 @@ func Search(s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 	}
+}
+
+// searchID is what a search by text has in place of a TMDB id. It is never negative: playback takes that for no id, and
+// the chosen torrent would not be found again.
+func searchID(query string) string {
+	return strconv.Itoa(int(xxhash.Sum64String(query)) & math.MaxInt)
 }
 
 // wantsLinksList reports whether the caller wants found links in the response instead of a selection dialog in Kodi:

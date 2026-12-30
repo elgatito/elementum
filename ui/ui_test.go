@@ -103,6 +103,14 @@ func TestKodiHostMatchesDirectCalls(t *testing.T) {
 	if s, ok := k.Input(ctx, Question{}); s != "abc" || !ok {
 		t.Errorf("input answer = %q %v", s, ok)
 	}
+	for answer, confirmed := range map[any]bool{"": true, nil: false} { // emptied, and cancelled
+		fake.mu.Lock()
+		fake.results["Keyboard"] = answer
+		fake.mu.Unlock()
+		if s, ok := k.Input(ctx, Question{}); s != "" || ok != confirmed {
+			t.Errorf("keyboard answered %v: %q %v", answer, s, ok)
+		}
+	}
 }
 
 func TestKodiHostWithoutKodi(t *testing.T) {

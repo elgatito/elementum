@@ -1,6 +1,7 @@
 package burst
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -78,11 +79,17 @@ func change(dir string, edit func(*file)) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, settingsFile+".tmp")
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	path := filepath.Join(dir, settingsFile)
+	out, err := os.OpenFile(path+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, settingsFile))
+	_, err = out.Write(b)
+	// On the disk before the old one goes: a power cut must not leave an empty file.
+	if err = cmp.Or(err, out.Sync(), out.Close()); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
 }
 
 // SaveSettings stores the settings of one provider.

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/jellyfin"
@@ -42,8 +43,8 @@ func TestSyncJellyfin(t *testing.T) {
 		t.Fatalf("first sync changed %d files, want 4", n)
 	}
 	got := func(p string) string { b, _ := os.ReadFile(filepath.Join(dst, p)); return string(b) }
-	if got("Movies/M (2000)/M (2000).strm") != jellyfin.PlayURL(jellyfin.MoviePath(603)) ||
-		got("Shows/S/S S01E02.strm") != jellyfin.PlayURL(jellyfin.EpisodePath(1399, 1, 2)) ||
+	if got("Movies/M (2000)/M (2000).strm") != jellyfin.PlayURL(jellyfin.BaseURL(), jellyfin.MoviePath(603)) ||
+		got("Shows/S/S S01E02.strm") != jellyfin.PlayURL(jellyfin.BaseURL(), jellyfin.EpisodePath(1399, 1, 2)) ||
 		got("Shows/S/tvshow.nfo") != "<tvshow/>" {
 		t.Error("wrong mirror content")
 	}
@@ -114,5 +115,39 @@ func TestSyncJellyfinKeepsMirrorOfUnreadableLibrary(t *testing.T) {
 	}
 	if _, err := os.Stat(dst + "/Movies/a/a.strm"); err != nil {
 		t.Error("the mirror lost its files while the library was missing")
+	}
+}
+
+// Only files as new as the newest one of the last sync are read again, unless that sync could not write everything.
+func TestSyncJellyfinReadsNewFilesOnly(t *testing.T) {
+	src, dst := setupMirror(t)
+	old := time.Now().Add(-time.Hour)
+	put := func(name, text string, at time.Time) {
+		write(t, filepath.Join(src, name), text)
+		os.Chtimes(filepath.Join(src, name), at, at)
+	}
+	got := func(name string) string { b, _ := os.ReadFile(filepath.Join(dst, name)); return string(b) }
+	put("a.nfo", "a", old)
+	put("b.nfo", "b", old.Add(time.Minute))
+	SyncJellyfin()
+
+	put("a.nfo", "not read", old)
+	put("b.nfo", "b2", old.Add(time.Minute)) // changed in the same moment as the last file
+	os.Remove(filepath.Join(dst, "a.nfo"))
+	if u := SyncJellyfin(); len(u) != 2 || got("a.nfo") != "not read" || got("b.nfo") != "b2" {
+		t.Errorf("a file that is gone from the mirror, and a changed one: %v, %q, %q", u, got("a.nfo"), got("b.nfo"))
+	}
+	put("a.nfo", "a3", old)
+	if u := SyncJellyfin(); len(u) != 0 {
+		t.Errorf("an old file was read again: %v", u)
+	}
+
+	// The mirror file can't be written: the next sync reads everything.
+	put("c.nfo", "c", old.Add(2*time.Minute))
+	os.MkdirAll(filepath.Join(dst, "c.nfo"), 0755)
+	SyncJellyfin()
+	os.Remove(filepath.Join(dst, "c.nfo"))
+	if SyncJellyfin(); got("a.nfo") != "a3" || got("c.nfo") != "c" {
+		t.Errorf("after a failed write: %q, %q", got("a.nfo"), got("c.nfo"))
 	}
 }

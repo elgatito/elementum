@@ -44,6 +44,24 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestAttributes(t *testing.T) {
+	for text, want := range map[string]string{
+		`-1 a="1" b-c="x, y",Name`:      `a=1|b-c=x, y|Name`,
+		`-1 a="1",Name, the "2nd"`:      `a=1|Name, the "2nd"`,
+		`-1,Name a="1" more`:            `a=1|Name  more`, // attributes after the name are no part of it
+		`-1 группа="й" ="no" a="1",Имя`: `a=1|Имя`,
+		`-1 a="not closed,Name`:         `Name`,
+		`-1 a=""b="2"`:                  `a=|b=2|`,
+		``:                              ``,
+	} {
+		var got []string
+		name := attributes(text, func(k, v string) { got = append(got, k+"="+v) })
+		if got := strings.Join(append(got, name), "|"); got != want {
+			t.Errorf("%s: %q, want %q", text, got, want)
+		}
+	}
+}
+
 func TestSources(t *testing.T) {
 	was := config.Get().ProfilePath
 	config.Get().ProfilePath = t.TempDir()
@@ -241,6 +259,9 @@ func TestGuide(t *testing.T) {
 	}
 	if got := titles(1, 0, 0); got != "nobody's" { // number 1 of the second list
 		t.Errorf("new playlist: %q", got)
+	}
+	if n := Sources()[1].Count(); n != 4 {
+		t.Errorf("the guide has programmes for %d channels, want 4: the new playlist's too", n)
 	}
 }
 

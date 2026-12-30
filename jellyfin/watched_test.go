@@ -14,7 +14,7 @@ func TestParsePlayURL(t *testing.T) {
 		ref Ref
 		ok  bool
 	}{
-		{PlayURL(MoviePath(603)), Ref{Movie: true, ID: 603}, true},
+		{PlayURL(BaseURL(), MoviePath(603)), Ref{Movie: true, ID: 603}, true},
 		{"http://other-host:1/api/play/shows/1399/seasons/1/episodes/2?token=" + Token(EpisodePath(1399, 1, 2)), Ref{ID: 1399, Season: 1, Episode: 2}, true},
 		{"http://h/api/play/movies/603?token=bad", Ref{}, false},
 		{"http://h/api/play/movies/604?token=" + Token(MoviePath(603)), Ref{}, false},
@@ -27,7 +27,7 @@ func TestParsePlayURL(t *testing.T) {
 }
 
 func TestUserIDAndItems(t *testing.T) {
-	good := PlayURL(MoviePath(603))
+	good := PlayURL(BaseURL(), MoviePath(603))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/Users":

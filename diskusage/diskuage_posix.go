@@ -3,6 +3,7 @@
 package diskusage
 
 import (
+	"os"
 	"syscall"
 )
 
@@ -15,8 +16,11 @@ func DiskUsage(path string) (*DiskStatus, error) {
 	}
 	status := &DiskStatus{
 		All:  int64(fs.Blocks) * int64(fs.Bsize),
-		Free: int64(fs.Bfree) * int64(fs.Bsize),
+		Used: int64(fs.Blocks-fs.Bfree) * int64(fs.Bsize),
+		Free: int64(fs.Bavail) * int64(fs.Bsize),
 	}
-	status.Used = status.All - status.Free
+	if os.Geteuid() == 0 { // as on LibreELEC: root can also use what is kept for it, 5% of an ext4 disk
+		status.Free = int64(fs.Bfree) * int64(fs.Bsize)
+	}
 	return status, nil
 }

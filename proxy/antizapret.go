@@ -4,6 +4,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -251,18 +252,11 @@ func saveConfigToFile(filePath string, cfg *AntizapretConfig) error {
 		}
 	}
 
-	f, err := os.Create(filePath)
-	if err != nil {
-		return fmt.Errorf("failed to create cache file: %w", err)
-	}
-	defer f.Close()
-
-	encoder := gob.NewEncoder(f)
-	if err := encoder.Encode(cfg); err != nil {
+	var b bytes.Buffer
+	if err := gob.NewEncoder(&b).Encode(cfg); err != nil {
 		return fmt.Errorf("failed to encode cache file: %w", err)
 	}
-
-	return nil
+	return util.ReplaceFile(filePath, b.Bytes(), 0644, false)
 }
 
 // Build Antizapret config and store it in cache

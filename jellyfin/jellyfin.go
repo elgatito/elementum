@@ -67,7 +67,7 @@ func BaseURL() string {
 	return ip.GetHTTPHost(nil)
 }
 
-// PlayURL is the signed URL of a play path, for a .strm file.
-func PlayURL(path string) string {
-	return BaseURL() + path + "?token=" + Token(path)
+// PlayURL is the signed URL of a play path, for a .strm file. base is BaseURL(), which can look up our address.
+func PlayURL(base, path string) string {
+	return base + path + "?token=" + Token(path)
 }

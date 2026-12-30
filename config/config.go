@@ -552,7 +552,7 @@ func Reload() (ret *Configuration, err error) {
 		}
 	}
 
-	os.RemoveAll(info.TempPath)
+	cleanTemp(info.TempPath)
 	if err := os.MkdirAll(info.TempPath, 0777); err != nil {
 		log.Infof("Could not create temporary directory: %#v", err)
 	}
@@ -576,7 +576,7 @@ func Reload() (ret *Configuration, err error) {
 	if !util.PathExists(filepath.Join(info.Profile, "libtorrent.config")) {
 		filePath := filepath.Join(info.Profile, "libtorrent.config")
 		log.Infof("Creating libtorrent.config to further usage at: %s", filePath)
-		if _, err := os.Create(filePath); err == nil {
+		if err := os.WriteFile(filePath, nil, 0666); err == nil {
 			os.Chmod(filePath, 0666)
 		}
 	}
@@ -1080,6 +1080,30 @@ func Reload() (ret *Configuration, err error) {
 	return &newConfig, nil
 }
 
+var (
+	tempCleaned bool // guarded by isUpdating
+	tempFileRe  = regexp.MustCompile(`^[0-9a-fA-F]{40}(-[0-9a-f]{8})?\.torrent`)
+)
+
+// cleanTemp removes what the last run left, once: later the torrents of open search results are there. A folder the user
+// chose can hold anything, like /tmp, so only our files go there.
+func cleanTemp(dir string) {
+	if tempCleaned {
+		return
+	}
+	tempCleaned = true
+	if Args.TempPath == "" && filepath.Base(dir) == "elementum" { // our own one, in Kodi's or the system's temp folder
+		os.RemoveAll(dir)
+		return
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if tempFileRe.MatchString(e.Name()) {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 // AddonIcon ...
 func AddonIcon() string {
 	return Get().Info.Icon
@@ -1313,7 +1337,7 @@ func exportConfig(path string, bundle *ConfigBundle) (err error) {
 		return err
 	}
 
-	return writeFileAtomic(path, content)
+	return util.ReplaceFile(path, content, 0600, true)
 }
 
 func importConfig(path string) (*ConfigBundle, error) {

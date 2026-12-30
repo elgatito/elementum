@@ -1,6 +1,7 @@
 package util
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -178,6 +179,27 @@ func PathExists(path string) bool {
 	}
 
 	return true
+}
+
+// ReplaceFile writes a file next to path and renames it, so readers never see a part of it and a failure leaves the
+// old one. With durable it is on the disk before that, for what must survive a power cut: it takes time on a microSD card.
+func ReplaceFile(path string, data []byte, mode os.FileMode, durable bool) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if err == nil && durable {
+		err = tmp.Sync()
+	}
+	if err = cmp.Or(err, tmp.Close()); err == nil {
+		os.Chmod(tmp.Name(), mode) // it was 0600; exFAT and the like have no modes, and may refuse
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // IsWritablePath ...

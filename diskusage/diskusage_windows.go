@@ -21,11 +21,14 @@ func DiskUsage(path string) (*DiskStatus, error) {
 	lpFreeBytesAvailable := int64(0)
 	lpTotalNumberOfBytes := int64(0)
 	lpTotalNumberOfFreeBytes := int64(0)
-	syscall.Syscall6(uintptr(pGetDiskFreeSpaceEx), 4,
+	ok, _, err := syscall.SyscallN(uintptr(pGetDiskFreeSpaceEx),
 		uintptr(unsafe.Pointer(lpDirectoryName)),
 		uintptr(unsafe.Pointer(&lpFreeBytesAvailable)),
 		uintptr(unsafe.Pointer(&lpTotalNumberOfBytes)),
-		uintptr(unsafe.Pointer(&lpTotalNumberOfFreeBytes)), 0, 0)
+		uintptr(unsafe.Pointer(&lpTotalNumberOfFreeBytes)))
+	if ok == 0 {
+		return nil, err
+	}
 	status := &DiskStatus{
 		All:  lpTotalNumberOfBytes,
 		Free: lpFreeBytesAvailable,
