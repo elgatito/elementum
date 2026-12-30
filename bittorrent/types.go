@@ -1,6 +1,9 @@
 package bittorrent
 
-import "time"
+import (
+	"sync/atomic"
+	"time"
+)
 
 const (
 	movieType   = "movie"
@@ -110,7 +113,8 @@ var (
 		"udp://explodie.org:6969",
 		"udp://46.148.18.250:2710",
 	}
-	extraTrackers = []string{}
+	// extraTrackers holds a []string, which is replaced as a whole while torrents are added
+	extraTrackers atomic.Value
 )
 
 const (

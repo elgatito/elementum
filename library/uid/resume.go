@@ -32,38 +32,6 @@ func (r *Resume) Reset() {
 	r.Total = 0
 }
 
-// GetMovieResume returns Resume info for kodi id
-func GetMovieResume(kodiID int) *Resume {
-	mu := l.GetMutex(MoviesMutex)
-	mu.RLock()
-	defer mu.RUnlock()
-
-	for _, m := range l.Movies {
-		if m.UIDs.Kodi == kodiID {
-			return m.Resume
-		}
-	}
-
-	return nil
-}
-
-// GetEpisodeResume returns Resume info for kodi id
-func GetEpisodeResume(kodiID int) *Resume {
-	mu := l.GetMutex(ShowsMutex)
-	mu.RLock()
-	defer mu.RUnlock()
-
-	for _, existingShow := range l.Shows {
-		for _, existingEpisode := range existingShow.Episodes {
-			if existingEpisode.UIDs.Kodi == kodiID {
-				return existingEpisode.Resume
-			}
-		}
-	}
-
-	return nil
-}
-
 var (
 	trackerPausedMu sync.RWMutex
 	// trackerPaused keeps playback progress from the active tracker, so items outside of Kodi library can be resumed

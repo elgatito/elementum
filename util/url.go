@@ -22,16 +22,6 @@ func TrailerURL(u string) (ret string) {
 	return
 }
 
-// DecodeFileURL decodes file path from raw (not yet decoded) url
-func DecodeFileURL(u string) (ret string) {
-	us := strings.Split(u, string("/"))
-	for i, v := range us {
-		us[i], _ = url.PathUnescape(v)
-	}
-
-	return strings.Join(us, string(os.PathSeparator))
-}
-
 // EncodeFileURL encode file path into proper url
 func EncodeFileURL(u string) (ret string) {
 	us := strings.Split(u, string(os.PathSeparator))

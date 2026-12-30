@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	lt "github.com/ElementumOrg/libtorrent-go"
@@ -42,7 +43,6 @@ type TorrentFSEntry struct {
 	pieceLength int
 	numPieces   int
 
-	seeked  event.Event
 	removed event.Event
 
 	id          int64
@@ -106,6 +106,9 @@ func (tfs *TorrentFS) Open(uname string) (http.File, error) {
 	return file, fmt.Errorf("Could not open file: %s", name)
 }
 
+// lastReaderID makes IDs of readers: the clock gives the same one twice where it is coarse, like on Windows
+var lastReaderID atomic.Int64
+
 // NewTorrentFSEntry ...
 func NewTorrentFSEntry(file http.File, tfs *TorrentFS, t *Torrent, f *File, name string) (*TorrentFSEntry, error) {
 	if file == nil {
@@ -127,13 +130,12 @@ func NewTorrentFSEntry(file http.File, tfs *TorrentFS, t *Torrent, f *File, name
 		pieceLength: int(t.pieceLength),
 		numPieces:   t.pieceCount,
 		storageType: t.DownloadStorage,
-		id:          time.Now().UTC().UnixNano(),
+		id:          lastReaderID.Add(1),
 
 		lastUsed: time.Now(),
 		isActive: true,
 		isHead:   tfs.isHead,
 	}
-	go tf.consumeAlerts()
 
 	t.muReaders.Lock()
 	t.readers[tf.id] = tf
@@ -144,33 +146,6 @@ func NewTorrentFSEntry(file http.File, tfs *TorrentFS, t *Torrent, f *File, name
 	return tf, nil
 }
 
-func (tf *TorrentFSEntry) consumeAlerts() {
-	alerts, done := tf.tfs.s.Alerts()
-	defer close(done)
-	pc := tf.t.Closer.C()
-
-	for {
-		select {
-		case <-pc:
-			log.Debugf("Stopping torrentfs alerts")
-			return
-
-		case alert, ok := <-alerts:
-			if !ok { // was the alerts channel closed?
-				return
-			}
-
-			switch alert.Type {
-			case lt.TorrentRemovedAlertAlertType:
-				if tf.t.Closer.IsSet() || alert.InfoHash == tf.t.infoHash {
-					tf.removed.Set()
-					return
-				}
-			}
-		}
-	}
-}
-
 // Close ...
 func (tf *TorrentFSEntry) Close() error {
 	defer perf.ScopeTimer()()
@@ -178,15 +153,13 @@ func (tf *TorrentFSEntry) Close() error {
 	log.Info("Closing file...")
 	tf.removed.Set()
 
-	if tf.tfs.s == nil || tf.t.Closer.IsSet() || tf.tfs.s.Closer.IsSet() {
-		return nil
+	if tf.tfs.s != nil && !tf.t.Closer.IsSet() && !tf.tfs.s.Closer.IsSet() {
+		tf.t.muReaders.Lock()
+		delete(tf.t.readers, tf.id)
+		tf.t.muReaders.Unlock()
+
+		defer tf.t.ResetReaders()
 	}
-
-	tf.t.muReaders.Lock()
-	delete(tf.t.readers, tf.id)
-	tf.t.muReaders.Unlock()
-
-	defer tf.t.ResetReaders()
 	return tf.File.Close()
 }
 
@@ -318,18 +291,15 @@ func (tf *TorrentFSEntry) waitForPiece(piece int) error {
 	defer pieceRefreshTicker.Stop()
 
 	removed := tf.removed.C()
-	seeked := tf.seeked.C()
 
 	for !tf.t.hasPiece(piece) {
 		select {
-		case <-seeked:
-			tf.seeked.Clear()
-
-			log.Warningf("Unable to wait for piece %d as file was seeked", piece)
-			return errors.New("File was seeked")
 		case <-removed:
 			log.Warningf("Unable to wait for piece %d as file was closed", piece)
 			return errors.New("File was closed")
+		case <-tf.t.Closer.C():
+			log.Warningf("Unable to wait for piece %d as torrent was removed", piece)
+			return errors.New("Torrent was removed")
 		case <-tf.tfs.ctx.Done():
 			log.Warningf("Unable to wait for piece %d as the client closed the connection", piece)
 			return tf.tfs.ctx.Err()

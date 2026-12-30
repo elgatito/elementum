@@ -15,12 +15,6 @@ type Cache struct {
 	size uint64
 }
 
-func (c *Cache) Reset() {
-	c.Tracer.Reset()
-
-	c.size = 0
-}
-
 func (c *Cache) Size(size uint64) {
 	c.size = size
 }

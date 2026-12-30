@@ -23,7 +23,7 @@ func TestCancelReachesEveryListenerOnce(t *testing.T) {
 	p.Cancel()
 	p.Cancel()
 
-	for _, c := range []<-chan any{buffer, loop} {
+	for _, c := range []<-chan error{buffer, loop} {
 		select {
 		case err := <-c:
 			if err != ErrCancelled {

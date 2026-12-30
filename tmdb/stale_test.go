@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -48,9 +47,8 @@ func TestExpiredListDoesNotWait(t *testing.T) {
 		case <-slow:
 			<-released
 		default:
-			query, _ := url.QueryUnescape(r.URL.RawQuery)
 			mu.Lock()
-			keys = append(keys, cache.TMDBKey+"reqapi.http://"+r.Host+r.URL.Path+"?"+query)
+			keys = append(keys, reqapi.TMDBAPI.CacheKey("http://"+r.Host+r.URL.Path, r.URL.Query()))
 			mu.Unlock()
 		}
 		if id, ok := strings.CutPrefix(r.URL.Path, "/movie/"); ok {

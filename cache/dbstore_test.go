@@ -1,8 +1,10 @@
 package cache_test
 
 import (
+	"bytes"
 	"os"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -112,4 +114,24 @@ func TestNewDBStoreConcurrent(t *testing.T) {
 		go func() { defer wg.Done(); _ = cache.NewDBStore() }()
 	}
 	wg.Wait()
+}
+
+// The bytes of a cached value stay valid when the cache reuses the place where they were.
+func TestGetBytesSurvivesLaterWrites(t *testing.T) {
+	store := cache.NewDBStore()
+	want := bytes.Repeat([]byte("a"), 100_000)
+	if err := store.SetBytes("kept", want, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetBytes("kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Delete("kept")
+	for i := range 100 {
+		store.SetBytes(strconv.Itoa(i), bytes.Repeat([]byte("b"), 100_000), time.Hour)
+	}
+	if !bytes.Equal(got, want) {
+		t.Error("the value has changed")
+	}
 }

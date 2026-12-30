@@ -124,12 +124,6 @@ type Resume struct {
 	Total    float64 `json:"total"`
 }
 
-type LibraryContainer struct {
-	Mu sync.RWMutex
-
-	Items map[uint64]struct{}
-}
-
 type Library struct {
 	Mu map[MutexType]*sync.RWMutex
 
@@ -144,7 +138,7 @@ type Library struct {
 	Pending Status
 	Running Status
 
-	globalMutex sync.RWMutex
+	globalMutex sync.Mutex // guards Mu and Containers
 }
 
 func (s *Status) IsAny() bool {
@@ -156,8 +150,4 @@ func (s *Status) IsAny() bool {
 		s.IsKodi ||
 		s.IsKodiMovies ||
 		s.IsKodiShows
-}
-
-func (s *Status) IsNone() bool {
-	return !s.IsAny()
 }

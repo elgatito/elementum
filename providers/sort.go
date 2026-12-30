@@ -1,7 +1,6 @@
 package providers
 
 import (
-	"math"
 	"slices"
 
 	"github.com/elgatito/elementum/bittorrent"
@@ -59,18 +58,6 @@ func Resolution720p480p(t *bittorrent.TorrentFile) int {
 	result := t.Resolution
 	if t.Resolution == bittorrent.Resolution720p {
 		result = -1
-	}
-	return result
-}
-
-// QualityFactor ...
-func QualityFactor(t *bittorrent.TorrentFile) float64 {
-	result := float64(t.Seeds)
-	if t.Resolution > bittorrent.ResolutionUnknown {
-		result *= math.Pow(float64(t.Resolution), 3)
-	}
-	if t.RipType > bittorrent.RipUnknown {
-		result *= float64(t.RipType)
 	}
 	return result
 }

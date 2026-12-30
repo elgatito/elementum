@@ -2,7 +2,6 @@ package xbmc
 
 import (
 	"errors"
-	"fmt"
 	"net"
 	"time"
 
@@ -160,26 +159,6 @@ func AddXBMCHost(host string) (*XBMCHost, error) {
 	XBMCHosts = append(XBMCHosts, h)
 
 	return h, nil
-}
-
-func RemoveXBMCHost(host string) error {
-	mu.Lock()
-	defer mu.Unlock()
-
-	index := -1
-	for i, h := range XBMCHosts {
-		if sameHost(h.Host, host) {
-			index = i
-			break
-		}
-	}
-
-	if index > -1 {
-		XBMCHosts = append(XBMCHosts[:index], XBMCHosts[index+1:]...)
-		return nil
-	} else {
-		return fmt.Errorf("Could not find host '%s'", host)
-	}
 }
 
 func GetLocalXBMCHost() (*XBMCHost, error) {

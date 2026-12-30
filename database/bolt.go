@@ -20,11 +20,6 @@ import (
 	"github.com/elgatito/elementum/util"
 )
 
-// GetBolt returns common database
-func GetBolt() *BoltDatabase {
-	return boltDatabase
-}
-
 // GetCache returns Cache database
 func GetCache() *BoltDatabase {
 	return cacheDatabase
@@ -156,11 +151,7 @@ func CompressBoltDB(conf *config.Configuration, databasePath, compressPath strin
 	src.Close()
 	dst.Close()
 
-	// Replace database with compact version
-	if err := os.Remove(databasePath); err != nil {
-		log.Errorf("Could not remove old database file '%s': %s", databasePath, err)
-		return err
-	}
+	// Replace database with compact version, without a moment when there is none
 	if err := os.Rename(compressPath, databasePath); err != nil {
 		log.Errorf("Could not rename old database file '%s' into '%s': %s", compressPath, databasePath, err)
 		return err
@@ -375,18 +366,6 @@ func (d *BoltDatabase) DeleteWithPrefix(bucket []byte, prefix []byte) {
 //	Callback operations
 //
 
-// Seek ...
-func Seek(db *bolt.DB, bucket []byte, prefix string, callback callBack) error {
-	return db.View(func(tx *bolt.Tx) error {
-		c := tx.Bucket(bucket).Cursor()
-		bytePrefix := []byte(prefix)
-		for k, v := c.Seek(bytePrefix); k != nil && bytes.HasPrefix(k, bytePrefix); k, v = c.Next() {
-			callback(k, v)
-		}
-		return nil
-	})
-}
-
 // ForEach ...
 func ForEach(db *bolt.DB, bucket []byte, callback callBackWithError) error {
 	return db.View(func(tx *bolt.Tx) error {
@@ -440,16 +419,6 @@ func (d *BoltDatabase) GetCachedBytes(bucket []byte, key string) (cacheValue []b
 	return v, nil
 }
 
-// GetCached ...
-func (d *BoltDatabase) GetCached(bucket []byte, key string) (string, error) {
-	if d == nil {
-		return "", nil
-	}
-
-	value, err := d.GetCachedBytes(bucket, key)
-	return string(value), err
-}
-
 // GetCachedBool ...
 func (d *BoltDatabase) GetCachedBool(bucket []byte, key string) (bool, error) {
 	if d == nil {
@@ -487,24 +456,6 @@ func (d *BoltDatabase) GetCachedObject(bucket []byte, key string, item any) (err
 // Get/Set operations
 //
 
-// Has checks for existence of a key
-func (d *BoltDatabase) Has(bucket []byte, key string) (ret bool) {
-	if d == nil {
-		return
-	}
-
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
-	d.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucket)
-		ret = len(b.Get([]byte(key))) > 0
-		return nil
-	})
-
-	return
-}
-
 // GetBytes ...
 func (d *BoltDatabase) GetBytes(bucket []byte, key string) (value []byte, err error) {
 	if d == nil {
@@ -515,22 +466,12 @@ func (d *BoltDatabase) GetBytes(bucket []byte, key string) (value []byte, err er
 	defer d.mu.RUnlock()
 
 	err = d.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucket)
-		value = b.Get([]byte(key))
+		// A copy, as bolt's value is only valid inside the transaction
+		value = bytes.Clone(tx.Bucket(bucket).Get([]byte(key)))
 		return nil
 	})
 
 	return
-}
-
-// Get ...
-func (d *BoltDatabase) Get(bucket []byte, key string) (string, error) {
-	if d == nil {
-		return "", nil
-	}
-
-	value, err := d.GetBytes(bucket, key)
-	return string(value), err
 }
 
 // GetObject ...
@@ -571,15 +512,6 @@ func (d *BoltDatabase) SetCachedBytes(bucket []byte, seconds int, key string, va
 	})
 }
 
-// SetCached ...
-func (d *BoltDatabase) SetCached(bucket []byte, seconds int, key string, value string) error {
-	if d == nil {
-		return nil
-	}
-
-	return d.SetCachedBytes(bucket, seconds, key, []byte(value))
-}
-
 // SetCachedBool ...
 func (d *BoltDatabase) SetCachedBool(bucket []byte, seconds int, key string, value bool) error {
 	if d == nil {
@@ -618,15 +550,6 @@ func (d *BoltDatabase) SetBytes(bucket []byte, key string, value []byte) error {
 	})
 }
 
-// Set ...
-func (d *BoltDatabase) Set(bucket []byte, key string, value string) error {
-	if d == nil {
-		return nil
-	}
-
-	return d.SetBytes(bucket, key, []byte(value))
-}
-
 // SetObject ...
 func (d *BoltDatabase) SetObject(bucket []byte, key string, item any) error {
 	if d == nil {
@@ -640,64 +563,6 @@ func (d *BoltDatabase) SetObject(bucket []byte, key string, item any) error {
 	}
 
 	return nil
-}
-
-// BatchSet ...
-func (d *BoltDatabase) BatchSet(bucket []byte, objects map[string]string) error {
-	if d == nil {
-		return nil
-	}
-
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	return d.db.Batch(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucket)
-		for key, value := range objects {
-			if err := b.Put([]byte(key), []byte(value)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// BatchSetBytes ...
-func (d *BoltDatabase) BatchSetBytes(bucket []byte, objects map[string][]byte) error {
-	if d == nil {
-		return nil
-	}
-
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	return d.db.Batch(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucket)
-		for key, value := range objects {
-			if err := b.Put([]byte(key), value); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// BatchSetObject ...
-func (d *BoltDatabase) BatchSetObject(bucket []byte, objects map[string]any) error {
-	if d == nil {
-		return nil
-	}
-
-	serialized := map[string][]byte{}
-	for k, item := range objects {
-		buf, err := json.Marshal(item)
-		if err != nil {
-			return err
-		}
-		serialized[k] = buf
-	}
-
-	return d.BatchSetBytes(bucket, serialized)
 }
 
 // Delete ...
@@ -725,15 +590,6 @@ func BatchDelete(db *bolt.DB, bucket []byte, keys []string) error {
 	})
 }
 
-// AsWriter ...
-func (d *BoltDatabase) AsWriter(bucket []byte, key string) *DBWriter {
-	return &DBWriter{
-		database: d,
-		bucket:   bucket,
-		key:      []byte(key),
-	}
-}
-
 // Compress ...
 func (d *BoltDatabase) Compress() (err error) {
 	if d == nil {
@@ -751,11 +607,4 @@ func (d *BoltDatabase) Compress() (err error) {
 
 	d.db, err = CreateBoltDB(config.Get(), d.filePath, d.backupFilePath)
 	return err
-}
-
-// Write ...
-func (w *DBWriter) Write(b []byte) (n int, err error) {
-	return len(b), w.database.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(w.bucket).Put(w.key, b)
-	})
 }

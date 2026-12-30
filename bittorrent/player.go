@@ -96,7 +96,7 @@ type Player struct {
 	hasChosenFile        bool
 	isDownloading        bool
 	notEnoughSpace       bool
-	bufferEvents         *broadcast.Broadcaster
+	bufferEvents         *broadcast.Broadcaster[error]
 	asking               atomic.Bool // a question of the playback is open
 
 	cancelled event.Event // see Cancel
@@ -209,7 +209,7 @@ func NewPlayer(bts *Service, params PlayerParams, xbmcHost *xbmc.XBMCHost) *Play
 		fileName:             "",
 		isDownloading:        false,
 		notEnoughSpace:       false,
-		bufferEvents:         broadcast.NewBroadcaster(),
+		bufferEvents:         broadcast.New[error](),
 		subtitlesLoaded:      []string{},
 	}
 	return btp
@@ -427,7 +427,7 @@ func (btp *Player) Buffer() error {
 	go btp.s.AttachPlayer(btp)
 
 	if err := <-buffered; err != nil {
-		return err.(error)
+		return err
 	} else if !btp.HasChosenFile() {
 		return errors.New("File not chosen")
 	}
@@ -844,7 +844,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 		if btp.t.IsRarArchive.Load() && progress >= 100 {
 			if btp.chosenFile == nil {
 				btp.setRateLimiting(true)
-				btp.bufferEvents.Signal()
+				btp.bufferEvents.Broadcast(nil)
 				return false, fmt.Errorf("File not chosen")
 			}
 
@@ -854,7 +854,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 			if _, err := os.Stat(destPath); err == nil {
 				btp.findExtracted(destPath)
 				btp.setRateLimiting(true)
-				btp.bufferEvents.Signal()
+				btp.bufferEvents.Broadcast(nil)
 				return false, fmt.Errorf("File already exists")
 			}
 			os.MkdirAll(destPath, 0755)
@@ -909,7 +909,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 
 			btp.findExtracted(destPath)
 			btp.setRateLimiting(true)
-			btp.bufferEvents.Signal()
+			btp.bufferEvents.Broadcast(nil)
 			return true, nil
 		}
 	} else {
@@ -918,7 +918,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 			btp.dialogProgress.Update(int(btp.t.BufferProgress), line1, line2+"\n"+line3)
 		}
 		if !btp.t.IsBuffering.Load() && btp.t.HasMetadata() && btp.t.GetState() != StatusChecking {
-			btp.bufferEvents.Signal()
+			btp.bufferEvents.Broadcast(nil)
 			btp.setRateLimiting(true)
 			return true, nil
 		}

@@ -136,34 +136,31 @@ func processLinks(xbmcHost *xbmc.XBMCHost, torrentsChan chan *bittorrent.Torrent
 		go func(torrent *bittorrent.TorrentFile) {
 			defer wg.Done()
 
-			resolved := make(chan bool)
-			failed := make(chan bool)
+			if torrent.IsMagnet() {
+				torrent.Resolve()
+				return
+			}
 
-			go func(torrent *bittorrent.TorrentFile) {
-				if err := torrent.Resolve(); err != nil {
-					log.Warningf("Resolve failed for %s : %s", torrent.URI, err.Error())
-					close(failed)
+			// Resolves a copy: after the timeout it still runs, while the torrent is already used below
+			resolved := make(chan *bittorrent.TorrentFile, 1)
+			go func(t bittorrent.TorrentFile) {
+				if err := t.Resolve(); err != nil {
+					log.Warningf("Resolve failed for %s : %s", t.URI, err.Error())
+					close(resolved)
+					return
 				}
-				close(resolved)
-			}(torrent)
+				resolved <- &t
+			}(*torrent)
 
-			for {
-				select {
-				case <-time.After(trackerTimeout * 2): // Resolve timeout...
-					return
-				case <-failed:
-					return
-				case <-resolved:
-					if !strings.HasPrefix(torrent.URI, "magnet") {
-						progress.Add(1)
-						progressUpdate <- "LOCALIZE[30117]"
-					} else {
-						progressUpdate <- "skip"
-					}
-
-					return
+			select {
+			case <-time.After(trackerTimeout * 2):
+			case t := <-resolved:
+				if t != nil {
+					*torrent = *t
 				}
 			}
+			progress.Add(1)
+			progressUpdate <- "LOCALIZE[30117]"
 		}(torrent)
 	}
 
@@ -176,7 +173,7 @@ func processLinks(xbmcHost *xbmc.XBMCHost, torrentsChan chan *bittorrent.Torrent
 	go func(dialog ui.ProgressHandle) {
 		defer close(readerDone)
 		for msg := range progressUpdate {
-			if dialog != nil && msg != "skip" {
+			if dialog != nil {
 				dialog.Update(int(progress.Load())*100/progressTotal, "Elementum", msg)
 			}
 		}

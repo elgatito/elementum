@@ -151,12 +151,13 @@ func getLastRelease(repository string) string {
 	defer perf.ScopeTimer()()
 
 	resp, err := getContentURL(repository, "/release")
-	if err != nil || resp == nil {
-		return ""
-	} else if err == nil && resp.StatusCode != 200 {
+	if err != nil {
 		return ""
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return ""
+	}
 
 	bodyBytes, _ := io.ReadAll(resp.Body)
 	return string(bodyBytes)
@@ -165,8 +166,8 @@ func getLastRelease(repository string) string {
 func GetLatestRelease(user string, repository string) *Release {
 	defer perf.ScopeTimer()()
 
-	res, _ := http.Get(fmt.Sprintf(githubLatestReleaseURL, user, repository))
-	if res == nil {
+	res, err := proxy.GetClient().Get(fmt.Sprintf(githubLatestReleaseURL, user, repository))
+	if err != nil {
 		return nil
 	}
 	defer res.Body.Close()
@@ -178,8 +179,8 @@ func GetLatestRelease(user string, repository string) *Release {
 func getReleases(user string, repository string) []Release {
 	defer perf.ScopeTimer()()
 
-	res, _ := http.Get(fmt.Sprintf(githubLatestReleaseURL, user, repository))
-	if res == nil {
+	res, err := proxy.GetClient().Get(fmt.Sprintf(githubLatestReleaseURL, user, repository))
+	if err != nil {
 		return nil
 	}
 	defer res.Body.Close()
@@ -193,13 +194,13 @@ func getAddonXML(repository string) (string, error) {
 	defer perf.ScopeTimer()()
 
 	resp, err := getContentURL(repository, "/addon.xml")
-	if resp == nil {
-		return "", errors.New("Not found")
-	} else if err == nil && resp.StatusCode != 200 {
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
 		return "", errors.New(resp.Status)
 	}
-
-	defer resp.Body.Close()
 	retBytes, _ := io.ReadAll(resp.Body)
 	return string(retBytes), nil
 }

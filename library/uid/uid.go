@@ -33,11 +33,16 @@ func Get() *Library {
 func (l *Library) Store() error {
 	defer perf.ScopeTimer()()
 
-	l.globalMutex.RLock()
-	defer l.globalMutex.RUnlock()
+	// A copy, as the containers may change while they are encoded
+	containers := map[ContainerType]*LibraryContainer{}
+	l.globalMutex.Lock()
+	for id, c := range l.Containers {
+		containers[id] = &LibraryContainer{Items: c.Keys()}
+	}
+	l.globalMutex.Unlock()
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(l.Containers); err != nil {
+	if err := json.NewEncoder(&buf).Encode(containers); err != nil {
 		log.Errorf("Could not encode library state: %s", err)
 		return err
 	}
@@ -71,32 +76,22 @@ func (l *Library) Restore() error {
 }
 
 func (l *Library) GetContainer(id ContainerType) *LibraryContainer {
-	l.globalMutex.RLock()
-	if ret, ok := l.Containers[id]; ok {
-		l.globalMutex.RUnlock()
-		return ret
-	}
-	l.globalMutex.RUnlock()
-
 	l.globalMutex.Lock()
 	defer l.globalMutex.Unlock()
 
-	l.Containers[id] = NewLibraryContainer()
+	if _, ok := l.Containers[id]; !ok {
+		l.Containers[id] = NewLibraryContainer()
+	}
 	return l.Containers[id]
 }
 
 func (l *Library) GetMutex(id MutexType) *sync.RWMutex {
-	l.globalMutex.RLock()
-	if ret, ok := l.Mu[id]; ok {
-		l.globalMutex.RUnlock()
-		return ret
-	}
-	l.globalMutex.RUnlock()
-
 	l.globalMutex.Lock()
 	defer l.globalMutex.Unlock()
 
-	l.Mu[id] = &sync.RWMutex{}
+	if _, ok := l.Mu[id]; !ok {
+		l.Mu[id] = &sync.RWMutex{}
+	}
 	return l.Mu[id]
 }
 
@@ -113,10 +108,6 @@ func (s *Show) IsWatched() bool {
 // IsWatched returns watched state
 func (m *Movie) IsWatched() bool {
 	return m.UIDs != nil && m.UIDs.Playcount != 0
-}
-
-func HasMovies() bool {
-	return l != nil && len(l.Movies) > 0
 }
 
 func HasShows() bool {
@@ -146,25 +137,4 @@ func GetUIDsFromKodi(kodiID int) *UniqueIDs {
 	}
 
 	return nil
-}
-
-// GetShowForEpisode returns 'show' and 'episode'
-func GetShowForEpisode(kodiID int) (*Show, *Episode) {
-	if kodiID == 0 {
-		return nil, nil
-	}
-
-	mu := l.GetMutex(ShowsMutex)
-	mu.RLock()
-	defer mu.RUnlock()
-
-	for _, s := range l.Shows {
-		for _, e := range s.Episodes {
-			if e.UIDs.Kodi == kodiID {
-				return s, e
-			}
-		}
-	}
-
-	return nil, nil
 }

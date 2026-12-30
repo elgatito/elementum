@@ -4,16 +4,18 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
-	"github.com/cespare/xxhash/v2"
 	"github.com/karrick/godirwalk"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
@@ -158,10 +160,7 @@ func RefreshMovies() error {
 		log.Debugf("Fetched %d movies from Kodi Library in %s", len(movies.Movies), time.Since(started))
 	}()
 
-	mu := l.GetMutex(uid.MoviesMutex)
-	mu.Lock()
-
-	l.Movies = make([]*uid.Movie, 0, len(movies.Movies))
+	items := make([]*uid.Movie, 0, len(movies.Movies))
 	for _, m := range movies.Movies {
 		m.UniqueIDs.Kodi = m.ID
 		if m.UniqueIDs.IMDB == "" && m.IMDBNumber != "" && strings.HasPrefix(m.IMDBNumber, "tt") {
@@ -185,12 +184,13 @@ func RefreshMovies() error {
 			lm.Resume.Total = m.Resume.Total
 		}
 
-		l.Movies = append(l.Movies, lm)
+		items = append(items, lm)
 	}
+	forEach(items, func(m *uid.Movie) { parseUniqueID(MovieType, m.UIDs, m.XbmcUIDs, m.File, m.Year) })
 
-	for _, m := range l.Movies {
-		parseUniqueID(MovieType, m.UIDs, m.XbmcUIDs, m.File, m.Year)
-	}
+	mu := l.GetMutex(uid.MoviesMutex)
+	mu.Lock()
+	l.Movies = items
 	mu.Unlock()
 
 	return nil
@@ -235,17 +235,14 @@ func RefreshShows() error {
 		log.Debugf("Fetched %d shows from Kodi Library in %s", len(shows.Shows), time.Since(started))
 	}()
 
-	mu := l.GetMutex(uid.ShowsMutex)
-	mu.Lock()
-
-	l.Shows = make([]*uid.Show, 0, len(shows.Shows))
+	items := make([]*uid.Show, 0, len(shows.Shows))
 	for _, s := range shows.Shows {
 		s.UniqueIDs.Kodi = s.ID
 		if s.UniqueIDs.IMDB == "" && s.IMDBNumber != "" && strings.HasPrefix(s.IMDBNumber, "tt") {
 			s.UniqueIDs.IMDB = s.IMDBNumber
 		}
 
-		l.Shows = append(l.Shows, &uid.Show{
+		items = append(items, &uid.Show{
 			ID:         s.ID,
 			Title:      s.Title,
 			Seasons:    []*uid.Season{},
@@ -256,26 +253,30 @@ func RefreshShows() error {
 			UIDs:       &uid.UniqueIDs{Kodi: s.ID, Playcount: s.PlayCount},
 			XbmcUIDs:   &s.UniqueIDs,
 		})
-
-		parseUniqueID(ShowType, l.Shows[len(l.Shows)-1].UIDs, l.Shows[len(l.Shows)-1].XbmcUIDs, "", l.Shows[len(l.Shows)-1].Year)
 	}
+	forEach(items, func(s *uid.Show) { parseUniqueID(ShowType, s.UIDs, s.XbmcUIDs, "", s.Year) })
+
+	mu := l.GetMutex(uid.ShowsMutex)
+	mu.Lock()
+	l.Shows = items
 	mu.Unlock()
 
 	if err := RefreshSeasons(); err != nil {
 		log.Debugf("RefreshSeasons got an error: %v", err)
 	}
-	if err := RefreshEpisodes(); err != nil {
+	// All shows are new here, so all need their episodes, not only the pending ones
+	takePendingShows()
+	ids := make([]int, 0, len(items))
+	for _, s := range items {
+		ids = append(ids, s.ID)
+	}
+	if err := refreshEpisodes(ids); err != nil {
 		log.Debugf("RefreshEpisodes got an error: %v", err)
 	}
 
-	// TODO: This needs refactor to avoid setting global Lock on processing,
-	// should use temporary container to process and then sync to Shows
 	mu.Lock()
 	for _, show := range l.Shows {
-		// Step 1: try to get information from what we get from Kodi
-		parseUniqueID(ShowType, show.UIDs, show.XbmcUIDs, "", show.Year)
-
-		// Step 2: if TMDB not found - try to find it from episodes
+		// If TMDB was not found - try to find it from episodes
 		if show.UIDs.TMDB == 0 {
 			for _, e := range show.Episodes {
 				if !strings.HasSuffix(e.File, ".strm") {
@@ -374,14 +375,30 @@ func RefreshSeasons() error {
 	return nil
 }
 
-// RefreshEpisodes updates episodes list for selected show in the library
+// RefreshEpisodes updates the episodes of the shows planned with PlanShowUpdate
 func RefreshEpisodes() error {
-	l := uid.Get()
-	if !l.Running.IsShows && len(pendingShows) == 0 {
+	uid.Get().Pending.IsEpisodes = false
+	shows := takePendingShows()
+	if len(shows) == 0 {
 		return nil
 	}
+	defer RefreshUIDs()
 
-	l.Pending.IsEpisodes = false
+	return refreshEpisodes(shows)
+}
+
+func takePendingShows() []int {
+	lock.Lock()
+	defer lock.Unlock()
+
+	shows := slices.Collect(maps.Keys(pendingShows))
+	clear(pendingShows)
+	return shows
+}
+
+// refreshEpisodes updates the episodes of shows, which are their Kodi IDs
+func refreshEpisodes(shows []int) error {
+	l := uid.Get()
 	l.Running.IsEpisodes = true
 
 	defer func() {
@@ -395,28 +412,6 @@ func RefreshEpisodes() error {
 
 	started := time.Now()
 
-	mu := l.GetMutex(uid.ShowsMutex)
-
-	var shows []int
-	if len(pendingShows) != 0 {
-		defer func() {
-			RefreshUIDs()
-		}()
-
-		shows = make([]int, 0, len(pendingShows))
-		for i := range pendingShows {
-			shows = append(shows, i)
-		}
-		pendingShows = map[int]bool{}
-	} else {
-		mu.Lock()
-		shows = make([]int, 0, len(l.Shows))
-		for _, i := range l.Shows {
-			shows = append(shows, i.XbmcUIDs.Kodi)
-		}
-		mu.Unlock()
-	}
-
 	episodes, err := xbmcHost.VideoLibraryGetAllEpisodes(shows)
 	if err != nil {
 		return err
@@ -428,6 +423,7 @@ func RefreshEpisodes() error {
 		log.Debugf("Fetched %d episodes from Kodi Library in %s", len(episodes.Episodes), time.Since(started))
 	}()
 
+	mu := l.GetMutex(uid.ShowsMutex)
 	mu.Lock()
 	cleanupCheck := map[int]bool{}
 	for _, e := range episodes.Episodes {
@@ -470,6 +466,11 @@ func RefreshEpisodes() error {
 	return nil
 }
 
+// without returns a copy, as others may still go through items.
+func without[T any](items []*T, drop func(*T) bool) []*T {
+	return slices.DeleteFunc(slices.Clone(items), drop)
+}
+
 // RefreshMovie ...
 func RefreshMovie(kodiID, action int) {
 	uids := uid.GetUIDsFromKodi(kodiID)
@@ -491,19 +492,10 @@ func RefreshMovie(kodiID, action int) {
 
 		l := uid.Get()
 		mu.Lock()
-		foundIndex := -1
-		for i, m := range l.Movies {
-			if m.UIDs.Kodi == kodiID {
-				foundIndex = i
-				break
-			}
-		}
-		if foundIndex != -1 {
-			l.Movies = append(l.Movies[:foundIndex], l.Movies[foundIndex+1:]...)
-		}
+		l.Movies = without(l.Movies, func(m *uid.Movie) bool { return m.UIDs.Kodi == kodiID })
 		mu.Unlock()
 	} else if action == ActionUpdate {
-		deleteDBItem(uids.TMDB, ShowType, false, false)
+		deleteDBItem(uids.TMDB, MovieType, false, false)
 	}
 }
 
@@ -529,16 +521,7 @@ func RefreshShow(kodiID, action int) {
 		}
 
 		mu.Lock()
-		foundIndex := -1
-		for i, s := range l.Shows {
-			if s.UIDs.Kodi == kodiID {
-				foundIndex = i
-				break
-			}
-		}
-		if foundIndex != -1 {
-			l.Shows = append(l.Shows[:foundIndex], l.Shows[foundIndex+1:]...)
-		}
+		l.Shows = without(l.Shows, func(s *uid.Show) bool { return s.UIDs.Kodi == kodiID })
 		mu.Unlock()
 	} else if action == ActionUpdate {
 		deleteDBItem(uids.TMDB, ShowType, false, false)
@@ -564,24 +547,7 @@ func RefreshEpisode(kodiID, action int) {
 		}
 
 		mu.Lock()
-		sIndex := -1
-		eIndex := -1
-		for i, sh := range l.Shows {
-			if sh.ID == s.UIDs.Kodi {
-				sIndex = i
-				break
-			}
-		}
-
-		for i, e := range l.Shows[sIndex].Episodes {
-			if e.ID == kodiID {
-				eIndex = i
-				break
-			}
-		}
-		if eIndex != -1 {
-			l.Shows[sIndex].Episodes = append(l.Shows[sIndex].Episodes[:eIndex], l.Shows[sIndex].Episodes[eIndex+1:]...)
-		}
+		s.Episodes = without(s.Episodes, func(e *uid.Episode) bool { return e.ID == kodiID })
 		mu.Unlock()
 	} else if action == ActionUpdate {
 		updateDBItem(e.UIDs.TMDB, StateActive, EpisodeType, s.UIDs.TMDB)
@@ -605,13 +571,6 @@ func RefreshUIDsRunner(force bool) error {
 
 	now := time.Now()
 
-	moviesContainer := l.GetContainer(uid.WatchedMoviesContainer)
-	showsContainer := l.GetContainer(uid.WatchedShowsContainer)
-
-	if moviesContainer == nil || showsContainer == nil {
-		return ErrNoContainer
-	}
-
 	mu := l.GetMutex(uid.UIDsMutex)
 	mu.Lock()
 	defer mu.Unlock()
@@ -622,70 +581,55 @@ func RefreshUIDsRunner(force bool) error {
 	playcount.Watched = map[uint64]playcount.WatchedState{}
 	l.UIDs = []*uid.UniqueIDs{}
 
-	moviesContainer.Mu.RLock()
-	for k := range moviesContainer.Items {
-		playcount.Watched[k] = true
+	for _, id := range []uid.ContainerType{uid.WatchedMoviesContainer, uid.WatchedShowsContainer} {
+		for k := range l.GetContainer(id).Keys() {
+			playcount.Watched[k] = true
+		}
 	}
-	moviesContainer.Mu.RUnlock()
-
-	showsContainer.Mu.RLock()
-	for k := range showsContainer.Items {
-		playcount.Watched[k] = true
+	add := func(mediaType uid.MediaItemType, item *uid.UniqueIDs, tmdbID int, ids ...int) {
+		item.MediaType = mediaType
+		l.UIDs = append(l.UIDs, item)
+		if item.Playcount > 0 && tmdbID != 0 {
+			playcount.Watched[playcount.Key(int(mediaType), append([]int{tmdbID}, ids...)...)] = true
+		}
 	}
-	showsContainer.Mu.RUnlock()
 
 	mu = l.GetMutex(uid.MoviesMutex)
-	mu.RLock()
+	mu.Lock()
 	for _, m := range l.Movies {
-		m.UIDs.MediaType = MovieType
-		l.UIDs = append(l.UIDs, m.UIDs)
-
-		if m.UIDs.Playcount > 0 {
-			playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d", MovieType, TMDBScraper, m.UIDs.TMDB))] = true
-			playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d", MovieType, TraktScraper, m.UIDs.Trakt))] = true
-			playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%s", MovieType, IMDBScraper, m.UIDs.IMDB))] = true
-		}
+		add(MovieType, m.UIDs, m.UIDs.TMDB)
 	}
-	mu.RUnlock()
+	mu.Unlock()
 
 	mu = l.GetMutex(uid.ShowsMutex)
-	mu.RLock()
+	mu.Lock()
 	for _, s := range l.Shows {
-		s.UIDs.MediaType = ShowType
-		l.UIDs = append(l.UIDs, s.UIDs)
-
-		if s.UIDs.Playcount > 0 {
-			playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d", ShowType, TMDBScraper, s.UIDs.TMDB))] = true
-			playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d", ShowType, TraktScraper, s.UIDs.Trakt))] = true
-			playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d", ShowType, TVDBScraper, s.UIDs.TVDB))] = true
-		}
-
+		add(ShowType, s.UIDs, s.UIDs.TMDB)
 		for _, se := range s.Seasons {
-			se.UIDs.MediaType = SeasonType
-			l.UIDs = append(l.UIDs, se.UIDs)
-
-			if se.UIDs.Playcount > 0 {
-				playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d", SeasonType, TMDBScraper, s.UIDs.TMDB, se.Season))] = true
-				playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d", SeasonType, TraktScraper, s.UIDs.Trakt, se.Season))] = true
-				playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d", SeasonType, TVDBScraper, s.UIDs.TVDB, se.Season))] = true
-			}
+			add(SeasonType, se.UIDs, s.UIDs.TMDB, se.Season)
 		}
-
 		for _, e := range s.Episodes {
-			e.UIDs.MediaType = EpisodeType
-			l.UIDs = append(l.UIDs, e.UIDs)
-
-			if e.UIDs.Playcount > 0 {
-				playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d_%d", EpisodeType, TMDBScraper, s.UIDs.TMDB, e.Season, e.Episode))] = true
-				playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d_%d", EpisodeType, TraktScraper, s.UIDs.Trakt, e.Season, e.Episode))] = true
-				playcount.Watched[xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d_%d", EpisodeType, TVDBScraper, s.UIDs.TVDB, e.Season, e.Episode))] = true
-			}
+			add(EpisodeType, e.UIDs, s.UIDs.TMDB, e.Season, e.Episode)
 		}
 	}
-	mu.RUnlock()
+	mu.Unlock()
 
 	log.Debugf("UIDs refresh finished in %s", time.Since(now))
 	return nil
+}
+
+// forEach runs f for several items at once: most need nothing or a cached request, but an expired cache needs one
+// request for each. It must not be used with the locks of the library, which lists wait for.
+func forEach[T any](items []T, f func(T)) {
+	var g errgroup.Group
+	g.SetLimit(10)
+	for _, i := range items {
+		g.Go(func() error {
+			f(i)
+			return nil
+		})
+	}
+	g.Wait()
 }
 
 func parseUniqueID(entityType uid.MediaItemType, i *uid.UniqueIDs, xbmcIDs *xbmc.UniqueIDs, fileName string, entityYear int) {
@@ -708,9 +652,9 @@ func parseUniqueID(entityType uid.MediaItemType, i *uid.UniqueIDs, xbmcIDs *xbmc
 		}
 	}
 
-	// We should not query for each episode, has no sense,
+	// We should not query for each season and episode, has no sense,
 	// since we need only TVShow ID to be resolved
-	if entityType == EpisodeType {
+	if entityType == SeasonType || entityType == EpisodeType {
 		return
 	}
 
@@ -1050,11 +994,6 @@ func PlanTrackerUpdate() {
 // PlanMoviesUpdate ...
 func PlanMoviesUpdate() {
 	uid.Get().Pending.IsMovies = true
-}
-
-// PlanShowsUpdate ...
-func PlanShowsUpdate() {
-	uid.Get().Pending.IsShows = true
 }
 
 // PlanShowUpdate ...

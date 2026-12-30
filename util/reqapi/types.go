@@ -1,6 +1,8 @@
 package reqapi
 
 import (
+	"sync/atomic"
+
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/util"
 )
@@ -17,9 +19,13 @@ const (
 	OpenSubtitlesIdent APIIdent = cache.OpensubtitlesKey
 )
 
+// maxForbiddenRetries is for all requests of an API since the start
+const maxForbiddenRetries = 3
+
 type API struct {
 	Ident       APIIdent
 	RateLimiter *util.RateLimiter
 	Endpoint    string
-	RetriesLeft int
+
+	forbidden atomic.Int32 // responses with 403 since the start
 }

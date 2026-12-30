@@ -147,55 +147,6 @@ func ImageURL(uri string, size ImageQualityIdentifier) (imageURL string) {
 	return
 }
 
-// ListEntities ...
-// TODO Unused...
-// func ListEntities(endpoint string, params napping.Params) []*Entity {
-// 	var wg sync.WaitGroup
-// 	resultsPerPage := config.Get().ResultsPerPage
-// 	entities := make([]*Entity, PagesAtOnce*resultsPerPage)
-// 	params["api_key"] = apiKey
-// 	params["language"] = config.Get().Language
-
-// 	wg.Add(PagesAtOnce)
-// 	for i := 0; i < PagesAtOnce; i++ {
-// 		go func(page int) {
-// 			defer wg.Done()
-// 			var tmp *EntityList
-// 			tmpParams := napping.Params{
-// 				"page": strconv.Itoa(page),
-// 			}
-// 			for k, v := range params {
-// 				tmpParams[k] = v
-// 			}
-// 			urlValues := tmpParams.AsUrlValues()
-// 			rl.Call(func() error {
-// 				resp, err := napping.Get(
-// 					tmdbEndpoint+endpoint,
-// 					&urlValues,
-// 					&tmp,
-// 					nil,
-// 				)
-// 				if err != nil {
-// 					log.Error(err.Error())
-// 					xbmc.Notify("Elementum", "Failed listing entities, check your logs.", config.AddonIcon())
-// 				} else if resp.Status() != 200 {
-// 					message := fmt.Sprintf("Bad status listing entities: %d", resp.Status())
-// 					log.Error(message)
-// 					xbmc.Notify("Elementum", message, config.AddonIcon())
-// 				}
-
-// 				return nil
-// 			})
-// 			for i, entity := range tmp.Results {
-// 				entities[page*resultsPerPage+i] = entity
-// 			}
-// 		}(i)
-// 	}
-// 	wg.Wait()
-
-// 	return entities
-// }
-
 // getMany fetches items for ids concurrently, keeping their order.
 func getMany[T any](ids []int, fetch func(int) *T) []*T {
 	items := make([]*T, len(ids))
@@ -595,8 +546,7 @@ func listCacheKey(endpoint string, params napping.Params, now time.Time) string 
 			}
 		}
 	}
-	query, _ := url.QueryUnescape(key.AsUrlValues().Encode())
-	return fmt.Sprintf("%sreqapi.%s?%s", reqapi.TMDBAPI.Ident, reqapi.TMDBAPI.GetURL("/"+endpoint), query)
+	return reqapi.TMDBAPI.CacheKey(reqapi.TMDBAPI.GetURL("/"+endpoint), key.AsUrlValues())
 }
 
 // fillOverviews fills empty overviews of a list page from the same page in en-US, as the detail mapping falls back

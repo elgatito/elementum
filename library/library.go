@@ -123,7 +123,6 @@ var (
 	lock = sync.Mutex{}
 
 	ErrVideoRemoved    = errors.New("Video is marked as removed")
-	ErrNoContainer     = errors.New("Container is not found")
 	ErrLibraryReadOnly = errors.New("Library is in readonly mode")
 )
 
@@ -882,25 +881,6 @@ func deleteDBItem(tmdbID int, mediaType int, removal bool, purge bool) error {
 	return nil
 }
 
-// func deleteBatchDBItem(tmdbIds []int, mediaType int) error {
-// 	// tx, err := database.Get().Begin()
-// 	// if err != nil {
-// 	// 	log.Debugf("Cannot start transaction: %s", err)
-// 	// 	return err
-// 	// }
-// 	// for _, id := range tmdbIds {
-// 	// 	_, err := tx.Exec(`UPDATE library_items SET state = ? WHERE tmdbId = ? AND mediaType = ?`, StateDeleted, id, mediaType)
-// 	// 	if err != nil {
-// 	// 		log.Debugf("deleteDBItem failed: %s", err)
-// 	// 		tx.Rollback()
-// 	// 		return err
-// 	// 	}
-// 	// }
-// 	// tx.Commit()
-
-// 	return nil
-// }
-
 func wasRemoved(id int, mediaType int) (wasRemoved bool) {
 	defer perf.ScopeTimer()()
 
@@ -965,14 +945,6 @@ func ClearPageCache(xbmcHost *xbmc.XBMCHost) {
 	xbmcHost.Refresh()
 }
 
-// ClearResolveCache deletes cached IDs resolve
-func ClearResolveCache() {
-	cacheDB := database.GetCache()
-	if cacheDB != nil {
-		cacheDB.DeleteWithPrefix(database.CommonBucket, []byte("Resolve_"))
-	}
-}
-
 // ClearCacheKey deletes specific key
 func ClearCacheKey(key string) {
 	cacheDB := database.GetCache()
@@ -1014,15 +986,6 @@ func ClearTmdbCache(xbmcHost *xbmc.XBMCHost) {
 func URLForXBMC(pattern string, args ...any) string {
 	u, _ := url.Parse(fmt.Sprintf(pattern, args...))
 	return "plugin://" + config.Get().Info.ID + u.String()
-}
-
-// URLQuery ...
-func URLQuery(route string, query ...string) string {
-	v := url.Values{}
-	for i := 0; i < len(query); i += 2 {
-		v.Add(query[i], query[i+1])
-	}
-	return route + "?" + v.Encode()
 }
 
 //
@@ -1083,7 +1046,7 @@ func SyncMoviesList(listID string, updating bool, isUpdateNeeded bool) (err erro
 		return err
 	}
 	removeEnabled := config.Get().TraktSyncRemovedMoviesBack
-	ItemsToUIDLocked(container, current)
+	ItemsToUID(container, current)
 
 	if err = checkMoviesPath(); err != nil || config.Get().LibraryReadOnly {
 		return
@@ -1181,7 +1144,7 @@ func SyncShowsList(listID string, updating bool, isUpdateNeeded bool) (err error
 		return err
 	}
 	removeEnabled := config.Get().TraktSyncRemovedShowsBack
-	ItemsToUIDLocked(container, current)
+	ItemsToUID(container, current)
 
 	if err = checkShowsPath(); err != nil || config.Get().LibraryReadOnly {
 		return err
@@ -1478,7 +1441,7 @@ func getMoviePathsByTMDB(id int) (ret map[string]bool) {
 func getShowPathsByTMDB(id int) (ret map[string]bool) {
 	ret = map[string]bool{}
 
-	if s, err := uid.FindShowByTMDB(id); err == nil {
+	if s, err := uid.GetShowByTMDB(id); err == nil {
 		for _, e := range s.Episodes {
 			if e != nil && e.File != "" && !util.IsNetworkPath(e.File) && strings.HasSuffix(e.File, ".strm") {
 				filePath := util.GetRealPath(e.File, &config.LibrarySubstitutions)

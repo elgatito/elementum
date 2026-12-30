@@ -20,14 +20,12 @@ var (
 	TMDBAPI = &API{
 		Ident:       TMDBIdent,
 		Endpoint:    "https://api.themoviedb.org/3",
-		RetriesLeft: 3,
 		RateLimiter: util.NewRateLimiter(50, 1*time.Second, 50),
 	}
 
 	TraktAPI = &API{
 		Ident:       TraktIdent,
 		Endpoint:    "https://api.trakt.tv",
-		RetriesLeft: 3,
 		RateLimiter: util.NewRateLimiter(100, 10*time.Second, 25),
 	}
 
@@ -35,7 +33,6 @@ var (
 	SimklAPI = &API{
 		Ident:       SimklIdent,
 		Endpoint:    "https://api.simkl.com",
-		RetriesLeft: 3,
 		RateLimiter: util.NewRateLimiter(1, 1*time.Second, 1),
 	}
 
@@ -43,52 +40,29 @@ var (
 	MDBListAPI = &API{
 		Ident:       MDBListIdent,
 		Endpoint:    "https://api.mdblist.com",
-		RetriesLeft: 3,
 		RateLimiter: util.NewRateLimiter(60, 1*time.Minute, 2),
 	}
 
 	// ScrobAPI is a self-hosted server: requests carry the full URL from settings, so there is no endpoint.
 	ScrobAPI = &API{
 		Ident:       ScrobIdent,
-		RetriesLeft: 3,
 		RateLimiter: util.NewRateLimiter(10, 1*time.Second, 2),
 	}
 
 	FanartAPI = &API{
 		Ident:       FanArtIdent,
-		Endpoint:    "http://webservice.fanart.tv/v3",
-		RetriesLeft: 3,
+		Endpoint:    "https://webservice.fanart.tv/v3",
 		RateLimiter: util.NewRateLimiter(100, 10*time.Second, 25),
 	}
 
 	OpenSubtitlesAPI = &API{
 		Ident:       OpenSubtitlesIdent,
 		Endpoint:    "https://api.opensubtitles.com/api/v1",
-		RetriesLeft: 3,
 		RateLimiter: util.NewRateLimiter(100, 10*time.Second, 25),
 	}
 )
 
 var log = logging.MustGetLogger("reqapi")
-
-func GetAPI(ident APIIdent) *API {
-	switch ident {
-	case TMDBIdent:
-		return TMDBAPI
-	case TraktIdent:
-		return TraktAPI
-	case SimklIdent:
-		return SimklAPI
-	case MDBListIdent:
-		return MDBListAPI
-	case ScrobIdent:
-		return ScrobAPI
-	case FanArtIdent:
-		return FanartAPI
-	default:
-		return nil
-	}
-}
 
 func (api *API) GetURL(url string) string {
 	if strings.HasPrefix(url, "http") {

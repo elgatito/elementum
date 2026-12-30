@@ -20,7 +20,6 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/goccy/go-json"
 	"github.com/op/go-logging"
-	"github.com/valyala/bytebufferpool"
 	"github.com/zeebo/bencode"
 
 	"github.com/elgatito/elementum/config"
@@ -337,7 +336,10 @@ func (t *TorrentFile) initializeFromMagnet() {
 		t.URI = strings.ReplaceAll(t.URI, "xt.1=", "xt=")
 	}
 
-	magnetURI, _ := url.Parse(t.URI)
+	magnetURI, err := url.Parse(t.URI)
+	if err != nil {
+		return // without an info hash the torrent is not used
+	}
 	vals := magnetURI.Query()
 	hash := strings.ToUpper(strings.TrimPrefix(vals.Get("xt"), xtPrefix))
 
@@ -413,7 +415,11 @@ func (t *TorrentFile) LoadFromBytes(in []byte) error {
 	}
 
 	if t.Name == "" {
-		t.Name = torrentFile.Info["name"].(string)
+		name, ok := torrentFile.Info["name"].(string)
+		if !ok {
+			return errors.New("Torrent has no name")
+		}
+		t.Name = name
 	}
 	if t.Title == "" {
 		if len(torrentFile.Title) > 0 {
@@ -423,11 +429,8 @@ func (t *TorrentFile) LoadFromBytes(in []byte) error {
 		}
 	}
 
-	if torrentFile.Info["private"] != nil {
-		if torrentFile.Info["private"].(int64) == 1 {
-			// torrentFileLog.Noticef("%s marked as private", t.Name)
-			t.IsPrivate = true
-		}
+	if private, ok := torrentFile.Info["private"].(int64); ok && private == 1 {
+		t.IsPrivate = true
 	}
 
 	if len(t.Trackers) == 0 {
@@ -508,28 +511,21 @@ func (t *TorrentFile) Download() ([]byte, error) {
 
 	// Tracker sites are protected the same way as provider searches, with cookies bound to the browser fingerprint
 	resp, err := proxy.GetProxyClient().Do(req)
-	if err != nil || resp == nil {
+	if err != nil {
 		return nil, err
-	} else if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Request %s failed with code: %d", uri, resp.StatusCode)
 	}
 	defer resp.Body.Close()
-
-	var reader io.ReadCloser
-
-	switch resp.Header.Get("Content-Encoding") {
-	case "gzip":
-		reader, err = gzip.NewReader(resp.Body)
-		defer reader.Close()
-	default:
-		reader = resp.Body
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Request %s failed with code: %d", uri, resp.StatusCode)
 	}
 
-	bb := bytebufferpool.Get()
-	bb.ReadFrom(reader)
-
-	defer bytebufferpool.Put(bb)
-	return bb.Bytes(), err
+	reader := io.Reader(resp.Body)
+	if resp.Header.Get("Content-Encoding") == "gzip" {
+		if reader, err = gzip.NewReader(resp.Body); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(reader)
 }
 
 // Resolve ...
@@ -539,6 +535,7 @@ func (t *TorrentFile) Resolve() error {
 		return nil
 	}
 
+	uri := t.URI // LoadFromBytes replaces it with the saved file
 	b, err := t.Download()
 	if err != nil {
 		return err
@@ -549,14 +546,14 @@ func (t *TorrentFile) Resolve() error {
 		return err
 	}
 
-	cachedInfoHash.Store(t.URI, t.GenerateFileName())
+	cachedInfoHash.Store(uri, t.URI)
 
 	return nil
 }
 
 // EnrichTrackers ...
 func (t *TorrentFile) EnrichTrackers() {
-	for _, trackerURL := range extraTrackers {
+	for _, trackerURL := range getExtraTrackers() {
 		if !slices.Contains(t.Trackers, trackerURL) {
 			t.Trackers = append(t.Trackers, trackerURL)
 		}
@@ -684,9 +681,11 @@ func (t *TorrentFile) UpdateTorrentTrackers() error {
 	}
 
 	if t.IsMagnet() {
-		magnetURI, _ := url.Parse(t.URI)
-		vals := magnetURI.Query()
-		existing := vals["tr"]
+		magnetURI, err := url.Parse(t.URI)
+		if err != nil {
+			return err
+		}
+		existing := magnetURI.Query()["tr"]
 
 		for _, tracker := range t.Trackers {
 			if !slices.Contains(existing, tracker) {

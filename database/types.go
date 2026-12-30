@@ -45,15 +45,7 @@ type SqliteDatabase struct {
 	Database
 }
 
-type callBack func([]byte, []byte)
 type callBackWithError func([]byte, []byte) error
-
-// DBWriter ...
-type DBWriter struct {
-	bucket   []byte
-	key      []byte
-	database *BoltDatabase
-}
 
 // BTItem ...
 type BTItem struct {
@@ -124,7 +116,6 @@ var (
 
 	log = logging.MustGetLogger("database")
 
-	boltDatabase  *BoltDatabase
 	cacheDatabase *BoltDatabase
 	stormDatabase *StormDatabase
 )

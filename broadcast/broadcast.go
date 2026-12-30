@@ -1,116 +1,72 @@
-// Package broadcast implements broadcast type messaging (or event) in a Go idiomatic
-// way. This is based on the design invented at [1] and the actual implementation
-// from [2], modified to only expose channels, which are the prefered way of
-// communicating in Go.
-//
-// The comments are orignally from the gibb package.
-//
-// [1] http://rogpeppe.wordpress.com/2009/12/01/concurrent-idioms-1-broadcasting-values-in-go-with-linked-channels/
-// [2] https://github.com/dagoof/gibb
+// Package broadcast sends values to any number of listeners through linked channels, see
+// http://rogpeppe.wordpress.com/2009/12/01/concurrent-idioms-1-broadcasting-values-in-go-with-linked-channels/
 package broadcast
 
 import (
-	"github.com/anacrolix/sync"
+	"sync"
 )
 
-// message contains a snapshot of a value.
-type message struct {
-	v any
-	c chan message
+type message[T any] struct {
+	value T
+	next  chan message[T]
 }
 
-// Broadcaster provides Receivers that can be read from. Every value that is
-// written to a broadcaster will be sent to any active Receivers. No messages
-// are dropped, and are delivered in order. Receivers that fail to keep up with
-// producers can oom your system because no messages are dropped.
-type Broadcaster struct {
-	mx sync.Mutex
-	c  chan message
+// Broadcaster sends every value to all its listeners, in order and without dropping any: what a slow listener
+// has not read yet stays in memory.
+type Broadcaster[T any] struct {
+	mu   sync.Mutex
+	last chan message[T]
 }
 
-// Receiver can be Read from in various ways. All reads are concurrency-safe.
-type receiver struct {
-	mx sync.Mutex
-	c  chan message
+// New creates a Broadcaster.
+func New[T any]() *Broadcaster[T] {
+	return &Broadcaster[T]{last: make(chan message[T], 1)}
 }
 
-const (
-	// WATCHED ...
-	WATCHED = iota
-)
+// Broadcast sends v to all current listeners.
+func (b *Broadcaster[T]) Broadcast(v T) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 
-// LocalBroadcasters ...
-var LocalBroadcasters = map[int]*Broadcaster{}
-
-// NewBroadcaster creates a new broadcaster with the necessary internal
-// structure. The uninitialized broadcaster is unsuitable to be listened or
-// written to.
-func NewBroadcaster() *Broadcaster {
-	return &Broadcaster{
-		sync.Mutex{},
-		make(chan message, 1),
-	}
+	next := make(chan message[T], 1)
+	b.last <- message[T]{v, next}
+	b.last = next
 }
 
-// NewLocalBroadcaster ...
-func NewLocalBroadcaster() *Broadcaster {
-	return NewBroadcaster()
-}
+// Listen returns a channel with the values sent from now on. It is closed together with the broadcaster.
+// Close done to stop listening, else the values are kept for this listener forever.
+func (b *Broadcaster[T]) Listen() (values <-chan T, done chan<- struct{}) {
+	b.mu.Lock()
+	last := b.last
+	b.mu.Unlock()
 
-// Write a value to all listening receivers.
-func (b *Broadcaster) Write(v any) {
-	c := make(chan message, 1)
-	b.mx.Lock()
-	defer b.mx.Unlock()
-
-	b.c <- message{v, c}
-	b.c = c
-}
-
-// Broadcast ...
-func (b *Broadcaster) Broadcast(v any) {
-	b.Write(v)
-}
-
-// Signal ...
-func (b *Broadcaster) Signal() {
-	b.Write(nil)
-}
-
-// Listen creates a receiver that can read written values.
-func (b *Broadcaster) Listen() (<-chan any, chan<- any) {
-	b.mx.Lock()
-	defer b.mx.Unlock()
-
-	r := receiver{sync.Mutex{}, b.c}
-
-	vc := make(chan any)
-	cc := make(chan any)
-
+	out, stop := make(chan T), make(chan struct{})
 	go func() {
-		r.mx.Lock()
-		defer r.mx.Unlock()
-		defer close(vc)
-
+		defer close(out)
 		for {
 			select {
-			case <-cc:
+			case <-stop:
 				return
-			case msg, ok := <-r.c:
+			case msg, ok := <-last:
 				if !ok {
 					return
 				}
-				r.c <- msg
-				r.c = msg.c
-				vc <- msg.v
+				last <- msg // for the other listeners
+				last = msg.next
+				select {
+				case out <- msg.value:
+				case <-stop:
+					return
+				}
 			}
 		}
 	}()
-
-	return vc, cc
+	return out, stop
 }
 
-// Close Closes the broadcaster, this also closes all the listening channels.
-func (b *Broadcaster) Close() {
-	close(b.c)
+// Close ends all listeners. Nothing can be sent after it.
+func (b *Broadcaster[T]) Close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	close(b.last)
 }

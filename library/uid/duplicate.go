@@ -97,16 +97,3 @@ func IsDuplicateEpisode(tmdbShowID int, seasonNumber int, episodeNumber int) boo
 
 	return false
 }
-
-// IsAddedToLibrary checks if specific TMDB exists in the library
-func IsAddedToLibrary(id string, mediaType MediaItemType) (isAdded bool) {
-	defer perf.ScopeTimer()()
-
-	if mediaType == MovieType {
-		return IsDuplicateMovie(id)
-	} else if mediaType == ShowType {
-		return IsDuplicateShow(id)
-	}
-
-	return false
-}

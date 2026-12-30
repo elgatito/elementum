@@ -99,7 +99,7 @@ type Service struct {
 
 	dialogProgressBG ui.ProgressHandle
 
-	alertsBroadcaster *broadcast.Broadcaster
+	alertsBroadcaster *broadcast.Broadcaster[*Alert]
 	Closer            event.Event
 	reconfiguring     stdsync.Mutex // serializes Reconfigure
 	torrentsLoaded    atomic.Bool
@@ -127,7 +127,7 @@ func NewService() *Service {
 		SpaceChecked: map[string]bool{},
 		Players:      map[string]*Player{},
 
-		alertsBroadcaster: broadcast.NewBroadcaster(),
+		alertsBroadcaster: broadcast.New[*Alert](),
 	}
 
 	s.q = NewQueue(s)
@@ -1034,8 +1034,8 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 			th.ReplaceTrackers(trackers)
 		}
 
-		if len(extraTrackers) > 0 && config.Get().AddExtraTrackers != addExtraTrackersNone {
-			for _, tracker := range extraTrackers {
+		if extra := getExtraTrackers(); len(extra) > 0 && config.Get().AddExtraTrackers != addExtraTrackersNone {
+			for _, tracker := range extra {
 				if tracker == "" {
 					continue
 				}
@@ -1303,7 +1303,10 @@ func (s *Service) onAlertsConsumer() {
 
 			return
 		default:
-			if s.Session == nil || s.Session.Swigcptr() == 0 || s.Session.WaitForAlert(ltHalfSecond).Swigcptr() == 0 {
+			if s.Session == nil || s.Session.Swigcptr() == 0 {
+				time.Sleep(500 * time.Millisecond)
+				continue
+			} else if s.Session.WaitForAlert(ltHalfSecond).Swigcptr() == 0 {
 				continue
 			} else if s.Closer.IsSet() {
 				return
@@ -1418,21 +1421,15 @@ func (s *Service) networkRefresh() {
 	}
 }
 
-// Alerts ...
-func (s *Service) Alerts() (<-chan *Alert, chan<- any) {
-	c, done := s.alertsBroadcaster.Listen()
-	ac := make(chan *Alert)
-	go func() {
-		for v := range c {
-			ac <- v.(*Alert)
-		}
-	}()
-	return ac, done
+// Alerts returns the alerts of the session from now on. Close done when they are not read anymore.
+func (s *Service) Alerts() (alerts <-chan *Alert, done chan<- struct{}) {
+	return s.alertsBroadcaster.Listen()
 }
 
 func (s *Service) logAlerts() {
 	pc := s.Closer.C()
-	alerts, _ := s.Alerts()
+	alerts, done := s.Alerts()
+	defer close(done)
 
 	for {
 		select {

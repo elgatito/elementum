@@ -1,8 +1,6 @@
 package ident
 
 import (
-	"crypto/rand"
-	"encoding/base32"
 	"fmt"
 	"strings"
 
@@ -46,20 +44,6 @@ func DefaultUserAgent() string {
 // DefaultPeerID return default PeerID
 func DefaultPeerID() string {
 	return "-LT1100-"
-}
-
-// PeerIDRandom generates random peer id
-func PeerIDRandom(peer string) string {
-	return peer + getToken(20-len(peer))
-}
-
-func getToken(length int) string {
-	randomBytes := make([]byte, 32)
-	_, err := rand.Read(randomBytes)
-	if err != nil {
-		panic(err)
-	}
-	return base32.StdEncoding.EncodeToString(randomBytes)[:length]
 }
 
 // GetUserAndPeer returns PeerID and UserAgent, according to Config settings.

@@ -648,20 +648,6 @@ type AntizapretProxy struct {
 	config *AntizapretConfig
 }
 
-// Constructor for AntizapretProxy
-func NewAntizapretProxy() *AntizapretProxy {
-	proxy := &AntizapretProxy{}
-	cfg, err := loadConfig()
-	if err != nil {
-		error_message := fmt.Sprintf("Got an error during config generation: %v", err)
-		log.Error(error_message)
-		proxy.config = nil // Set config to nil on error
-	} else {
-		proxy.config = cfg
-	}
-	return proxy
-}
-
 func (ap *AntizapretProxy) Update() {
 	cfg, err := loadConfig()
 	if err != nil {

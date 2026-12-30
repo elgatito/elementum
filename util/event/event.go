@@ -68,6 +68,9 @@ func (me *Event) Set() (first bool) {
 // IsSet ...
 // TODO: Change to Get.
 func (me *Event) IsSet() bool {
+	me.mu.Lock()
+	defer me.mu.Unlock()
+
 	return me.closed
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/sync"
@@ -24,7 +25,7 @@ type RateLimiter struct {
 	mtx          sync.Mutex
 	times        list.List
 	parallelChan chan bool
-	coolDown     bool
+	coolDown     atomic.Bool
 }
 
 // ErrExceeded should be returned if we need to rerun the function
@@ -105,16 +106,13 @@ func (r *RateLimiter) CoolDown(headers http.Header) {
 		}
 
 		coolDown, err := strconv.Atoi(retryAfter[0])
-		if err != nil || r.coolDown {
+		// Only one sleeps, others just return an error to avoid many sleeps
+		if err != nil || !r.coolDown.CompareAndSwap(false, true) {
 			return
 		}
 
 		r.mtx.Lock()
 		log.Debugf("Met a cooldown, sleeping for %#v seconds. Headers: %#v", coolDown, headers)
-
-		// Marking we are going to sleep, so other can see and just return an error
-		// to avoid many sleeps
-		r.coolDown = true
 
 		// Sleeping for requested seconds, but if we get 0, sleeping for some time
 		timeout := time.Duration(coolDown) * time.Second
@@ -125,7 +123,7 @@ func (r *RateLimiter) CoolDown(headers http.Header) {
 		r.mtx.Unlock()
 
 		r.ForceWait()
-		r.coolDown = false
+		r.coolDown.Store(false)
 	}
 }
 

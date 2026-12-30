@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,14 +25,6 @@ import (
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/jmcvetta/napping"
 )
-
-// LogError ...
-func LogError(err error) {
-	if err != nil {
-		pc, fn, line, _ := runtime.Caller(1)
-		log.Errorf("in %s[%s:%d] %#v: %v)", runtime.FuncForPC(pc).Name(), fn, line, err, err)
-	}
-}
 
 // GetShowByID ...
 func GetShowByID(tmdbID string, language string) *Show {

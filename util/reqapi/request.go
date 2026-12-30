@@ -97,8 +97,16 @@ func (r *Request) Prepare() (err error) {
 }
 
 func (r *Request) requestKey() string {
-	params, _ := url.QueryUnescape(r.Params.Encode())
-	return fmt.Sprintf("%s%s.%s?%s", r.API.Ident, "reqapi", r.URL, params)
+	return r.API.CacheKey(r.URL, r.Params)
+}
+
+// CacheKey is the cache key of a request. It has no API key: TMDB's is another one after a restart, which would
+// make the cache useless.
+func (api *API) CacheKey(address string, params url.Values) string {
+	params = maps.Clone(params)
+	params.Del("api_key")
+	query, _ := url.QueryUnescape(params.Encode())
+	return fmt.Sprintf("%sreqapi.%s?%s", api.Ident, address, query)
 }
 
 func (r *Request) Lock() error {
@@ -279,9 +287,6 @@ func (r *Request) Do() (err error) {
 	if r.Payload != nil {
 		// Save payload for optional logging
 		r.originalPayload = r.Payload.Bytes()
-		r.Payload = bytes.NewBuffer(r.originalPayload)
-
-		req.Payload = r.Payload
 		req.RawPayload = true
 	}
 
@@ -292,6 +297,13 @@ func (r *Request) Do() (err error) {
 		r.Stage("Request")
 
 		for {
+			// The error of the previous attempt would make us ignore, and cache as empty, the response of this one
+			r.ResponseError = nil
+			// Each attempt needs its own buffer, as sending empties it
+			if req.RawPayload {
+				r.Payload = bytes.NewBuffer(r.originalPayload)
+				req.Payload = r.Payload
+			}
 			resp, err = r.API.GetSession().Send(req)
 
 			r.ApplyResponse(resp)
@@ -313,9 +325,8 @@ func (r *Request) Do() (err error) {
 				err = util.ErrNotFound
 				r.Error(err)
 				return err
-			} else if r.ResponseStatusCode == 403 && r.API.RetriesLeft > 0 {
-				r.API.RetriesLeft--
-				log.Warningf("Not authorized to get %s with %+v on %s, having %d retries left ...", r.Description, r.Params, r.URL, r.API.RetriesLeft)
+			} else if r.ResponseStatusCode == 403 && r.API.forbidden.Add(1) <= maxForbiddenRetries {
+				log.Warningf("Not authorized to get %s with %+v on %s, retrying ...", r.Description, r.Params, r.URL)
 				continue
 			} else if r.ResponseStatusCode < 200 || r.ResponseStatusCode >= 300 {
 				log.Errorf("Bad status getting %s with %+v on %s: %d/%s", r.Description, r.Params, r.URL, r.ResponseStatusCode, r.ResponseStatus)

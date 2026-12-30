@@ -7,16 +7,8 @@ import (
 	"github.com/cespare/xxhash/v2"
 )
 
-const (
-	// TVDBScraper ...
-	TVDBScraper = iota
-	// TMDBScraper ...
-	TMDBScraper
-	// TraktScraper ...
-	TraktScraper
-	// IMDBScraper ...
-	IMDBScraper
-)
+// tmdbScraper is TMDBScraper of library/uid, whose containers have the same keys.
+const tmdbScraper = 1
 
 const (
 	// MovieType ...
@@ -41,71 +33,25 @@ var (
 // WatchedState just a simple bool with Int() conversion
 type WatchedState bool
 
-func searchForKey(k uint64) WatchedState {
+func watched(mediaType int, ids ...int) WatchedState {
 	Mu.RLock()
 	defer Mu.RUnlock()
 
-	return Watched[k]
+	return Watched[Key(mediaType, ids...)]
 }
 
 // GetWatchedMovieByTMDB checks whether item is watched
-func GetWatchedMovieByTMDB(id int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d", MovieType, TMDBScraper, id)))
-}
-
-// GetWatchedMovieByIMDB checks whether item is watched
-func GetWatchedMovieByIMDB(id string) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%s", MovieType, IMDBScraper, id)))
-}
-
-// GetWatchedMovieByTrakt checks whether item is watched
-func GetWatchedMovieByTrakt(id int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d", MovieType, TraktScraper, id)))
-}
+func GetWatchedMovieByTMDB(id int) WatchedState { return watched(MovieType, id) }
 
 // GetWatchedShowByTMDB checks whether item is watched
-func GetWatchedShowByTMDB(id int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d", ShowType, TMDBScraper, id)))
-}
-
-// GetWatchedShowByTVDB checks whether item is watched
-func GetWatchedShowByTVDB(id int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d", ShowType, TVDBScraper, id)))
-}
-
-// GetWatchedShowByTrakt checks whether item is watched
-func GetWatchedShowByTrakt(id int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d", ShowType, TraktScraper, id)))
-}
+func GetWatchedShowByTMDB(id int) WatchedState { return watched(ShowType, id) }
 
 // GetWatchedSeasonByTMDB checks whether item is watched
-func GetWatchedSeasonByTMDB(id int, season int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d", SeasonType, TMDBScraper, id, season)))
-}
-
-// GetWatchedSeasonByTVDB checks whether item is watched
-func GetWatchedSeasonByTVDB(id int, season, episode int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d", SeasonType, TVDBScraper, id, season)))
-}
-
-// GetWatchedSeasonByTrakt checks whether item is watched
-func GetWatchedSeasonByTrakt(id int, season int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d", SeasonType, TraktScraper, id, season)))
-}
+func GetWatchedSeasonByTMDB(id int, season int) WatchedState { return watched(SeasonType, id, season) }
 
 // GetWatchedEpisodeByTMDB checks whether item is watched
-func GetWatchedEpisodeByTMDB(id int, season, episode int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d_%d", EpisodeType, TMDBScraper, id, season, episode)))
-}
-
-// GetWatchedEpisodeByTVDB checks whether item is watched
-func GetWatchedEpisodeByTVDB(id int, season, episode int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d_%d", EpisodeType, TVDBScraper, id, season, episode)))
-}
-
-// GetWatchedEpisodeByTrakt checks whether item is watched
-func GetWatchedEpisodeByTrakt(id int, season, episode int) (ret WatchedState) {
-	return searchForKey(xxhash.Sum64String(fmt.Sprintf("%d_%d_%d_%d_%d", EpisodeType, TraktScraper, id, season, episode)))
+func GetWatchedEpisodeByTMDB(id int, season, episode int) WatchedState {
+	return watched(EpisodeType, id, season, episode)
 }
 
 // Int converts bool to int
@@ -124,19 +70,20 @@ func Set(mediaType int, watched bool, ids ...int) {
 	Mu.Lock()
 	defer Mu.Unlock()
 	// False is retained to distinguish a successful unwatch from unknown state.
-	Watched[tmdbKey(mediaType, ids...)] = WatchedState(watched)
+	Watched[Key(mediaType, ids...)] = WatchedState(watched)
 }
 
 // Known reports whether the local map has a value, including an explicit unwatch.
 func Known(mediaType int, ids ...int) bool {
 	Mu.RLock()
 	defer Mu.RUnlock()
-	_, ok := Watched[tmdbKey(mediaType, ids...)]
+	_, ok := Watched[Key(mediaType, ids...)]
 	return ok
 }
 
-func tmdbKey(mediaType int, ids ...int) uint64 {
-	key := fmt.Sprintf("%d_%d", mediaType, TMDBScraper)
+// Key is the key of an item in Watched, ids are as in Set.
+func Key(mediaType int, ids ...int) uint64 {
+	key := fmt.Sprintf("%d_%d", mediaType, tmdbScraper)
 	for _, id := range ids {
 		key += fmt.Sprintf("_%d", id)
 	}

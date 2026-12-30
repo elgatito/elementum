@@ -263,19 +263,7 @@ func refreshTrackerMoviesWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, is
 	l := uid.Get()
 	l.Running.IsMovies = true
 
-	container := l.GetContainer(uid.WatchedMoviesContainer)
-	if container == nil {
-		l.Running.IsMovies = false
-		return ErrNoContainer
-	}
-
-	container.Mu.Lock()
-
-	defer func() {
-		container.Mu.Unlock()
-		l.Store()
-		l.Running.IsMovies = false
-	}()
+	defer func() { l.Running.IsMovies = false }()
 
 	previous, current, err := tracker.FetchWatched(p, tracker.MovieType, isRefreshNeeded)
 	if err != nil {
@@ -286,6 +274,7 @@ func refreshTrackerMoviesWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, is
 	}
 
 	ItemsToUID(uid.WatchedMoviesContainer, watchedToItems(current))
+	watchedItems := l.GetContainer(uid.WatchedMoviesContainer)
 
 	cacheStore := cache.NewDBStore()
 
@@ -338,7 +327,7 @@ func refreshTrackerMoviesWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, is
 		}
 	}
 
-	if !config.Get().TraktSyncWatchedBack || len(l.Movies) == 0 {
+	if !config.Get().TraktSyncWatchedBack {
 		return nil
 	}
 
@@ -355,7 +344,7 @@ func refreshTrackerMoviesWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, is
 		fileKey = xxhash.Sum64String(m.File)
 		previousRun, isDone := syncPlaycount[fileKey]
 
-		has := container.Has(MovieType, m.UIDs)
+		has := watchedItems.Has(MovieType, m.UIDs)
 		if (has && m.IsWatched()) || (!has && !m.IsWatched() || (isDone && previousRun == m.IsWatched())) {
 			continue
 		}
@@ -398,19 +387,7 @@ func refreshTrackerShowsWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, isR
 	l := uid.Get()
 	l.Running.IsShows = true
 
-	container := l.GetContainer(uid.WatchedShowsContainer)
-	if container == nil {
-		l.Running.IsShows = false
-		return ErrNoContainer
-	}
-
-	container.Mu.Lock()
-
-	defer func() {
-		container.Mu.Unlock()
-		l.Store()
-		l.Running.IsShows = false
-	}()
+	defer func() { l.Running.IsShows = false }()
 
 	previous, current, err := tracker.FetchWatched(p, tracker.ShowType, isRefreshNeeded)
 	if err != nil {
@@ -436,7 +413,8 @@ func refreshTrackerShowsWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, isR
 
 	fileKey := uint64(0)
 	missedItems := uid.NewLibraryContainer()
-	container.Clear()
+	watchedItems := l.GetContainer(uid.WatchedShowsContainer)
+	items := uid.NewLibraryContainer()
 
 	cacheStore.Get(lastCacheKey, &lastPlaycount)
 	cacheStore.Get(syncCacheKey, &syncPlaycount)
@@ -451,35 +429,13 @@ func refreshTrackerShowsWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, isR
 		updateShowWatched(xbmcHost, s, false)
 	}
 
+	forEach(current, func(s *tracker.WatchedItem) { addWatchedShow(items, s) })
+
 	for _, s := range current {
 		if s == nil {
 			continue
 		}
 		uids := toUniqueIDs(s.IDs)
-
-		perSeason := map[int]int{}
-		for _, e := range s.Episodes {
-			perSeason[e.Season]++
-			container.Add(EpisodeType, uids, e.Season, e.Number)
-		}
-
-		tmdbShow := tmdb.GetShowByID(strconv.Itoa(s.IDs.TMDB), config.Get().Language)
-		completedSeasons := 0
-		if tmdbShow != nil {
-			for season, count := range perSeason {
-				if sc := tmdbShow.GetSeasonEpisodes(season); sc != 0 && sc == count && season > 0 {
-					completedSeasons++
-
-					container.Add(SeasonType, uids, season)
-				}
-			}
-		}
-
-		if tmdbShow != nil && ((completedSeasons == tmdbShow.CountRealSeasons() && tmdbShow.CountRealSeasons() != 0) || s.Watched) {
-			s.Watched = true
-
-			container.Add(ShowType, uids)
-		}
 
 		if r := getKodiShowByIDs(s.IDs); r != nil {
 			toRun := false
@@ -508,8 +464,10 @@ func refreshTrackerShowsWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, isR
 			missedItems.Add(ShowType, uids)
 		}
 	}
+	watchedItems.Replace(items)
+	l.Store()
 
-	if !config.Get().TraktSyncWatchedBack || len(l.Shows) == 0 {
+	if !config.Get().TraktSyncWatchedBack {
 		return nil
 	}
 
@@ -519,7 +477,7 @@ func refreshTrackerShowsWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, isR
 	mu := l.GetMutex(uid.ShowsMutex)
 	mu.Lock()
 	for _, s := range l.Shows {
-		if s.UIDs.TMDB == 0 || container.Has(ShowType, s.UIDs) {
+		if s.UIDs.TMDB == 0 || watchedItems.Has(ShowType, s.UIDs) {
 			continue
 		} else if missedItems.Has(ShowType, s.UIDs) {
 			continue
@@ -529,8 +487,8 @@ func refreshTrackerShowsWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, isR
 			fileKey = xxhash.Sum64String(e.File)
 			previousRun, isDone := syncPlaycount[fileKey]
 
-			has := container.Has(EpisodeType, s.UIDs, e.Season, e.Episode) ||
-				container.Has(SeasonType, s.UIDs, e.Season)
+			has := watchedItems.Has(EpisodeType, s.UIDs, e.Season, e.Episode) ||
+				watchedItems.Has(SeasonType, s.UIDs, e.Season)
 			if (has && e.IsWatched()) || (!has && !e.IsWatched()) || (isDone && previousRun == e.IsWatched()) {
 				continue
 			} else if missedItems.Has(EpisodeType, s.UIDs, e.Season, e.Episode) {
@@ -578,6 +536,36 @@ func refreshTrackerShowsWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, isR
 	return nil
 }
 
+// addWatchedShow adds the watched episodes of a show, with the seasons and the show itself when they are complete.
+func addWatchedShow(items *uid.LibraryContainer, s *tracker.WatchedItem) {
+	if s == nil {
+		return
+	}
+	uids := toUniqueIDs(s.IDs)
+
+	perSeason := map[int]int{}
+	for _, e := range s.Episodes {
+		perSeason[e.Season]++
+		items.Add(EpisodeType, uids, e.Season, e.Number)
+	}
+
+	tmdbShow := tmdb.GetShowByID(strconv.Itoa(s.IDs.TMDB), config.Get().Language)
+	if tmdbShow == nil {
+		return
+	}
+	completed := 0
+	for season, count := range perSeason {
+		if season > 0 && count == tmdbShow.GetSeasonEpisodes(season) {
+			completed++
+			items.Add(SeasonType, uids, season)
+		}
+	}
+	if total := tmdbShow.CountRealSeasons(); s.Watched || (total != 0 && completed == total) {
+		s.Watched = true
+		items.Add(ShowType, uids)
+	}
+}
+
 func getKodiMovieByIDs(ids tracker.IDs) (r *uid.Movie) {
 	if r == nil && ids.TMDB != 0 {
 		r, _ = uid.GetMovieByTMDB(ids.TMDB)
@@ -590,10 +578,10 @@ func getKodiMovieByIDs(ids tracker.IDs) (r *uid.Movie) {
 
 func getKodiShowByIDs(ids tracker.IDs) (r *uid.Show) {
 	if r == nil && ids.TMDB != 0 {
-		r, _ = uid.FindShowByTMDB(ids.TMDB)
+		r, _ = uid.GetShowByTMDB(ids.TMDB)
 	}
 	if r == nil && ids.IMDB != "" {
-		r, _ = uid.FindShowByIMDB(ids.IMDB)
+		r, _ = uid.GetShowByIMDB(ids.IMDB)
 	}
 	return
 }
@@ -910,7 +898,7 @@ func syncShowsRemovedBack(shows []*tracker.Item) error {
 			continue
 		}
 
-		if kodiShow, err := uid.FindShowByTMDB(s.IDs.TMDB); err == nil && kodiShow != nil {
+		if kodiShow, err := uid.GetShowByTMDB(s.IDs.TMDB); err == nil && kodiShow != nil {
 			show, paths, err := RemoveShow(strconv.Itoa(s.IDs.TMDB), true)
 			if err != nil {
 				log.Warningf("Could not remove show from Kodi library: %s", err)
@@ -926,30 +914,11 @@ func syncShowsRemovedBack(shows []*tracker.Item) error {
 	return nil
 }
 
-// ItemsToUIDLocked replaces a library container with items, holding the container lock.
-func ItemsToUIDLocked(containerType uid.ContainerType, items []*tracker.Item) {
-	container := uid.Get().GetContainer(containerType)
-	if container == nil {
-		return
-	}
-
-	container.Mu.Lock()
-	defer container.Mu.Unlock()
-
-	ItemsToUID(containerType, items)
-}
-
 // ItemsToUID replaces a library container with items.
 func ItemsToUID(containerType uid.ContainerType, items []*tracker.Item) {
 	defer perf.ScopeTimer()()
 
-	l := uid.Get()
-	container := l.GetContainer(containerType)
-	if container == nil {
-		return
-	}
-
-	container.Clear()
+	container := uid.NewLibraryContainer()
 	for _, i := range items {
 		if i == nil {
 			continue
@@ -962,6 +931,8 @@ func ItemsToUID(containerType uid.ContainerType, items []*tracker.Item) {
 		container.Add(media, toUniqueIDs(i.IDs))
 	}
 
+	l := uid.Get()
+	l.GetContainer(containerType).Replace(container)
 	l.Store()
 	log.Debugf("Synced %d items into container type %d", len(items), containerType)
 }

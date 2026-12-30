@@ -9,7 +9,13 @@ import (
 	"github.com/elgatito/elementum/xbmc"
 )
 
-// fakeKodi answers every JSON-RPC request with result and returns its port.
+type kodiRequest struct {
+	ID     uint64
+	Method string
+	Params json.RawMessage
+}
+
+// fakeKodi answers every JSON-RPC request with result, which can be a func of the request, and returns its port.
 func fakeKodi(t *testing.T, result any) string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -22,10 +28,12 @@ func fakeKodi(t *testing.T, result any) string {
 			if err != nil {
 				return
 			}
-			var req struct {
-				ID uint64 `json:"id"`
-			}
+			var req kodiRequest
 			if json.NewDecoder(c).Decode(&req) == nil {
+				result := result
+				if f, ok := result.(func(kodiRequest) any); ok {
+					result = f(req)
+				}
 				json.NewEncoder(c).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 			}
 			c.Close()

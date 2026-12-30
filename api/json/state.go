@@ -24,11 +24,7 @@ func syncKnown() bool {
 		return false
 	}
 	for _, c := range []uid.ContainerType{uid.WatchlistedMoviesContainer, uid.WatchlistedShowsContainer, uid.CollectedMoviesContainer, uid.CollectedShowsContainer, uid.WatchedMoviesContainer, uid.WatchedShowsContainer} {
-		container := uid.Get().GetContainer(c)
-		container.Mu.RLock()
-		n := len(container.Items)
-		container.Mu.RUnlock()
-		if n > 0 {
+		if !uid.Get().GetContainer(c).IsEmpty() {
 			return true
 		}
 	}

@@ -226,11 +226,6 @@ func serverHost(xbmcHost *xbmc.XBMCHost) string {
 	return localIP.String()
 }
 
-// GetLocalHTTPHost ...
-func GetLocalHTTPHost() string {
-	return fmt.Sprintf("http://%s:%d", "127.0.0.1", config.Args.LocalPort)
-}
-
 // GetContextHTTPHost ...
 func GetContextHTTPHost(ctx *gin.Context) string {
 	// We should always use local IP, instead of external one, if possible
@@ -258,17 +253,6 @@ func ElementumURL(xbmcHost *xbmc.XBMCHost) string {
 // InternalProxyURL returns internal proxy url
 func InternalProxyURL(xbmcHost *xbmc.XBMCHost) string {
 	return fmt.Sprintf("http://%s:%d", serverHost(xbmcHost), proxy.ProxyPort)
-}
-
-func RequestUserIP(r *http.Request) string {
-	IPAddress := r.Header.Get("X-Real-Ip")
-	if IPAddress == "" {
-		IPAddress = r.Header.Get("X-Forwarded-For")
-	}
-	if IPAddress == "" {
-		IPAddress = r.RemoteAddr
-	}
-	return IPAddress
 }
 
 func TestRepositoryURL() error {

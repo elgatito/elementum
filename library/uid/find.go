@@ -100,19 +100,9 @@ func GetShowByTMDB(id int) (*Show, error) {
 	return findFirst(l.Shows, func(s *Show) bool { return s.UIDs.TMDB == id })
 }
 
-// FindShowByKodi ...
+// FindShowByKodi needs ShowsMutex to be held
 func FindShowByKodi(id int) (*Show, error) {
 	return findFirst(l.Shows, func(s *Show) bool { return s.UIDs.Kodi == id })
-}
-
-// FindShowByTMDB ...
-func FindShowByTMDB(id int) (*Show, error) {
-	return findFirst(l.Shows, func(s *Show) bool { return s.UIDs.TMDB == id })
-}
-
-// FindShowByIMDB ...
-func FindShowByIMDB(id string) (*Show, error) {
-	return findFirst(l.Shows, func(s *Show) bool { return s.UIDs.IMDB == id })
 }
 
 // GetShowByIMDB ...

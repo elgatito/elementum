@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
-	"github.com/anacrolix/sync"
-	"github.com/klauspost/compress/gzip"
 	msgpack "github.com/vmihailenco/msgpack/v5"
 
 	"github.com/elgatito/elementum/config"
@@ -24,17 +22,6 @@ type DBStoreItem struct {
 	Key   string `json:"key"`
 	Value any    `json:"value"`
 }
-
-var (
-	zipWriters = sync.Pool{
-		New: func() any {
-			return &gzip.Writer{}
-		}}
-	zipReaders = sync.Pool{
-		New: func() any {
-			return &gzip.Reader{}
-		}}
-)
 
 // NewDBStore Returns BoltDB backed cache store. The wrapper is stateless, so no shared singleton is kept.
 func NewDBStore() *DBStore {
@@ -122,16 +109,6 @@ func (c *DBStore) Set(key string, value any, expires time.Duration) (err error) 
 	return c.SetBytes(key, b, expires)
 }
 
-// Add ...
-func (c *DBStore) Add(key string, value any, expires time.Duration) error {
-	return c.Set(key, value, expires)
-}
-
-// Replace ...
-func (c *DBStore) Replace(key string, value any, expires time.Duration) error {
-	return c.Set(key, value, expires)
-}
-
 // Get ...
 func (c *DBStore) Get(key string, value any) (err error) {
 	defer perf.ScopeTimer()()
@@ -214,12 +191,9 @@ func (c *DBStore) GetBytes(key string) (ret []byte, err error) {
 		return nil, errors.New("no data found")
 	}
 
-	// Check if item is expired
+	// Check if item is expired. CacheCleanup deletes it: doing it here could delete the value that replaces it.
 	if expires, _ := database.ParseCacheItem(data); expires > 0 && expires < util.NowInt64() {
 		t.Stage("Parse")
-		if c != nil && c.db != nil {
-			go c.db.Delete(database.CommonBucket, key)
-		}
 		return nil, errors.New("key is expired")
 	}
 
@@ -232,19 +206,4 @@ func (c *DBStore) Delete(key string) error {
 	defer perf.ScopeTimer()()
 
 	return c.db.Delete(database.CommonBucket, key)
-}
-
-// Increment ...
-func (c *DBStore) Increment(key string, delta uint64) (uint64, error) {
-	return 0, errNotSupported
-}
-
-// Decrement ...
-func (c *DBStore) Decrement(key string, delta uint64) (uint64, error) {
-	return 0, errNotSupported
-}
-
-// Flush ...
-func (c *DBStore) Flush() error {
-	return errNotSupported
 }
