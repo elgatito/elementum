@@ -348,14 +348,19 @@ func RefreshDeviceToken(p Provider, f DeviceFlow, ahead time.Duration) error {
 	if !current || Credentials(p.ID()) != c {
 		return nil
 	}
-	if err != nil {
-		log.Errorf("Failed to refresh %s token: %s", p.Name(), err)
-		authStrings(p).toast(authStrings(p).Reauthorize, p)
-		return err
+	if err == nil && (token == nil || token.AccessToken == "") {
+		err = errors.New("empty refreshed access token")
 	}
-	if token == nil || token.AccessToken == "" {
-		authStrings(p).toast(authStrings(p).Reauthorize, p)
-		return errors.New("empty refreshed access token")
+	isSelected, name := config.Get().TrackerProvider == p.ID(), p.Name()
+	if !isSelected {
+		name += " (linked, not selected)"
+	}
+	if err != nil {
+		log.Errorf("Failed to refresh %s token: %s", name, err)
+		if isSelected { // the user does not expect to hear of a service that is not in use
+			authStrings(p).toast(authStrings(p).Reauthorize, p)
+		}
+		return err
 	}
 
 	if token.RefreshToken == "" {
@@ -367,11 +372,12 @@ func RefreshDeviceToken(p Provider, f DeviceFlow, ahead time.Duration) error {
 		TokenExpiry:  expiry(token),
 		Username:     c.Username,
 	}, true)
-	log.Noticef("%s token refreshed", p.Name())
+	log.Noticef("Refreshed %s token", name)
 	return nil
 }
 
-// TokenRefreshHandler renews tokens of every registered tracker on start and every hour.
+// TokenRefreshHandler renews tokens of every linked tracker on start and every hour, so that one that is not selected
+// can be selected again without linking it anew.
 func TokenRefreshHandler() {
 	refresh := func() {
 		for _, p := range All() {

@@ -61,6 +61,7 @@ func TestDeviceRefreshKeepsTraktCredentialsAndText(t *testing.T) {
 			expiry := time.Now().Unix() + 60
 			cfg.TraktToken, cfg.TraktRefreshToken, cfg.TraktUsername, cfg.TraktTokenExpiry = "old", "old-refresh", "old-user", expiry
 			cfg.TraktAuthorized = true
+			cfg.TrackerProvider = "trakt"
 			cfg.TrackerCredentials = map[string]*config.TrackerCredentials{"trakt": {Token: "old", RefreshToken: "old-refresh", Username: "old-user", TokenExpiry: expiry}}
 			path := filepath.Join(t.TempDir(), "settings.json")
 			original := `{"Settings":{"trakt_token":"old","trakt_username":"persisted-user"}}`

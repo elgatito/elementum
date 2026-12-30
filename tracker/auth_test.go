@@ -303,6 +303,28 @@ func TestRefreshFailurePreservesCredentials(t *testing.T) {
 	}
 }
 
+// Only the tracker selected in settings tells the user about a failed login, another linked one is not in use.
+func TestRefreshFailureMessage(t *testing.T) {
+	setupAuth(t)
+	cfg := config.Get()
+	oldProvider := cfg.TrackerProvider
+	t.Cleanup(func() { cfg.TrackerProvider = oldProvider })
+
+	for _, f := range []*fakeFlow{
+		{refresh: func(string) (*Token, error) { return nil, errors.New("refresh failed") }},
+		{refresh: func(string) (*Token, error) { return &Token{}, nil }},
+	} {
+		for selected, want := range map[string]int{"another": 0, "none": 0, fakeProvider{}.ID(): 1} {
+			cfg.TrackerProvider = selected
+			ui.Default.Poll(context.Background(), "tracker-auth-tests", nil, 0) // empties the queue
+			_ = RefreshDeviceToken(fakeProvider{}, f, 90*time.Minute)
+			if events := ui.Default.Poll(context.Background(), "tracker-auth-tests", new(int64), 0); len(events) != want {
+				t.Errorf("selected %s: got %d messages, want %d", selected, len(events), want)
+			}
+		}
+	}
+}
+
 type fakeLoginDialog struct {
 	canceled atomic.Bool
 	updates  atomic.Int32
