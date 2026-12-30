@@ -77,11 +77,11 @@ func (s *slowTMDB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.running--
 		s.mu.Unlock()
 		id := strings.Split(name, "/")[1]
-		fmt.Fprintf(w, `{"id": %s, "title": "m%s", "air_date": "2999-01-01"}`, id, id)
+		fmt.Fprintf(w, `{"id": %s, "title": "m%s", "name": "m%s", "air_date": "2999-01-01"}`, id, id, id)
 		return
 	}
 	var ids []string
-	for i := 1; i <= 20; i++ {
+	for i := 1; i <= 20 && page <= 3; i++ {
 		ids = append(ids, fmt.Sprintf(`{"id": %d}`, page*100+i))
 	}
 	fmt.Fprintf(w, `{"total_results": 60, "results": [%s]}`, strings.Join(ids, ","))
@@ -109,7 +109,13 @@ func stubPages(t *testing.T, trakt http.HandlerFunc) (*slowTMDB, func(path strin
 	reqapi.TMDBAPI.Endpoint = srv.URL
 	setResultsPerPage(t, 20)
 	nextPage.delay = 20 * time.Millisecond
-	t.Cleanup(srv.Close)
+	oldLimit := reqapi.TMDBAPI.RateLimiter
+	reqapi.TMDBAPI.RateLimiter = util.NewRateLimiter(10000, time.Second, 50)
+	t.Cleanup(func() {
+		nextPage.halt()
+		srv.Close()
+		reqapi.TMDBAPI.RateLimiter = oldLimit
+	})
 	return tmdb, open
 }
 
@@ -175,6 +181,42 @@ func TestNextPageLoadingStops(t *testing.T) {
 	defer tmdb.mu.Unlock()
 	if tmdb.requests["page 4"] != 0 {
 		t.Error("asked for a page after the last one")
+	}
+}
+
+// Following "next page" shows everything TMDB found once, whatever the size of a page is.
+func TestSearchPages(t *testing.T) {
+	var want []string
+	for page := 1; page <= 3; page++ {
+		for i := 1; i <= 20; i++ {
+			want = append(want, fmt.Sprintf("m%d", page*100+i))
+		}
+	}
+	for _, path := range []string{"/movies/search?q=a", "/shows/search?q=a"} {
+		for _, perPage := range []int{15, 20, 50} {
+			t.Run(fmt.Sprint(path, perPage), func(t *testing.T) {
+				tmdb, open := stubPages(t, http.NotFound)
+				close(tmdb.hold)
+				setResultsPerPage(t, perPage)
+
+				var got []string
+				for path := path; path != "" && len(got) <= len(want); {
+					items := open(path)
+					path = ""
+					if n := len(items) - 1; n >= 0 && strings.Contains(items[n].Path, "page=") {
+						path = strings.TrimPrefix(items[n].Path, "plugin://test")
+						items = items[:n]
+					}
+					if len(items) != min(perPage, len(want)-len(got)) {
+						t.Errorf("a page of %d after %d results", len(items), len(got))
+					}
+					got = append(got, labels(items)...)
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%d of %d results: %v", len(got), len(want), got)
+				}
+			})
+		}
 	}
 }
 

@@ -202,7 +202,7 @@ func titleSearch[T any](search func(page int) ([]*T, int), describe func(*T) tit
 	for pg := 1; pg <= titleSearchMaxPages; pg++ {
 		results, total := search(pg)
 		all = append(all, results...)
-		if len(results) == 0 || pg*TMDBResultsPerPage >= total {
+		if pg*TMDBResultsPerPage >= total { // total is -1 after an error
 			break
 		}
 	}
@@ -236,7 +236,7 @@ func FindMovies(filters url.Values, language string, page, perPage int, opts ...
 		if slices.Contains(opts, OnlyIDs) {
 			return nil, 0 // the search has loaded all its pages already
 		}
-		return titleSearch(func(pg int) ([]*Movie, int) { return SearchMovies(title, language, pg) }, movieSearchItem, params, page, perPage)
+		return titleSearch(func(pg int) ([]*Movie, int) { return SearchMovies(title, language, pg, TMDBResultsPerPage) }, movieSearchItem, params, page, perPage)
 	}
 	return DiscoverMovies(params, language, page, perPage, opts...)
 }
@@ -248,7 +248,7 @@ func FindShows(filters url.Values, language string, page, perPage int, opts ...L
 		if slices.Contains(opts, OnlyIDs) {
 			return nil, 0
 		}
-		return titleSearch(func(pg int) ([]*Show, int) { return SearchShows(title, language, pg) }, showSearchItem, params, page, perPage)
+		return titleSearch(func(pg int) ([]*Show, int) { return SearchShows(title, language, pg, TMDBResultsPerPage) }, showSearchItem, params, page, perPage)
 	}
 	return DiscoverShows(params, language, page, perPage, opts...)
 }

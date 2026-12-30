@@ -79,16 +79,7 @@ func GetShows(showIds []int, language string) Shows {
 }
 
 // SearchShows ...
-func SearchShows(query string, language string, page int) (Shows, int) {
-	ids, total := searchIDs("tv", query, language, page)
-	if len(ids) == 0 {
-		return nil, 0
-	}
-	return getMany(ids, func(id int) *Show { return ListedShowWithArt(id, language) }), total
-}
-
-// SearchShowsPerPage is SearchShows re-sliced into perPage results per page, like the lists.
-func SearchShowsPerPage(query string, language string, page int, perPage int, opts ...ListOption) (Shows, int) {
+func SearchShows(query string, language string, page int, perPage int, opts ...ListOption) (Shows, int) {
 	return listShows("search/tv", napping.Params{"query": query, "language": language, "include_adult": "false"}, page, perPage, opts...)
 }
 

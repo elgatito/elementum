@@ -84,18 +84,7 @@ func GetMovieGenres(language string) []*Genre {
 }
 
 // SearchMovies ...
-func SearchMovies(query string, language string, page int) (Movies, int) {
-	defer perf.ScopeTimer()()
-
-	ids, total := searchIDs("movie", query, language, page)
-	if len(ids) == 0 {
-		return nil, 0
-	}
-	return MoviesByID(ids, language), total
-}
-
-// SearchMoviesPerPage is SearchMovies re-sliced into perPage results per page, like the lists.
-func SearchMoviesPerPage(query string, language string, page int, perPage int, opts ...ListOption) (Movies, int) {
+func SearchMovies(query string, language string, page int, perPage int, opts ...ListOption) (Movies, int) {
 	return listMovies("search/movie", napping.Params{"query": query, "language": language, "include_adult": "false"}, page, perPage, opts...)
 }
 

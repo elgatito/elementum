@@ -164,10 +164,10 @@ func (Server) Search(c *gin.Context, p SearchParams) {
 	}
 	tmdbList(c, p.Page, p.Limit, p.Lang, p.Type, false, nil, nil, func(_ tmdb.DiscoverFilters, lang string, page, limit int) ([]MediaItem, int) {
 		if p.Type == SearchTypeMovie {
-			movies, total := tmdb.SearchMoviesPerPage(p.Query, lang, page, limit, tmdb.Lite)
+			movies, total := tmdb.SearchMovies(p.Query, lang, page, limit, tmdb.Lite)
 			return movieItems(movies), total
 		}
-		shows, total := tmdb.SearchShowsPerPage(p.Query, lang, page, limit, tmdb.Lite)
+		shows, total := tmdb.SearchShows(p.Query, lang, page, limit, tmdb.Lite)
 		return showItems(shows), total
 	})
 }

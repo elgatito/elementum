@@ -423,9 +423,9 @@ func SearchMovies(ctx *gin.Context) {
 	// Update query last use date to show it on the top
 	database.GetStorm().AddSearchHistory(historyType, query)
 
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	movies, total := tmdb.SearchMovies(query, config.Get().Language, page)
-	renderMovies(ctx, movies, page, total, false)
+	showMovies(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Movie, int) {
+		return tmdb.SearchMovies(query, language, page, perPage, opts...)
+	})
 }
 
 func movieLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, tmdbID string) []*bittorrent.TorrentFile {

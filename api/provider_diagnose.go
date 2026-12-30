@@ -131,8 +131,8 @@ func diagnoseSubject(xbmcHost *xbmc.XBMCHost, kind int, query string) (method, s
 	language := config.Get().Language
 
 	if kind == 0 {
-		found, _ := tmdb.SearchMovies(query, language, 1)
-		if len(found) == 0 {
+		found, _ := tmdb.SearchMovies(query, language, 1, 1, tmdb.OnlyIDs)
+		if found[0] == nil {
 			return
 		}
 		movie := tmdb.GetMovieByID(strconv.Itoa(found[0].ID), language)
@@ -150,8 +150,8 @@ func diagnoseSubject(xbmcHost *xbmc.XBMCHost, kind int, query string) (method, s
 		}
 	}
 
-	found, _ := tmdb.SearchShows(query, language, 1)
-	if len(found) == 0 {
+	found, _ := tmdb.SearchShows(query, language, 1, 1, tmdb.OnlyIDs)
+	if found[0] == nil {
 		return
 	}
 	show := tmdb.GetShow(found[0].ID, language)

@@ -308,9 +308,9 @@ func SearchShows(ctx *gin.Context) {
 	// Update query last use date to show it on the top
 	database.GetStorm().AddSearchHistory(historyType, query)
 
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	shows, total := tmdb.SearchShows(query, config.Get().Language, page)
-	renderShows(ctx, shows, page, total, false)
+	showShows(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Show, int) {
+		return tmdb.SearchShows(query, language, page, perPage, opts...)
+	})
 }
 
 // ShowSeasons ...

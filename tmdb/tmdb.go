@@ -205,32 +205,6 @@ func parsePopularity(raw any) float64 {
 	return 0
 }
 
-// searchIDs returns ids of the movies ("movie") or shows ("tv") found by the text and how many there are in total.
-func searchIDs(kind, query, language string, page int) (ids []int, total int) {
-	var results EntityList
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: "/search/" + kind,
-		Params: napping.Params{
-			"api_key":       apiKey,
-			"query":         query,
-			"page":          strconv.Itoa(page),
-			"language":      language,
-			"include_adult": "false",
-		}.AsUrlValues(),
-		Result:      &results,
-		Description: "search " + kind,
-	}
-
-	if err := req.Do(); err != nil {
-		return nil, 0
-	}
-	for _, e := range results.Results {
-		ids = append(ids, e.ID)
-	}
-	return ids, results.TotalResults
-}
-
 // getGenres returns the genres of movies ("movie") or shows ("tv") by name.
 func getGenres(kind, language string) []*Genre {
 	defer perf.ScopeTimer()()
