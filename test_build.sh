@@ -36,6 +36,10 @@ function manage {
     DEST_HOST="127.0.0.1"
   else
     DEST_HOST="$winhost"
+    # With mirrored networking the name server is not the Windows host
+    if [[ "$(wslinfo --networking-mode 2>/dev/null)" == "mirrored" ]]; then
+      DEST_HOST="127.0.0.1"
+    fi
   fi
 
   set +e
