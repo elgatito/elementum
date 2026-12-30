@@ -238,7 +238,7 @@ func TestCalendars(t *testing.T) {
 	if items[0].Path != "plugin://test/search?q=S+S02E05" {
 		t.Errorf("path: %s", items[0].Path)
 	}
-	want := []string{"/library/show/add/800", "/shows/", "/show/800/season/2/episode/5/unwatched", "/show/800/watchlist/add", "/show/800/collection/add", "/show/800/seasons", "/setviewmode/tvshows"}
+	want := []string{"/library/show/add/800", "/shows/", "/show/800/season/2/episode/5/unwatched", "/show/800/watchlist/add", "/show/800/collection/add", "/show/800/seasons", "/setviewmode/episodes"}
 	if got := items[0].menuPaths(); !slices.Equal(got, want) {
 		t.Errorf("menu:\n%v, want\n%v", got, want)
 	}

@@ -340,7 +340,7 @@ func renderCalendarShows(ctx *gin.Context, shows []*trakt.CalendarShow, total, p
 
 		// TODO: calendar show episodes, but library, watchlist and collection actions are for shows, which might be confusing
 		watched := watchedAction(fmt.Sprintf("/show/%d/season/%d/episode/%d", showID, season, number), item.Info.PlayCount > 0)
-		item.ContextMenu = mediaMenu(showType, showID, watched, e.openShowAction())
+		item.ContextMenu = mediaMenu(showType, showID, "episodes", watched, e.openShowAction())
 		return item
 	})
 }

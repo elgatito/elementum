@@ -97,7 +97,7 @@ func TVGenres(ctx *gin.Context) {
 			ContextMenu: [][]string{
 				{"LOCALIZE[30237]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/shows/genre/%s", strconv.Itoa(genre.ID)))},
 				{"LOCALIZE[30238]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/episodes/genre/%s", strconv.Itoa(genre.ID)))},
-				{"LOCALIZE[30144]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_tvshows_genres"))},
+				{"LOCALIZE[30145]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_tvshows_genres"))},
 			},
 		})
 	}
@@ -116,11 +116,11 @@ func TVLanguages(ctx *gin.Context) {
 			ContextMenu: [][]string{
 				{"LOCALIZE[30237]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/shows/language/%s", language.Iso639_1))},
 				{"LOCALIZE[30238]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/episodes/language/%s", language.Iso639_1))},
-				{"LOCALIZE[30144]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_tvshows_languages"))},
+				{"LOCALIZE[30145]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_tvshows_genres"))},
 			},
 		})
 	}
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_tvshows_languages", filterListItems(items)))
+	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_tvshows_genres", filterListItems(items)))
 }
 
 // TVCountries ...
@@ -135,11 +135,11 @@ func TVCountries(ctx *gin.Context) {
 			ContextMenu: [][]string{
 				{"LOCALIZE[30237]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/shows/country/%s", country.Iso31661))},
 				{"LOCALIZE[30238]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/episodes/country/%s", country.Iso31661))},
-				{"LOCALIZE[30144]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_tvshows_countries"))},
+				{"LOCALIZE[30145]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_tvshows_genres"))},
 			},
 		})
 	}
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_tvshows_countries", filterListItems(items)))
+	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_tvshows_genres", filterListItems(items)))
 }
 
 // TVLibrary ...

@@ -81,18 +81,25 @@ func oldKodiMenu(menu [][]string) [][]string {
 	return menu
 }
 
-// mediaMenu is the context menu of a movie or show. watched is its watched action, extra goes before the view mode.
-func mediaMenu(media string, id int, watched []string, extra ...[]string) [][]string {
+// setDefaultView offers to open all lists of this type like the shown one. contentType is the one of the list.
+func setDefaultView(contentType string) []string {
+	label := map[string]string{"movies": "30034", "tvshows": "30035", "episodes": "30037"}[contentType]
+	return runPlugin(label, "/setviewmode/%s", contentType)
+}
+
+// mediaMenu is the context menu of a movie or show, in a list of contentType. watched is its watched action, extra goes
+// before the view mode.
+func mediaMenu(media string, id int, contentType string, watched []string, extra ...[]string) [][]string {
 	tmdbID := strconv.Itoa(id)
 	inLibrary := false
 	inWatchlist, inCollection := inMoviesWatchlist, inMoviesCollection
-	home, viewMode := containerUpdate("LOCALIZE[30619];;LOCALIZE[30214]", "/movies/"), runPlugin("30034", "/setviewmode/movies")
+	home := containerUpdate("LOCALIZE[30619];;LOCALIZE[30214]", "/movies/")
 	if media == movieType {
 		inLibrary = uid.IsDuplicateMovie(tmdbID) || library.IsInLibrary(id, library.MovieType)
 	} else {
 		inLibrary = uid.IsDuplicateShow(tmdbID) || library.IsInLibrary(id, library.ShowType)
 		inWatchlist, inCollection = inShowsWatchlist, inShowsCollection
-		home, viewMode = containerUpdate("LOCALIZE[30619];;LOCALIZE[30215]", "/shows/"), runPlugin("30035", "/setviewmode/tvshows")
+		home = containerUpdate("LOCALIZE[30619];;LOCALIZE[30215]", "/shows/")
 	}
 
 	libraryActions := [][]string{runPlugin("30252", "/library/%s/add/%d", media, id)}
@@ -112,7 +119,7 @@ func mediaMenu(media string, id int, watched []string, extra ...[]string) [][]st
 	}
 
 	menu := append([][]string{home, watched, watchlist, collection}, extra...)
-	return oldKodiMenu(append(libraryActions, trackerContextMenu(append(menu, viewMode))...))
+	return oldKodiMenu(append(libraryActions, trackerContextMenu(append(menu, setDefaultView(contentType)))...))
 }
 
 // setPlayable makes item play the movie or episode at path, and returns the menu entry for the other way to
@@ -134,7 +141,7 @@ func setMovieItem(xbmcHost *xbmc.XBMCHost, item *xbmc.ListItem, id, year int) *x
 	path := fmt.Sprintf("/movie/%d", id)
 	play := setPlayable(item, path, fmt.Sprintf("%s (%d)", item.Info.OriginalTitle, year), config.Get().ChooseStreamAutoMovie)
 	setMovieItemProgress(xbmcHost, item.Path, id)
-	item.ContextMenu = append([][]string{play}, mediaMenu(movieType, id, watchedAction(path, item.Info.PlayCount > 0))...)
+	item.ContextMenu = append([][]string{play}, mediaMenu(movieType, id, "movies", watchedAction(path, item.Info.PlayCount > 0))...)
 	return item
 }
 
@@ -142,7 +149,7 @@ func setMovieItem(xbmcHost *xbmc.XBMCHost, item *xbmc.ListItem, id, year int) *x
 func setShowItem(item *xbmc.ListItem, id int) *xbmc.ListItem {
 	path := fmt.Sprintf("/show/%d", id)
 	item.Path = URLForXBMC("%s/seasons", path)
-	item.ContextMenu = mediaMenu(showType, id, watchedAction(path, item.Info.PlayCount > 0))
+	item.ContextMenu = mediaMenu(showType, id, "tvshows", watchedAction(path, item.Info.PlayCount > 0))
 	return item
 }
 
@@ -153,5 +160,5 @@ func setEpisodeItem(xbmcHost *xbmc.XBMCHost, item *xbmc.ListItem, showID, season
 	setEpisodeItemProgress(xbmcHost, item.Path, showID, season, episode)
 
 	menu := append([][]string{play, watchedAction(path, item.Info.PlayCount > 0)}, extra...)
-	item.ContextMenu = oldKodiMenu(append(menu, runPlugin("30037", "/setviewmode/episodes")))
+	item.ContextMenu = oldKodiMenu(append(menu, setDefaultView("episodes")))
 }

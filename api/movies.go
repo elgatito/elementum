@@ -149,11 +149,11 @@ func MovieLanguages(ctx *gin.Context) {
 			Path:  URLForXBMC("/movies/popular/language/%s", language.Iso639_1),
 			ContextMenu: [][]string{
 				{"LOCALIZE[30236]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/movies/recent/language/%s", language.Iso639_1))},
-				{"LOCALIZE[30144]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_movies_languages"))},
+				{"LOCALIZE[30144]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_movies_genres"))},
 			},
 		})
 	}
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies_languages", filterListItems(items)))
+	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies_genres", filterListItems(items)))
 }
 
 // MovieCountries ...
@@ -167,11 +167,11 @@ func MovieCountries(ctx *gin.Context) {
 			Path:  URLForXBMC("/movies/popular/country/%s", country.Iso31661),
 			ContextMenu: [][]string{
 				{"LOCALIZE[30236]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/movies/recent/country/%s", country.Iso31661))},
-				{"LOCALIZE[30144]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_movies_countries"))},
+				{"LOCALIZE[30144]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_movies_genres"))},
 			},
 		})
 	}
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies_countries", filterListItems(items)))
+	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies_genres", filterListItems(items)))
 }
 
 // MovieLibrary ...
