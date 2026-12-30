@@ -72,6 +72,7 @@ func newKodiVideo(k watchedKey, uids *uid.UniqueIDs, resume *uid.Resume, file st
 	return kodiVideo{k, uids, resume, uids.Playcount, show, fmt.Sprintf("%s%x", kodiPrefix(k.mediaType, uids.Kodi), xxhash.Sum64String(file))}
 }
 
+// kodiMovies returns the movies of the Kodi library. The ID of those that are not identified yet is 0.
 func kodiMovies() (ret []kodiVideo) {
 	l := uid.Get()
 	mu := l.GetMutex(uid.MoviesMutex)
@@ -79,9 +80,7 @@ func kodiMovies() (ret []kodiVideo) {
 	defer mu.RUnlock()
 
 	for _, m := range l.Movies {
-		if m.UIDs.TMDB != 0 {
-			ret = append(ret, newKodiVideo(watchedKey{mediaType: MovieType, id: m.UIDs.TMDB}, m.UIDs, m.Resume, m.File, 0))
-		}
+		ret = append(ret, newKodiVideo(watchedKey{mediaType: MovieType, id: m.UIDs.TMDB}, m.UIDs, m.Resume, m.File, 0))
 	}
 	return
 }
@@ -98,7 +97,7 @@ func kodiEpisodes(shows ...int) (ret []kodiVideo) {
 	defer mu.RUnlock()
 
 	for _, s := range l.Shows {
-		if s.UIDs.TMDB == 0 || (len(shows) != 0 && !wanted[s.ID]) {
+		if len(shows) != 0 && !wanted[s.ID] {
 			continue
 		}
 		for _, e := range s.Episodes {
@@ -368,6 +367,7 @@ func (s *watchedStates) fromKodi(videos []kodiVideo, readAt time.Time) (behind [
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.load()
+	videos = slices.DeleteFunc(videos, func(v kodiVideo) bool { return v.id == 0 }) // not identified yet
 
 	var changed []*database.WatchedItem
 	var confirmed []kodiVideo

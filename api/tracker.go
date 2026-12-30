@@ -161,10 +161,14 @@ func traktListsView(media, menu, view string) gin.HandlerFunc {
 			return cmp.Compare(a.Name, b.Name)
 		})
 
+		pinned := &MovieMenu
+		if media == "shows" {
+			pinned = &TVMenu
+		}
 		for _, list := range lists {
 			link := URLForXBMC("/%s/trakt/lists/%s/%d", media, list.Username(), list.ID())
 			menuItem := []string{"LOCALIZE[30520]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/%s/add", menu), "name", list.Name, "link", link))}
-			if MovieMenu.Contains(addAction, &MenuItem{Name: list.Name, Link: link}) {
+			if pinned.Contains(addAction, &MenuItem{Name: list.Name, Link: link}) {
 				menuItem = []string{"LOCALIZE[30521]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/%s/remove", menu), "name", list.Name, "link", link))}
 			}
 

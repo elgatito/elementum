@@ -278,13 +278,11 @@ func lastChange(db *bolt.DB) (id string) {
 	return id
 }
 
-// markClosed syncs the file and notes that, the next start needs no check then. The cache can have much to sync.
+// markClosed syncs the file and notes that, the next start needs no check then.
 func (d *Database) markClosed(db *bolt.DB) {
-	if !d.isCaching {
-		if err := db.Sync(); err != nil {
-			log.Errorf("Could not sync %s: %s", d.filePath, err)
-			return
-		}
+	if err := db.Sync(); err != nil {
+		log.Errorf("Could not sync %s: %s", d.filePath, err)
+		return
 	}
 	os.WriteFile(d.filePath+".closed", []byte(lastChange(db)), 0600)
 }

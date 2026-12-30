@@ -98,3 +98,33 @@ func TestRefreshRemovedItems(t *testing.T) {
 		t.Error("the list changed for those who still read it")
 	}
 }
+
+// Kodi does not answer for one of the shows: what was seen there before must stay, until the show has really gone.
+func TestRefreshKeepsSeenOfUnreadShow(t *testing.T) {
+	fails, isGone := false, false
+	useKodi(t, func(req kodiRequest) any {
+		var params struct{ TVShowID int }
+		json.Unmarshal(req.Params, &params)
+		switch {
+		case fails && req.Method == "VideoLibrary.GetEpisodes" && params.TVShowID == 1:
+			return nil
+		case isGone && req.Method == "VideoLibrary.GetTVShows":
+			return kodiItem{"tvshows": []kodiItem{{"tvshowid": 2, "uniqueid": kodiItem{"tmdb": "102"}}}}
+		}
+		return twoShows(req)
+	})
+	resetStates()
+	t.Cleanup(resetStates)
+	for _, c := range []struct {
+		fails, isGone bool
+		want          int
+	}{{false, false, 2}, {true, false, 2}, {false, true, 1}} {
+		fails, isGone = c.fails, c.isGone
+		if err := RefreshShows(); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(states.kodi); n != c.want {
+			t.Errorf("%+v: %d episodes are known", c, n)
+		}
+	}
+}

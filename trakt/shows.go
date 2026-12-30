@@ -219,6 +219,7 @@ func (show *Show) ToListItem() (item *xbmc.ListItem) {
 
 	if config.Get().ShowUnwatchedEpisodesNumber && item.Properties != nil && tmdbShow != nil {
 		totalEpisodes := tmdbShow.CountEpisodesNumber()
+		tmdbShow.NumberOfEpisodes = totalEpisodes // what a watched show counts as watched
 		item.Properties.TotalSeasons = strconv.Itoa(tmdbShow.CountRealSeasons())
 		item.Properties.TotalEpisodes = strconv.Itoa(totalEpisodes)
 

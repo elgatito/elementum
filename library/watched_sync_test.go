@@ -54,6 +54,7 @@ type kodiLibrary struct {
 	mu     sync.Mutex
 	videos []*video
 	off    bool // refuses writes, and has no items
+	partly bool // does not tell the episodes, and nobody knows the movie
 	writes int
 }
 
@@ -102,6 +103,9 @@ func (k *kodiLibrary) answer(req kodiRequest) any {
 	case "VideoLibrary.GetSeasons":
 		return kodiItem{"seasons": []kodiItem{{"seasonid": 1, "tvshowid": 1, "season": 1}}}
 	case "VideoLibrary.GetEpisodes":
+		if k.partly {
+			return nil
+		}
 		for _, v := range k.videos {
 			if v.episode != 0 {
 				list = append(list, kodiItem{"episodeid": v.id, "tvshowid": 1, "season": v.season, "episode": v.episode, "playcount": v.playcount, "file": v.file})
@@ -111,7 +115,11 @@ func (k *kodiLibrary) answer(req kodiRequest) any {
 	case "VideoLibrary.GetMovies":
 		for _, v := range k.videos {
 			if v.episode == 0 {
-				list = append(list, kodiItem{"movieid": v.id, "playcount": v.playcount, "file": v.file, "uniqueid": kodiItem{"tmdb": fmt.Sprint(cmp.Or(v.tmdb, testMovie))}})
+				id := fmt.Sprint(cmp.Or(v.tmdb, testMovie))
+				if k.partly {
+					id = ""
+				}
+				list = append(list, kodiItem{"movieid": v.id, "playcount": v.playcount, "file": v.file, "uniqueid": kodiItem{"tmdb": id}})
 			}
 		}
 		return kodiItem{"movies": list}
@@ -403,6 +411,36 @@ func TestChangedInKodi(t *testing.T) {
 	if w.adds != 1 || k.writes != 0 {
 		t.Errorf("%d plays added on the tracker, want 1; %d writes to Kodi, want 0", w.adds, k.writes)
 	}
+}
+
+// A refresh that could not read or identify everything must not hide what the user changes next.
+func TestChangedAfterPartOfLibrary(t *testing.T) {
+	k, w := watchedWorld(t)
+	k.partly = true
+	Refresh()
+	k.partly = false
+	k.set(1, 1, 0)
+	k.set(0, 0, 0)
+	Refresh()
+	confirm(t)
+	expect(t, k, w, 1, 1, false)
+	expect(t, k, w, 1, 2, true)
+	expect(t, k, w, 0, 0, false)
+}
+
+// What a new item needs from the tracker is asked for again if the sync failed.
+func TestAddedToKodiIsNotForgotten(t *testing.T) {
+	_, w := watchedWorld(t)
+	for _, fails := range []bool{true, false} {
+		w.fails = fails
+		w.set(1, 1, true)
+		isKodiAdded.Store(true)
+		syncTracker(t)
+		if isKodiAdded.Load() != fails {
+			t.Errorf("after a sync that failed %v: waiting %v", fails, !fails)
+		}
+	}
+	isKodiAdded.Store(false)
 }
 
 // Kodi can lose a state for a moment, and gives an item it refreshes a new ID. Neither is a change made by the user.

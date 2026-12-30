@@ -134,17 +134,21 @@ func IsMyCalendar(path string) bool { return strings.HasPrefix(path, "my/") }
 func calendar[T any](path string, page int, expire time.Duration, buckets ...tracker.Bucket) (items []*T, total int, err error) {
 	defer perf.ScopeTimer()()
 
+	header := GetAvailableHeader()
+	if IsMyCalendar(path) { // needs the login, also when nothing has confirmed yet that it works
+		header = GetAuthenticatedHeader()
+	}
 	req := &reqapi.Request{
 		API:         reqapi.TraktAPI,
 		URL:         "calendars/" + path,
-		Header:      GetAvailableHeader(),
+		Header:      header,
 		Params:      pageParams(page, config.Get().ResultsPerPage),
 		Result:      &items,
 		Description: "calendar",
 
 		Cache:            true,
 		CacheExpire:      expire,
-		CacheForceExpire: len(buckets) > 0 && tracker.Changed(NewProvider(), "calendar."+path, buckets...),
+		CacheForceExpire: len(buckets) > 0 && tracker.Changed(NewProvider(), fmt.Sprintf("calendar.%s.%d", path, page), buckets...),
 	}
 	if err = req.Do(); err != nil {
 		return nil, 0, err

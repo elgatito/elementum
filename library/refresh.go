@@ -317,11 +317,14 @@ func RefreshShows() error {
 			parseUniqueID(EpisodeType, e.UIDs, e.XbmcUIDs, "", 0)
 		}
 	}
+	isRead := !slices.ContainsFunc(l.Shows, func(s *uid.Show) bool { return len(s.Episodes) == 0 }) // else a request may have failed
 	mu.Unlock()
 
 	if errEpisodes == nil {
 		videos := kodiEpisodes()
-		states.keepKodi(EpisodeType, videos)
+		if isRead {
+			states.keepKodi(EpisodeType, videos)
+		}
 		syncKodiWatched(xbmcHost, videos, started)
 	}
 	return nil

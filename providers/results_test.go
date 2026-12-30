@@ -115,6 +115,27 @@ func TestPrivateTorrentFiles(t *testing.T) {
 	}
 }
 
+// What a provider sends as trackers must not replace those of the file: a private torrent has no other way to peers.
+func TestTrackersOfProviderAndFile(t *testing.T) {
+	change(t, func(c *config.Configuration) {
+		c.Info, c.InternalProxyEnabled = &xbmc.AddonInfo{TempPath: t.TempDir()}, false
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "d8:announce14:http://a/?key=4:infod6:lengthi5e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:privatei1eee")
+	}))
+	defer srv.Close()
+
+	got := process(&bittorrent.TorrentFile{URI: srv.URL + "/A", Provider: "A", Name: "a", Trackers: []string{"http://b/"}})
+	if len(got) != 1 {
+		t.Fatalf("got %d torrents, want 1", len(got))
+	}
+	b, _ := os.ReadFile(got[0].URI)
+	again := &bittorrent.TorrentFile{}
+	if err := again.LoadFromBytes(b); err != nil || !slices.Equal(again.Trackers, []string{"http://b/", "http://a/?key="}) {
+		t.Errorf("the file has the trackers %q, %v", again.Trackers, err)
+	}
+}
+
 // Equal torrents come in one order, not in another one with each search.
 func TestSearchOrder(t *testing.T) {
 	list := func() (out []*bittorrent.TorrentFile) {

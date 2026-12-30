@@ -128,6 +128,29 @@ func TestStaleSurvivesFailedRefresh(t *testing.T) {
 	}
 }
 
+// The caller knows only once that a list has changed. If the request for it fails, the old one must not come back.
+func TestFailedForcedRequest(t *testing.T) {
+	s := newServer(t)
+	close(s.hold)
+	get := func(force bool) (int, error) {
+		var p page
+		err := (&reqapi.Request{API: s.api, URL: "forced", Result: &p, Cache: true, CacheExpire: time.Hour, CacheForceExpire: force}).Do()
+		return p.Version, err
+	}
+	get(false)
+	if v, err := get(false); v != 1 || err != nil {
+		t.Fatalf("not from the cache: %d, %v", v, err)
+	}
+	s.status.Store(500)
+	if _, err := get(true); err == nil {
+		t.Fatal("no error")
+	}
+	s.status.Store(200)
+	if v, err := get(false); v != 3 || err != nil {
+		t.Errorf("got version %d, %v", v, err)
+	}
+}
+
 func TestStaleNotFoundIsNotKept(t *testing.T) {
 	s := newServer(t)
 	close(s.hold)

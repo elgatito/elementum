@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,9 +24,10 @@ import (
 )
 
 type kodiItem struct {
-	Label string     `json:"label"`
-	Path  string     `json:"path"`
-	Menu  [][]string `json:"context_menu"`
+	Label      string                  `json:"label"`
+	Path       string                  `json:"path"`
+	Menu       [][]string              `json:"context_menu"`
+	Properties xbmc.ListItemProperties `json:"properties"`
 }
 
 // menuPaths are the plugin paths of the context menu, without the plugin's name.
@@ -101,6 +104,111 @@ func traktList(w http.ResponseWriter, n int, entry func(i int) string) {
 
 func movieJSON(i int) string {
 	return fmt.Sprintf(`{"title": "M%d", "year": 2000, "released": "2999-01-%02d", "ids": {"trakt": %d, "tmdb": %d}}`, i, i, 700+i, 700+i)
+}
+
+// After a start nothing has told yet that the login works, and Trakt refuses the account's own calendars without it.
+func TestMyCalendarHasLogin(t *testing.T) {
+	open := stubKodi(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/last_activities"):
+			fmt.Fprint(w, `{}`)
+		case r.Header.Get("Authorization") == "":
+			w.WriteHeader(http.StatusUnauthorized)
+		case strings.HasSuffix(r.URL.Path, "/movies"):
+			traktList(w, 1, func(i int) string { return `{"movie": ` + movieJSON(i+20) + `}` })
+		default:
+			traktList(w, 1, func(i int) string {
+				return `{"first_aired": "2999-01-01T00:00:00Z", "episode": ` + episodeJSON(1, i, 1) + `, "show": ` + movieJSON(i+50) + `}`
+			})
+		}
+	})
+	for _, path := range []string{"/movies/trakt/calendars/movies", "/shows/trakt/calendars/shows"} {
+		config.Get().TraktAuthorized = false
+		if items := open(path); len(items) != 1 {
+			t.Errorf("%s: %v", path, labels(items))
+		}
+	}
+}
+
+// After a change all pages of a calendar are read again: with one of them old, movies would be missing or shown twice.
+func TestMyCalendarPagesAfterChange(t *testing.T) {
+	var changed atomic.Int64
+	var pages [3]atomic.Int32
+	open := stubKodi(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/last_activities") {
+			fmt.Fprintf(w, `{"movies": {"watchlisted_at": "%s"}}`, time.Unix(changed.Load(), 0).UTC().Format(time.RFC3339))
+			return
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		pages[page].Add(1)
+		w.Header().Set("X-Pagination-Item-Count", "6")
+		traktList(w, 3, func(i int) string { return `{"movie": ` + movieJSON(i+20) + `}` })
+	})
+	for want := int32(1); want <= 2; want++ {
+		changed.Store(int64(want))
+		for range 2 {
+			open("/movies/trakt/calendars/movies")
+			open("/movies/trakt/calendars/movies?page=2")
+		}
+		if first, second := pages[1].Load(), pages[2].Load(); first != want || second != want {
+			t.Errorf("after %d changes page 1 was read %d times and page 2 %d times", want, first, second)
+		}
+	}
+}
+
+// A watched show has nothing left to watch, also if TMDB knows episodes that are not aired yet.
+func TestUnwatchedEpisodesOfTraktShow(t *testing.T) {
+	open := stubKodi(t, func(w http.ResponseWriter, _ *http.Request) {
+		traktList(w, 1, func(int) string { return `{"show": {"title": "S", "ids": {"trakt": 810, "tmdb": 810}}}` })
+	})
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id": 810, "number_of_episodes": 10, "last_episode_to_air": {"season_number": 1, "episode_number": 6},
+			"seasons": [{"season_number": 1, "episode_count": 10, "air_date": "2020-01-01"}]}`)
+	}))
+	defer tmdb.Close()
+	reqapi.TMDBAPI.Endpoint = tmdb.URL
+	c := config.Get()
+	c.ForceUseTrakt, c.ShowUnwatchedEpisodesNumber, c.ShowUnairedEpisodes = true, true, false
+	playcount.Set(playcount.ShowType, true, 810)
+	defer playcount.Set(playcount.ShowType, false, 810)
+
+	items := open("/shows/trakt/watchlist")
+	if len(items) != 1 {
+		t.Fatalf("%d items", len(items))
+	}
+	if p := items[0].Properties; p.TotalEpisodes != "6" || p.WatchedEpisodes != "6" || p.UnWatchedEpisodes != "0" {
+		t.Errorf("%+v", p)
+	}
+}
+
+// A list of shows that is in the menu of shows can be removed from it.
+func TestPinnedTraktLists(t *testing.T) {
+	open := stubKodi(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/users/me/lists") {
+			traktList(w, 1, func(int) string {
+				return `{"name": "L", "ids": {"trakt": 5}, "user": {"username": "me", "ids": {"slug": "me"}}}`
+			})
+			return
+		}
+		fmt.Fprint(w, "[]")
+	})
+	c := config.Get()
+	c.TraktUsername, c.TraktAuthorized = "me", true
+	for menu, pages := range map[*Menu]string{&MovieMenu: "movies", &TVMenu: "shows"} {
+		old := menu.AddItems
+		t.Cleanup(func() { menu.AddItems = old })
+		for _, action := range []string{"add", "remove"} {
+			menu.AddItems = nil
+			if action == "remove" {
+				menu.AddItems = []*MenuItem{{Name: "L", Link: "plugin://test/" + pages + "/trakt/lists/me/5"}}
+			}
+			items := open("/" + pages + "/trakt/lists/")
+			if len(items) != 1 || !strings.Contains(items[0].menuPaths()[0], "/"+action+"?") {
+				t.Errorf("%s, want %q: %+v", pages, action, items)
+			}
+		}
+		menu.AddItems = nil
+	}
 }
 
 func TestTraktMoviePages(t *testing.T) {

@@ -430,6 +430,8 @@ func ShowEpisodes(ctx *gin.Context) {
 		}
 	}
 
+	show.SetArt(&xbmc.ListItem{}) // gets its fanart.tv images once, before all seasons need them at the same time
+
 	episodes := make(xbmc.ListItems, 0)
 	episodesCollection := make([][]*xbmc.ListItem, len(seasonsToShow))
 	wg := sync.WaitGroup{}

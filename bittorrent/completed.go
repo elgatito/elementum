@@ -123,6 +123,10 @@ func (s *Service) moveIfFinished(t *Torrent) {
 		t.IsMarkedToMove.Store(false)
 		return
 	}
+	item := database.GetStorm().GetBTItem(t.InfoHash())
+	if item == nil || item.Type == "" {
+		return // not known yet whether it is a movie or a show, it can be assigned later
+	}
 	if !s.moving.CompareAndSwap(false, true) {
 		return
 	}
@@ -132,7 +136,7 @@ func (s *Service) moveIfFinished(t *Torrent) {
 		defer s.wg.Done()
 		defer s.moving.Store(false)
 
-		err := s.moveCompleted(t)
+		err := s.moveCompleted(t, item)
 		if errors.Is(err, errMoveLater) {
 			return
 		}
@@ -160,12 +164,7 @@ func (t *Torrent) isMovedAndIdle() bool {
 
 // moveCompleted moves the downloaded files of a torrent. Copies to another disk are made while it seeds, it is paused only to
 // switch to the new files. Until then nothing is changed: a torrent that can't be moved goes on seeding from where it is.
-func (s *Service) moveCompleted(t *Torrent) error {
-	item := database.GetStorm().GetBTItem(t.InfoHash())
-	if item == nil || item.Type == "" {
-		return errMoveLater // not known yet whether it is a movie or a show, it can be assigned later
-	}
-
+func (s *Service) moveCompleted(t *Torrent, item *database.BTItem) error {
 	completedPath := s.config.CompletedShowsPath
 	if item.Type == movieType {
 		completedPath = s.config.CompletedMoviesPath

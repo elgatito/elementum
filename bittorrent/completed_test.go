@@ -294,13 +294,10 @@ func testMoveCompleted(t *testing.T, completed string) {
 		t.Fatal(err)
 	}
 
-	database.GetStorm().UpdateBTItem(tor.InfoHash(), 0, "", nil, "")
-	if err := s.moveCompleted(tor); err != errMoveLater {
-		t.Fatalf("a torrent of unknown type: %v", err)
-	}
 	database.GetStorm().UpdateBTItem(tor.InfoHash(), 0, showType, nil, "")
+	item := database.GetStorm().GetBTItem(tor.InfoHash())
 	tor.PlayerAttached.Store(1)
-	if err := s.moveCompleted(tor); err != errMoveLater {
+	if err := s.moveCompleted(tor, item); err != errMoveLater {
 		t.Fatalf("a torrent that plays: %v", err)
 	}
 	tor.PlayerAttached.Store(0)
@@ -309,7 +306,7 @@ func testMoveCompleted(t *testing.T, completed string) {
 	}
 
 	tor.UpdateStatus(0)
-	if err := s.moveCompleted(tor); err != nil {
+	if err := s.moveCompleted(tor, item); err != nil {
 		t.Fatal(err)
 	}
 	check := func(tor *Torrent) {
@@ -404,7 +401,7 @@ func TestRemoveMovedWithData(t *testing.T) {
 	cfg := &config.Configuration{DownloadPath: dir, TorrentsPath: t.TempDir(), CompletedMove: true, CompletedMoviesPath: completed}
 	tor := seedingTorrent(t, cfg, "a.mkv", "Sub/extra.part")
 	database.GetStorm().UpdateBTItem(tor.InfoHash(), 0, movieType, nil, "")
-	if err := tor.Service.moveCompleted(tor); err != nil {
+	if err := tor.Service.moveCompleted(tor, database.GetStorm().GetBTItem(tor.InfoHash())); err != nil {
 		t.Fatal(err)
 	}
 	tor.Service.RemoveTorrent(ui.For(nil), tor, RemoveOptions{ForceDrop: true, ForceDelete: true})
@@ -422,6 +419,11 @@ func TestMoveIfFinished(t *testing.T) {
 	cfg := &config.Configuration{DownloadPath: t.TempDir(), TorrentsPath: t.TempDir(), CompletedMove: true, CompletedMoviesPath: completed}
 	tor := seedingTorrent(t, cfg, "a.mkv", "b.part")
 	s := tor.Service
+	database.GetStorm().UpdateBTItem(tor.InfoHash(), 0, "", nil, "")
+	s.moveIfFinished(tor)
+	if s.moving.Load() {
+		t.Error("a torrent of unknown type keeps the others waiting")
+	}
 	database.GetStorm().UpdateBTItem(tor.InfoHash(), 0, movieType, nil, "")
 
 	f, err := NewTorrentFS(s, httptest.NewRequest("GET", "/", nil)).Open("/Show/a.mkv")
@@ -484,7 +486,7 @@ func TestMoveUnpackedArchive(t *testing.T) {
 	}
 	f.Close()
 
-	if err := tor.Service.moveCompleted(tor); err != nil {
+	if err := tor.Service.moveCompleted(tor, database.GetStorm().GetBTItem(tor.InfoHash())); err != nil {
 		t.Fatal(err)
 	}
 	if got := names(t, completed); !slices.Equal(got, []string{"a.mkv", "a.nfo"}) {

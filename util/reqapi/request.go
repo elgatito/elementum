@@ -241,6 +241,10 @@ func (r *Request) Do() (err error) {
 				}
 			}()
 		} else {
+			if err != nil && r.Cache && r.CacheForceExpire && r.CacheKey != "" {
+				// The caller knows that the entry is outdated, but does not tell again
+				cache.NewDBStore().Delete(r.CacheKey)
+			}
 			r.Error(err)
 			r.Unlock()
 			r.LogStatus()

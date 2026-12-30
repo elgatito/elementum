@@ -143,6 +143,8 @@ func refreshTracker(force bool) error {
 	defer func() {
 		if !isErrored {
 			activities.Save()
+		} else if isAdded {
+			isKodiAdded.Store(true)
 		}
 	}()
 
@@ -469,11 +471,12 @@ func RefreshTrackerLists(p tracker.Provider, isRefreshNeeded bool) error {
 			continue
 		}
 
-		if err := SyncMoviesList(list.ID, false, isRefreshNeeded); err != nil {
-			continue
-		}
-		if err := SyncShowsList(list.ID, false, isRefreshNeeded); err != nil {
-			continue
+		// shortcut: a list that failed is read again when a list changes or after a restart. As an error it would repeat
+		// the whole sync, for ever if a list can't be read at all.
+		for _, sync := range []func(string, bool, bool) error{SyncMoviesList, SyncShowsList} {
+			if err := sync(list.ID, false, isRefreshNeeded); err != nil {
+				log.Warningf("Could not sync list %s: %s", list.ID, err)
+			}
 		}
 	}
 

@@ -253,9 +253,9 @@ type watchedNumber struct {
 func newWatchedEntry(i *tracker.WatchedItem) watchedEntry {
 	watchedAt := i.LastWatchedAt
 	if watchedAt.IsZero() {
-		watchedAt = time.Now().UTC()
+		watchedAt = time.Now()
 	}
-	at := watchedAt.Format("20060102-15:04:05.000")
+	at := watchedAt.UTC().Format("20060102-15:04:05.000") // without a zone, Trakt takes it as UTC
 
 	entry := watchedEntry{IDs: tmdbRef{i.IDs.TMDB}}
 	switch i.Type {

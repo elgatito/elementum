@@ -18,6 +18,7 @@ func item(t tracker.MediaType, season, episode int) *tracker.Item {
 func TestSetWatchedRequests(t *testing.T) {
 	seen := stubTrakt(t, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{}`)) })
 	const at = `"watched_at":"20260102-03:04:05.000"`
+	local := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC).In(time.FixedZone("", 7200)) // as time.Now() is on a device
 	for name, c := range map[string]struct {
 		item *tracker.Item
 		want string
@@ -31,7 +32,7 @@ func TestSetWatchedRequests(t *testing.T) {
 		"episode zero": {item(tracker.EpisodeType, 1, 0), `{"shows":[{"ids":{"tmdb":5},"seasons":[{"number":1,"episodes":[{"number":0,` + at + `}]}]}]}`},
 	} {
 		for watched, path := range map[bool]string{true: "sync/history ", false: "sync/history/remove "} {
-			err := NewProvider().SetWatched([]*tracker.WatchedItem{{Item: *c.item, LastWatchedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}}, watched)
+			err := NewProvider().SetWatched([]*tracker.WatchedItem{{Item: *c.item, LastWatchedAt: local}}, watched)
 			if got := seen(); err != nil || !slices.Equal(got, []string{path + c.want}) {
 				t.Errorf("%s, watched %v: %v, %v", name, watched, got, err)
 			}

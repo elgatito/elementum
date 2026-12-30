@@ -114,7 +114,7 @@ func traktView[T any](fetch func(ctx *gin.Context, page int) ([]*T, int, error),
 func traktWholeView[T any](fetch func() ([]*T, error), render traktRender[T]) gin.HandlerFunc {
 	return traktView(func(*gin.Context, int) ([]*T, int, error) {
 		entries, err := fetch()
-		return entries, -1, err
+		return entries, 0, err // no next page to prepare
 	}, func(ctx *gin.Context, entries []*T, total, _ int) { render(ctx, entries, total, 0) })
 }
 

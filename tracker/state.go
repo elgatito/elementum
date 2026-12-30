@@ -134,10 +134,10 @@ func FetchList(p Provider, kind ListKind, listID string, t MediaType, refresh bo
 }
 
 // ViewItems reads a watchlist, collection or user list for display. It refreshes the list when bucket moved
-// since the last view of this kind. When p lacks the kind it returns no items and the activities error, if any.
+// since its last view. When p lacks the kind it returns no items and the activities error, if any.
 // Unlike FetchList it keeps no snapshot, so it never moves the library sync's diff base.
 func ViewItems(p Provider, kind ListKind, listID string, t MediaType, bucket Bucket) (items []*Item, err error) {
-	activities, err := GetActivities(p, fmt.Sprintf("view.%s.%d", kind, t))
+	activities, err := GetActivities(p, fmt.Sprintf("view.%s.%s.%d", kind, listID, t))
 	refresh := err != nil || activities.Changed(bucket)
 
 	if got, rerr := readList(p, kind, listID, t, refresh); rerr != ErrUnsupported {

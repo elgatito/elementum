@@ -466,12 +466,12 @@ func (t *TorrentFile) LoadFromBytes(in []byte) error {
 		t.IsPrivate = true
 	}
 
-	if len(t.Trackers) == 0 {
-		for _, trackers := range append([][]string{{torrentFile.Announce}}, torrentFile.AnnounceList...) {
-			for _, tracker := range trackers {
-				if tracker != "" && !slices.Contains(t.Trackers, tracker) {
-					t.Trackers = append(t.Trackers, tracker)
-				}
+	// Also if the provider has sent some: UpdateTorrentTrackers replaces those in the file
+	t.Trackers = slices.Clip(t.Trackers) // a copy of t can have the same list, see processLinks
+	for _, trackers := range append([][]string{{torrentFile.Announce}}, torrentFile.AnnounceList...) {
+		for _, tracker := range trackers {
+			if tracker != "" && !slices.Contains(t.Trackers, tracker) {
+				t.Trackers = append(t.Trackers, tracker)
 			}
 		}
 	}
