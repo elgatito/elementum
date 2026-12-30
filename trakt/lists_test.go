@@ -109,27 +109,57 @@ func TestCalendarRefresh(t *testing.T) {
 }
 
 func TestProgressSkipsHiddenAndFinished(t *testing.T) {
-	stubTrakt(t, func(w http.ResponseWriter, r *http.Request) {
-		switch p := r.URL.Path; {
-		case p == "/sync/watched/shows":
-			fmt.Fprint(w, `[null, {}, {"show": {}}, {"show": {"ids": {"trakt": 1}}}, {"show": {"ids": {"trakt": 2}}}, {"show": {"ids": {"trakt": 3}}}, {"show": {"ids": {"trakt": 4}}}]`)
-		case strings.HasPrefix(p, "/users/hidden/"):
+	entry := func(id, day, season, number int) string {
+		return fmt.Sprintf(`{"show": {"ids": {"trakt": %d}}, "progress": {"last_watched_at": "2026-01-%02dT00:00:00.000Z", "next_episode": {"season": %d, "number": %d}}}`, id, day, season, number)
+	}
+	seen := stubTrakt(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sync/progress/watched":
+			w.Header().Set("X-Pagination-Page-Count", "3")
+			switch r.URL.Query().Get("page") {
+			case "1":
+				fmt.Fprintf(w, `[null, {}, {"show": {}}, {"show": {"ids": {"trakt": 5}}}, %s, %s]`, entry(1, 7, 1, 5), entry(2, 6, 1, 5))
+			case "2": // an all watched show, one that was never watched, and one with a special next
+				fmt.Fprintf(w, `[{"show": {"ids": {"trakt": 3}}, "progress": {"last_watched_at": "2026-01-09T00:00:00.000Z", "next_episode": null}},
+					{"show": {"ids": {"trakt": 7}}, "progress": {"last_watched_at": null, "next_episode": {"season": 1, "number": 1}}}, %s]`, entry(6, 5, 0, 2))
+			default:
+				fmt.Fprintf(w, `[%s]`, entry(4, 8, 2, 1)) // watched last, but on the last page
+			}
+		case "/users/hidden/progress_watched":
 			fmt.Fprint(w, `[{"show": {"ids": {"trakt": 2}}}]`)
-		case strings.HasPrefix(p, "/shows/3/"): // all watched
-			fmt.Fprint(w, `{"next_episode": null}`)
 		default:
-			fmt.Fprint(w, `{"next_episode": {"season": 1, "number": 5}}`)
+			t.Errorf("unexpected request of %s", r.URL.Path)
 		}
 	})
-	for hide, want := range map[bool][]int{true: {1, 4}, false: {1, 2, 4}} {
+	for hide, want := range map[bool][]int{true: {4, 1}, false: {4, 1, 2}} {
 		config.Get().TraktSyncHidden = hide
+		before := len(seen())
 		shows, err := WatchedShowsProgress(true)
 		var got []int
 		for _, s := range shows {
 			got = append(got, s.Show.IDs.Trakt)
 		}
-		if err != nil || !slices.Equal(got, want) {
+		if err != nil || !slices.Equal(got, want) || shows[0].Episode.Season != 2 {
 			t.Errorf("hidden shows left out %v: %v, %v", hide, got, err)
 		}
+		if n := len(seen()) - before; n > 4 {
+			t.Errorf("%d requests, want one for each page and one for the hidden shows", n)
+		}
+	}
+}
+
+// A list is never shown without one of its pages: the library sync would take the rest for removed.
+func TestListWithoutPageFails(t *testing.T) {
+	stubTrakt(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Pagination-Page-Count", "6")
+		page := r.URL.Query().Get("page")
+		if page == "4" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintf(w, `[{"plays": %s}]`, page)
+	})
+	if shows, err := WatchedShows(true); err == nil || shows != nil {
+		t.Errorf("%d shows without page 4, %v", len(shows), err)
 	}
 }

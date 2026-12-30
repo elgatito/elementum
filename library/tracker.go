@@ -277,7 +277,7 @@ func addWatchedShow(items *uid.LibraryContainer, s *tracker.WatchedItem) {
 		items.Add(EpisodeType, uids, e.Season, e.Number)
 	}
 
-	tmdbShow := tmdb.GetShowByID(strconv.Itoa(s.IDs.TMDB), config.Get().Language)
+	tmdbShow := tmdb.ListedShow(s.IDs.TMDB, config.Get().Language)
 	if tmdbShow == nil {
 		return
 	}

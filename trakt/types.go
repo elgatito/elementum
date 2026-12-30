@@ -5,7 +5,7 @@ import "time"
 //go:generate go tool msgp -o msgp.go -io=false -tests=false
 //msgp:tag json
 //msgp:limit arrays:100000 maps:100000
-//msgp:tuple Airs CalendarMovie CalendarShow Code Episode HistoryResponseStats IDs List ListContainer ListItem Movie Object Pagination PausedEpisode PausedMovie ProgressShow Season Show Token UserSettings WatchedEpisode WatchedMovie WatchedProgressShow WatchedSeason WatchedShow
+//msgp:tuple Airs CalendarMovie CalendarShow Code Episode HistoryResponseStats IDs List ListContainer ListItem Movie Object Pagination PausedEpisode PausedMovie ProgressShow Season Show Token UserSettings WatchedEpisode WatchedMovie WatchedProgress WatchedProgressShow WatchedSeason WatchedShow
 //msgp:timezone utc
 
 // Object ...
@@ -244,15 +244,16 @@ type WatchedEpisode struct {
 	LastWatchedAt time.Time `json:"last_watched_at"`
 }
 
-// WatchedProgressShow ...
+// WatchedProgressShow is a show and how far it is watched.
 type WatchedProgressShow struct {
-	Aired         int       `json:"aired"`
-	Completed     int       `json:"completed"`
+	Show     *Show            `json:"show"`
+	Progress *WatchedProgress `json:"progress"`
+}
+
+// WatchedProgress has only what is used, as all shows are cached together.
+type WatchedProgress struct {
 	LastWatchedAt time.Time `json:"last_watched_at"`
-	Seasons       []*Season `json:"seasons"`
-	HiddenSeasons []*Season `json:"hidden_seasons"`
 	NextEpisode   *Episode  `json:"next_episode"`
-	LastEpisode   *Episode  `json:"last_episode"`
 }
 
 // ProgressShow ...

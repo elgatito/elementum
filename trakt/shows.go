@@ -3,6 +3,7 @@ package trakt
 import (
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strconv"
 	"sync"
@@ -100,67 +101,72 @@ func PausedShows(refresh bool) (shows []*PausedEpisode, err error) {
 	return shows, err
 }
 
-// WatchedShowsProgress finds the next episode of the watched shows. It reads them again when refresh is set, as an episode was watched since.
+// WatchedShowsProgress finds the next episode of the watched shows, the last watched show first. It reads them again when
+// refresh is set, as an episode was watched since.
 func WatchedShowsProgress(refresh bool) ([]*ProgressShow, error) {
 	defer perf.ScopeTimer()()
 
-	watched, err := WatchedShows(refresh)
-	if err != nil {
-		log.Errorf("Error getting the watched shows: %v", err)
+	if err := Authorized(); err != nil {
 		return nil, err
 	}
 
-	params := napping.Params{
-		"hidden":         "false",
-		"specials":       "false",
-		"count_specials": "false",
-		"extended":       "full",
-	}.AsUrlValues()
-
-	shows := make([]*ProgressShow, len(watched))
+	hidden := map[int]bool{}
 	var wg sync.WaitGroup
-	for i, show := range watched {
-		if show.Show == nil || show.Show.IDs == nil {
-			continue
-		}
+	if config.Get().TraktSyncHidden {
 		wg.Go(func() {
-			var progress *WatchedProgressShow
-			req := &reqapi.Request{
-				API:         reqapi.TraktAPI,
-				URL:         fmt.Sprintf("shows/%d/progress/watched", show.Show.IDs.Trakt),
-				Header:      GetAvailableHeader(),
-				Params:      params,
-				Result:      &progress,
-				Description: "watched progress shows",
-
-				// Watching an episode changes the key, so only a new episode of the show can be missing from an expired entry
-				Cache:       true,
-				CacheKey:    fmt.Sprintf(cache.TraktWatchedShowsProgressKey, show.Show.IDs.Trakt, show.LastWatchedAt.Unix()),
-				CacheExpire: cache.TraktWatchedShowsProgressExpire,
-				CacheStale:  cache.CacheStaleKeep,
-				AllowStale:  true,
-			}
-			if err := req.Do(); err != nil {
-				log.Errorf("Error getting the progress of show '%d': %#v", show.Show.IDs.Trakt, err)
-				return
-			}
-			if progress != nil && progress.NextEpisode != nil && progress.NextEpisode.Number != 0 && progress.NextEpisode.Season != 0 {
-				shows[i] = &ProgressShow{Show: show.Show, Episode: progress.NextEpisode}
+			list, _ := HiddenShows("progress_watched", false)
+			for _, s := range list {
+				if s.IDs != nil {
+					hidden[s.IDs.Trakt] = true
+				}
 			}
 		})
 	}
-	wg.Wait()
 
-	hidden := map[int]bool{}
-	if config.Get().TraktSyncHidden {
-		list, _ := HiddenShows("progress_watched", false)
-		for _, s := range list {
-			if s.IDs != nil {
-				hidden[s.IDs.Trakt] = true
-			}
+	shows, err := allPages(func(page int) (shows []*WatchedProgressShow, headers http.Header, err error) {
+		req := &reqapi.Request{
+			API:    reqapi.TraktAPI,
+			URL:    "sync/progress/watched",
+			Header: GetAuthenticatedHeader(),
+			Params: napping.Params{
+				"hide_completed": "true",
+				"extended":       "full",
+				"limit":          "250",
+				"page":           strconv.Itoa(page),
+			}.AsUrlValues(),
+			Result:      &shows,
+			Description: "progress of watched shows",
+
+			// Only an episode that aired since can be missing from an expired page
+			Cache:            true,
+			CacheExpire:      cache.TraktWatchedShowsProgressExpire,
+			CacheStale:       cache.CacheStaleKeep,
+			AllowStale:       true,
+			CacheForceExpire: refresh,
 		}
+		err = req.Do()
+		return shows, req.ResponseHeader, err
+	})
+	wg.Wait()
+	if err != nil {
+		log.Errorf("Error getting the progress of watched shows: %v", err)
+		return nil, err
 	}
-	return slices.DeleteFunc(shows, func(s *ProgressShow) bool { return s == nil || hidden[s.Show.IDs.Trakt] }), nil
+
+	shows = slices.DeleteFunc(shows, func(s *WatchedProgressShow) bool {
+		if s.Show == nil || s.Show.IDs == nil || hidden[s.Show.IDs.Trakt] || s.Progress == nil {
+			return true
+		}
+		next := s.Progress.NextEpisode
+		// Trakt also lists shows of which nothing was watched, they have no date
+		return s.Progress.LastWatchedAt.IsZero() || next == nil || next.Number == 0 || next.Season == 0
+	})
+	slices.SortStableFunc(shows, func(a, b *WatchedProgressShow) int {
+		return b.Progress.LastWatchedAt.Compare(a.Progress.LastWatchedAt)
+	})
+	return pick(shows, func(s *WatchedProgressShow) *ProgressShow {
+		return &ProgressShow{Show: s.Show, Episode: s.Progress.NextEpisode}
+	}), nil
 }
 
 // ToListItem ...

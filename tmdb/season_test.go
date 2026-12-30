@@ -88,6 +88,44 @@ func TestSeasonAsksOnlyWhenTextsAreMissing(t *testing.T) {
 	}
 }
 
+// The season has its episodes, so a list asks only for the one without a text or that TMDB does not have in the season.
+func TestListedEpisodeWithShow(t *testing.T) {
+	setLanguages(t, "ru", "", "RU")
+	requests := serveTMDB(t, map[string]string{
+		"/tv/21 ru": `{"id": 21, "name": "show"}`,
+		"/tv/21/season/1 ru": `{"season_number": 1, "episodes": [
+			{"episode_number": 1, "name": "one", "overview": "text"},
+			{"episode_number": 2, "name": "two"},
+			{"episode_number": 3, "name": "three"}]}`,
+		"/tv/21/season/1/episode/2 ru": `{"episode_number": 2, "name": "two", "translations": {"translations": []}}`,
+		"/tv/21/season/2/episode/1 ru": `{"episode_number": 1, "name": "next"}`,
+	})
+	for _, tc := range []struct {
+		season, episode int
+		name            string
+		asked           bool // for the episode
+	}{
+		{1, 1, "one", false},
+		{1, 2, "two", true},
+		{1, 3, "three", true}, // TMDB fails, and the season has at least the name
+		{2, 1, "next", true},  // no season
+		{1, 4, "", true},
+	} {
+		show, season, episode := ListedEpisodeWithShow(21, tc.season, tc.episode, "ru")
+		if show == nil || show.Name != "show" || (season == nil) != (tc.season == 2) {
+			t.Fatalf("S%dE%d: show %v, season %v", tc.season, tc.episode, show, season)
+		}
+		name := ""
+		if episode != nil {
+			name = episode.Name
+		}
+		asked := slices.Contains(requests(), fmt.Sprintf("/tv/21/season/%d/episode/%d ru", tc.season, tc.episode))
+		if name != tc.name || asked != tc.asked {
+			t.Errorf("S%dE%d: %q, asked for the episode %v; want %q, %v", tc.season, tc.episode, name, asked, tc.name, tc.asked)
+		}
+	}
+}
+
 func TestCountEpisodes(t *testing.T) {
 	setLanguages(t, "ru", "en", "RU")
 	c := config.Get()

@@ -3488,37 +3488,11 @@ func (z *WatchedMovie) Msgsize() (s int) {
 }
 
 // MarshalMsg implements msgp.Marshaler
-func (z *WatchedProgressShow) MarshalMsg(b []byte) (o []byte, err error) {
+func (z *WatchedProgress) MarshalMsg(b []byte) (o []byte, err error) {
 	o = msgp.Require(b, z.Msgsize())
-	// array header, size 7
-	o = append(o, 0x97)
-	o = msgp.AppendInt(o, z.Aired)
-	o = msgp.AppendInt(o, z.Completed)
+	// array header, size 2
+	o = append(o, 0x92)
 	o = msgp.AppendTime(o, z.LastWatchedAt)
-	o = msgp.AppendArrayHeader(o, uint32(len(z.Seasons)))
-	for za0001 := range z.Seasons {
-		if z.Seasons[za0001] == nil {
-			o = msgp.AppendNil(o)
-		} else {
-			o, err = z.Seasons[za0001].MarshalMsg(o)
-			if err != nil {
-				err = msgp.WrapError(err, "Seasons", za0001)
-				return
-			}
-		}
-	}
-	o = msgp.AppendArrayHeader(o, uint32(len(z.HiddenSeasons)))
-	for za0002 := range z.HiddenSeasons {
-		if z.HiddenSeasons[za0002] == nil {
-			o = msgp.AppendNil(o)
-		} else {
-			o, err = z.HiddenSeasons[za0002].MarshalMsg(o)
-			if err != nil {
-				err = msgp.WrapError(err, "HiddenSeasons", za0002)
-				return
-			}
-		}
-	}
 	if z.NextEpisode == nil {
 		o = msgp.AppendNil(o)
 	} else {
@@ -3528,110 +3502,25 @@ func (z *WatchedProgressShow) MarshalMsg(b []byte) (o []byte, err error) {
 			return
 		}
 	}
-	if z.LastEpisode == nil {
-		o = msgp.AppendNil(o)
-	} else {
-		o, err = z.LastEpisode.MarshalMsg(o)
-		if err != nil {
-			err = msgp.WrapError(err, "LastEpisode")
-			return
-		}
-	}
 	return
 }
 
 // UnmarshalMsg implements msgp.Unmarshaler
-func (z *WatchedProgressShow) UnmarshalMsg(bts []byte) (o []byte, err error) {
+func (z *WatchedProgress) UnmarshalMsg(bts []byte) (o []byte, err error) {
 	var zb0001 uint32
 	zb0001, bts, err = msgp.ReadArrayHeaderBytes(bts)
 	if err != nil {
 		err = msgp.WrapError(err)
 		return
 	}
-	if zb0001 != 7 {
-		err = msgp.ArrayError{Wanted: 7, Got: zb0001}
-		return
-	}
-	z.Aired, bts, err = msgp.ReadIntBytes(bts)
-	if err != nil {
-		err = msgp.WrapError(err, "Aired")
-		return
-	}
-	z.Completed, bts, err = msgp.ReadIntBytes(bts)
-	if err != nil {
-		err = msgp.WrapError(err, "Completed")
+	if zb0001 != 2 {
+		err = msgp.ArrayError{Wanted: 2, Got: zb0001}
 		return
 	}
 	z.LastWatchedAt, bts, err = msgp.ReadTimeUTCBytes(bts)
 	if err != nil {
 		err = msgp.WrapError(err, "LastWatchedAt")
 		return
-	}
-	var zb0002 uint32
-	zb0002, bts, err = msgp.ReadArrayHeaderBytes(bts)
-	if err != nil {
-		err = msgp.WrapError(err, "Seasons")
-		return
-	}
-	if zb0002 > z7ff46cb6limitArrays {
-		err = msgp.ErrLimitExceeded
-		return
-	}
-	if cap(z.Seasons) >= int(zb0002) {
-		z.Seasons = (z.Seasons)[:zb0002]
-	} else {
-		z.Seasons = make([]*Season, zb0002)
-	}
-	for za0001 := range z.Seasons {
-		if msgp.IsNil(bts) {
-			bts, err = msgp.ReadNilBytes(bts)
-			if err != nil {
-				return
-			}
-			z.Seasons[za0001] = nil
-		} else {
-			if z.Seasons[za0001] == nil {
-				z.Seasons[za0001] = new(Season)
-			}
-			bts, err = z.Seasons[za0001].UnmarshalMsg(bts)
-			if err != nil {
-				err = msgp.WrapError(err, "Seasons", za0001)
-				return
-			}
-		}
-	}
-	var zb0003 uint32
-	zb0003, bts, err = msgp.ReadArrayHeaderBytes(bts)
-	if err != nil {
-		err = msgp.WrapError(err, "HiddenSeasons")
-		return
-	}
-	if zb0003 > z7ff46cb6limitArrays {
-		err = msgp.ErrLimitExceeded
-		return
-	}
-	if cap(z.HiddenSeasons) >= int(zb0003) {
-		z.HiddenSeasons = (z.HiddenSeasons)[:zb0003]
-	} else {
-		z.HiddenSeasons = make([]*Season, zb0003)
-	}
-	for za0002 := range z.HiddenSeasons {
-		if msgp.IsNil(bts) {
-			bts, err = msgp.ReadNilBytes(bts)
-			if err != nil {
-				return
-			}
-			z.HiddenSeasons[za0002] = nil
-		} else {
-			if z.HiddenSeasons[za0002] == nil {
-				z.HiddenSeasons[za0002] = new(Season)
-			}
-			bts, err = z.HiddenSeasons[za0002].UnmarshalMsg(bts)
-			if err != nil {
-				err = msgp.WrapError(err, "HiddenSeasons", za0002)
-				return
-			}
-		}
 	}
 	if msgp.IsNil(bts) {
 		bts, err = msgp.ReadNilBytes(bts)
@@ -3649,20 +3538,122 @@ func (z *WatchedProgressShow) UnmarshalMsg(bts []byte) (o []byte, err error) {
 			return
 		}
 	}
+	o = bts
+	return
+}
+
+// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
+func (z *WatchedProgress) Msgsize() (s int) {
+	s = 1 + msgp.TimeSize
+	if z.NextEpisode == nil {
+		s += msgp.NilSize
+	} else {
+		s += z.NextEpisode.Msgsize()
+	}
+	return
+}
+
+// MarshalMsg implements msgp.Marshaler
+func (z *WatchedProgressShow) MarshalMsg(b []byte) (o []byte, err error) {
+	o = msgp.Require(b, z.Msgsize())
+	// array header, size 2
+	o = append(o, 0x92)
+	if z.Show == nil {
+		o = msgp.AppendNil(o)
+	} else {
+		o, err = z.Show.MarshalMsg(o)
+		if err != nil {
+			err = msgp.WrapError(err, "Show")
+			return
+		}
+	}
+	if z.Progress == nil {
+		o = msgp.AppendNil(o)
+	} else {
+		// array header, size 2
+		o = append(o, 0x92)
+		o = msgp.AppendTime(o, z.Progress.LastWatchedAt)
+		if z.Progress.NextEpisode == nil {
+			o = msgp.AppendNil(o)
+		} else {
+			o, err = z.Progress.NextEpisode.MarshalMsg(o)
+			if err != nil {
+				err = msgp.WrapError(err, "Progress", "NextEpisode")
+				return
+			}
+		}
+	}
+	return
+}
+
+// UnmarshalMsg implements msgp.Unmarshaler
+func (z *WatchedProgressShow) UnmarshalMsg(bts []byte) (o []byte, err error) {
+	var zb0001 uint32
+	zb0001, bts, err = msgp.ReadArrayHeaderBytes(bts)
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	if zb0001 != 2 {
+		err = msgp.ArrayError{Wanted: 2, Got: zb0001}
+		return
+	}
 	if msgp.IsNil(bts) {
 		bts, err = msgp.ReadNilBytes(bts)
 		if err != nil {
 			return
 		}
-		z.LastEpisode = nil
+		z.Show = nil
 	} else {
-		if z.LastEpisode == nil {
-			z.LastEpisode = new(Episode)
+		if z.Show == nil {
+			z.Show = new(Show)
 		}
-		bts, err = z.LastEpisode.UnmarshalMsg(bts)
+		bts, err = z.Show.UnmarshalMsg(bts)
 		if err != nil {
-			err = msgp.WrapError(err, "LastEpisode")
+			err = msgp.WrapError(err, "Show")
 			return
+		}
+	}
+	if msgp.IsNil(bts) {
+		bts, err = msgp.ReadNilBytes(bts)
+		if err != nil {
+			return
+		}
+		z.Progress = nil
+	} else {
+		if z.Progress == nil {
+			z.Progress = new(WatchedProgress)
+		}
+		var zb0002 uint32
+		zb0002, bts, err = msgp.ReadArrayHeaderBytes(bts)
+		if err != nil {
+			err = msgp.WrapError(err, "Progress")
+			return
+		}
+		if zb0002 != 2 {
+			err = msgp.ArrayError{Wanted: 2, Got: zb0002}
+			return
+		}
+		z.Progress.LastWatchedAt, bts, err = msgp.ReadTimeUTCBytes(bts)
+		if err != nil {
+			err = msgp.WrapError(err, "Progress", "LastWatchedAt")
+			return
+		}
+		if msgp.IsNil(bts) {
+			bts, err = msgp.ReadNilBytes(bts)
+			if err != nil {
+				return
+			}
+			z.Progress.NextEpisode = nil
+		} else {
+			if z.Progress.NextEpisode == nil {
+				z.Progress.NextEpisode = new(Episode)
+			}
+			bts, err = z.Progress.NextEpisode.UnmarshalMsg(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "Progress", "NextEpisode")
+				return
+			}
 		}
 	}
 	o = bts
@@ -3671,31 +3662,21 @@ func (z *WatchedProgressShow) UnmarshalMsg(bts []byte) (o []byte, err error) {
 
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *WatchedProgressShow) Msgsize() (s int) {
-	s = 1 + msgp.IntSize + msgp.IntSize + msgp.TimeSize + msgp.ArrayHeaderSize
-	for za0001 := range z.Seasons {
-		if z.Seasons[za0001] == nil {
-			s += msgp.NilSize
-		} else {
-			s += z.Seasons[za0001].Msgsize()
-		}
-	}
-	s += msgp.ArrayHeaderSize
-	for za0002 := range z.HiddenSeasons {
-		if z.HiddenSeasons[za0002] == nil {
-			s += msgp.NilSize
-		} else {
-			s += z.HiddenSeasons[za0002].Msgsize()
-		}
-	}
-	if z.NextEpisode == nil {
+	s = 1
+	if z.Show == nil {
 		s += msgp.NilSize
 	} else {
-		s += z.NextEpisode.Msgsize()
+		s += z.Show.Msgsize()
 	}
-	if z.LastEpisode == nil {
+	if z.Progress == nil {
 		s += msgp.NilSize
 	} else {
-		s += z.LastEpisode.Msgsize()
+		s += 1 + msgp.TimeSize
+		if z.Progress.NextEpisode == nil {
+			s += msgp.NilSize
+		} else {
+			s += z.Progress.NextEpisode.Msgsize()
+		}
 	}
 	return
 }

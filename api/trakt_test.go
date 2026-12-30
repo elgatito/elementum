@@ -354,18 +354,14 @@ func TestCalendars(t *testing.T) {
 
 func TestProgress(t *testing.T) {
 	open := stubKodi(t, func(w http.ResponseWriter, r *http.Request) {
-		var show int
-		switch p := r.URL.Path; {
-		case strings.HasSuffix(p, "/last_activities"):
+		if r.URL.Path != "/sync/progress/watched" {
 			fmt.Fprint(w, `{}`)
-		case p == "/sync/watched/shows":
-			traktList(w, 3, func(i int) string {
-				return fmt.Sprintf(`{"show": {"title": "S%d", "ids": {"trakt": %d, "tmdb": %d}}}`, 4-i, 810+i, 810+i)
-			})
-		default: // S3 aired 5 days ago, S2 airs in 5 days, S1 aired yesterday
-			fmt.Sscanf(p, "/shows/%d/progress/watched", &show)
-			fmt.Fprintf(w, `{"next_episode": %s}`, episodeJSON(1, show-810, []int{0, -5, 5, -1}[show-810]))
+			return
 		}
+		traktList(w, 3, func(i int) string { // S3 aired 5 days ago, S2 airs in 5 days, S1 aired yesterday
+			return fmt.Sprintf(`{"show": {"title": "S%d", "ids": {"trakt": %d, "tmdb": %d}}, "progress": {"last_watched_at": "2026-01-01T00:00:00Z", "next_episode": %s}}`,
+				4-i, 810+i, 810+i, episodeJSON(1, i, []int{0, -5, 5, -1}[i]))
+		})
 	})
 	cfg := config.Get()
 	shows := func() (ret []string) {

@@ -28,7 +28,8 @@ func ListedEpisode(showID int, seasonNumber int, episodeNumber int, language str
 	return getEpisode(showID, seasonNumber, episodeNumber, language, true)
 }
 
-// ListedEpisodeWithShow gets an item of a list with its show and season, all three at the same time.
+// ListedEpisodeWithShow gets an item of a list with its show and season. The season has all its episodes: only one without
+// a name or an overview is asked for, to get them in another language.
 func ListedEpisodeWithShow(showID int, seasonNumber int, episodeNumber int, language string) (show *Show, season *Season, episode *Episode) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -36,8 +37,12 @@ func ListedEpisodeWithShow(showID int, seasonNumber int, episodeNumber int, lang
 			show.artSource()
 		}
 	})
-	wg.Go(func() { season = ListedSeason(showID, seasonNumber, language) })
-	episode = ListedEpisode(showID, seasonNumber, episodeNumber, language)
+	if season = ListedSeason(showID, seasonNumber, language); season != nil {
+		episode = season.GetEpisode(episodeNumber)
+	}
+	if episode == nil || episode.Name == "" || episode.Overview == "" {
+		episode = cmp.Or(ListedEpisode(showID, seasonNumber, episodeNumber, language), episode)
+	}
 	wg.Wait()
 	return
 }

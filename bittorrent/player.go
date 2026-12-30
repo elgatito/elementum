@@ -1277,7 +1277,11 @@ func (btp *Player) smartMatch(choices []*CandidateFile) {
 		if season == nil || season.EpisodeCount == 0 {
 			continue
 		}
-		tmdbSeason := tmdb.GetSeason(btp.p.ShowID, season.Season, config.Get().Language, true)
+		// A single file is of the season that plays, long shows have dozens of others to load
+		if len(choices) == 1 && season.Season != btp.p.Season {
+			continue
+		}
+		tmdbSeason := tmdb.GetSeason(btp.p.ShowID, season.Season, config.Get().Language, false)
 		if tmdbSeason == nil {
 			continue
 		}

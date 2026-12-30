@@ -357,12 +357,14 @@ func GetShowSeasonEpisode(showID, seasonNumber, episodeNumber int, language stri
 		return nil, nil, nil, errors.New("Wrong episode number")
 	}
 
-	show := GetShow(showID, language)
+	var show *Show
+	var wg sync.WaitGroup
+	wg.Go(func() { show = GetShow(showID, language) })
+	season := GetSeason(showID, seasonNumber, language, true)
+	wg.Wait()
 	if show == nil {
 		return nil, nil, nil, errors.New("Unable to find show")
 	}
-
-	season := GetSeason(showID, seasonNumber, language, true)
 	if season == nil {
 		return nil, nil, nil, errors.New("Unable to find season")
 	}

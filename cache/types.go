@@ -78,8 +78,7 @@ const (
 	TraktShowsCalendarAllExpire     = CacheExpireExtra
 	TraktShowsCalendarMyExpire      = CacheExpireLong
 	TraktShowsHiddenProgressExpire  = CacheExpireLong
-	TraktWatchedShowsProgressKey    = TraktKey + "progress.watched.%d.%d"
-	TraktWatchedShowsProgressExpire = CacheExpireLong
+	TraktWatchedShowsProgressExpire = CacheExpireShort
 	TraktLockedAccountKey           = TraktKey + "locked.account"
 	TraktLockedAccountExpire        = 24 * time.Hour
 	TraktPaginatedRequestKey        = TraktKey + "paginated.%s.%s"

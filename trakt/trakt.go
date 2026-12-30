@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/jmcvetta/napping"
 	"github.com/op/go-logging"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -222,34 +224,57 @@ func PaginatedRequest[T any](endPoint string, params napping.Params, refresh boo
 	paramsEncoded, _ := url.QueryUnescape(params.AsUrlValues().Encode())
 	cacheKey := fmt.Sprintf(cache.TraktPaginatedRequestKey, endPoint, paramsEncoded)
 
-	var ret []*T
 	if !refresh {
+		var ret []*T
 		if err := cacheStore.Get(cacheKey, &ret); err == nil {
 			return ret, nil
 		}
 	}
 
-	for page, pages := 1, 1; page <= pages; page++ {
-		params["page"] = strconv.Itoa(page)
-
-		var items []*T
-		headers, err := request(endPoint, params, refresh, false, 0, &items)
-		if err != nil {
-			return nil, err
+	ret, err := allPages(func(page int) (items []*T, headers http.Header, err error) {
+		pageParams := maps.Clone(params)
+		pageParams["page"] = strconv.Itoa(page)
+		headers, err = request(endPoint, pageParams, refresh, false, 0, &items)
+		// The other pages have to be of the size Trakt chose
+		if limit := getPagination(headers).Limit; page == 1 && limit > 0 {
+			params["limit"] = strconv.Itoa(limit)
 		}
-		if page == 1 {
-			pagination := getPagination(headers)
-			pages = max(pagination.PageCount, 1)
-			if pagination.Limit > 0 {
-				params["limit"] = strconv.Itoa(pagination.Limit)
-			}
-		}
-		ret = append(ret, slices.DeleteFunc(items, func(i *T) bool { return i == nil })...)
+		return items, headers, err
+	})
+	if err != nil {
+		return nil, err
 	}
 	log.Debugf("%d items of %s retrieved from Trakt", len(ret), endPoint)
 
 	defer cacheStore.Set(cacheKey, &ret, expire)
 	return ret, nil
+}
+
+// maxParallelPages limits the memory for answers of up to a megabyte each.
+const maxParallelPages = 4
+
+// allPages reads the first page of a list, which tells how many there are, then the others at the same time.
+// Empty entries are left out.
+func allPages[T any](read func(page int) ([]*T, http.Header, error)) ([]*T, error) {
+	first, headers, err := read(1)
+	if err != nil {
+		return nil, err
+	}
+	pages := make([][]*T, max(getPagination(headers).PageCount, 1))
+	pages[0] = first
+
+	var g errgroup.Group
+	g.SetLimit(maxParallelPages)
+	for i := 1; i < len(pages); i++ {
+		g.Go(func() (err error) {
+			pages[i], _, err = read(i + 1)
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Concat(pages...), func(i *T) bool { return i == nil }), nil
 }
 
 // Request reads something of the account into ret.

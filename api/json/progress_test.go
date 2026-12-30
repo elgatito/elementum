@@ -3,7 +3,6 @@ package jsonapi_test
 import (
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
@@ -13,56 +12,49 @@ import (
 	"github.com/elgatito/elementum/util/reqapi"
 )
 
-// A show's progress is fetched again only when it was watched since, or when the last fetch failed.
+// The progress is fetched again only when an episode was watched since, or when the last fetch failed.
 func TestWatchedShowsProgressFetchesOnlyChanges(t *testing.T) {
 	token := config.Get().TraktToken
 	config.Get().TraktToken = "t"
 	t.Cleanup(func() { config.Get().TraktToken = token })
 
-	day, down := 1, false // when show 902 was last watched, and whether its progress fails
+	day, down := 1, false // when an episode was last watched, and whether the progress fails
 	seen := stubAPI(t, reqapi.TraktAPI, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/sync/last_activities":
 			fmt.Fprintf(w, `{"episodes": {"watched_at": "2026-01-%02dT00:00:00Z"}}`, day)
-		case r.URL.Path == "/sync/watched/shows":
-			fmt.Fprintf(w, `[{"last_watched_at": "2025-01-01T00:00:00Z", "show": {"ids": {"trakt": 901}}},
-				{"last_watched_at": "2026-01-%02dT00:00:00Z", "show": {"ids": {"trakt": 902}}}]`, day)
-		case down && strings.HasPrefix(r.URL.Path, "/shows/902/"):
+		case down:
 			w.WriteHeader(http.StatusInternalServerError)
 		default:
-			fmt.Fprintf(w, `{"next_episode": {"season": 1, "number": %d}}`, day)
+			fmt.Fprintf(w, `[{"show": {"ids": {"trakt": 901}}, "progress": {"last_watched_at": "2026-01-%02dT00:00:00Z", "next_episode": {"season": 1, "number": %d}}}]`, day, day)
 		}
 	})
 	before := 0
-	check := func(step string, episodes []int, fetched ...string) {
+	check := func(step string, episode, fetched int) {
 		t.Helper()
 		shows, err := trakt.WatchedShowsProgress(tracker.Changed(trakt.NewProvider(), "test", tracker.EpisodesWatched))
-		if err != nil {
-			t.Fatalf("%s: %v", step, err)
+		got := 0
+		if len(shows) == 1 {
+			got = shows[0].Episode.Number
 		}
-		var got []int
-		for _, s := range shows {
-			got = append(got, s.Episode.Number)
-		}
-		var ids []string
+		n := 0
 		for _, s := range seen()[before:] {
-			if p := strings.Split(s, "/"); p[1] == "shows" {
-				ids = append(ids, p[2])
+			if strings.HasPrefix(s, "/sync/progress/watched?") {
+				n++
 			}
 		}
 		before = len(seen())
-		slices.Sort(ids)
-		if !slices.Equal(got, episodes) || !slices.Equal(ids, fetched) {
-			t.Errorf("%s: episodes %v, fetched %v; want %v, %v", step, got, ids, episodes, fetched)
+		if got != episode || n != fetched || (err != nil) != (episode == 0) {
+			t.Errorf("%s: episode %d, fetched %d times, %v; want %d, %d", step, got, n, err, episode, fetched)
 		}
 	}
-	check("first", []int{1, 1}, "901", "902")
-	check("unchanged", []int{1, 1})
+	check("first", 1, 1)
+	check("unchanged", 1, 0)
 	day, down = 2, true
-	check("watched, but Trakt fails", []int{1}, "902")
+	check("watched, but Trakt fails", 0, 1)
 	down = false
-	check("Trakt is back", []int{1, 2}, "902")
-	check("unchanged again", []int{1, 2})
+	check("Trakt is back", 2, 1)
+	check("unchanged again", 2, 0)
 }
 
 // A failed request must not leave an empty watchlist in the cache.
