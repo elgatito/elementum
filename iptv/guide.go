@@ -67,7 +67,7 @@ func convertGuide(file, out string, now time.Time) (err error) {
 	d.CharsetReader = charset.NewReaderLabel
 	d.Strict = false
 
-	db, err := bolt.Open(out, 0600, &bolt.Options{NoSync: true, NoFreelistSync: true, FreelistType: bolt.FreelistMapType})
+	db, err := bolt.Open(out, 0600, &bolt.Options{NoSync: true, NoGrowSync: true, NoFreelistSync: true, FreelistType: bolt.FreelistMapType})
 	if err != nil {
 		return err
 	}

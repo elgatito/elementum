@@ -3,6 +3,7 @@ package database
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,20 +87,95 @@ func openBolt(path string) (db *bolt.DB, err error) {
 	return nil, err
 }
 
-// check goes through the whole database. Nobody may write to it meanwhile.
+// check reads the whole database. Nobody may write to it meanwhile.
 func check(db *bolt.DB) error {
-	return db.View(func(tx *bolt.Tx) (err error) {
+	return db.View(func(tx *bolt.Tx) error {
 		if fi, err := os.Stat(db.Path()); err != nil {
 			return err
 		} else if fi.Size() < tx.Size() {
 			return fmt.Errorf("%w: a part of the file is missing", errDamaged)
 		}
-		// Before bolt's own check: that one runs in a goroutine, where guard can't stop a crash
-		if err := guard(func() error { return tx.ForEach(walk) }); err != nil {
-			return err
+		return guard(func() error {
+			if err := checkTree(tx); err != nil {
+				return err
+			}
+			return tx.ForEach(walk)
+		})
+	})
+}
+
+// checkTree follows the links from the first page to all others, without reading the items. A page that did not get to
+// the disk still has its old content there. bolt believes it: links in a circle, or an item with a length of gigabytes,
+// fill the memory, and nothing can stop that.
+func checkTree(tx *bolt.Tx) error {
+	f, err := os.Open(tx.DB().Path())
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	const branch, leaf, bucket = 1, 2, 1
+	number := binary.NativeEndian
+	size := uint64(tx.DB().Info().PageSize)
+	pages := uint64(tx.Size()) / size
+	seen := map[uint64]bool{}
+	var visit func(page uint64) bool
+	visit = func(page uint64) bool {
+		if page >= pages || seen[page] {
+			return false
 		}
+		seen[page] = true
+
+		// The page: number (8 bytes), type (2), count of items (2), count of pages that belong to it (4)
+		head := make([]byte, 16)
+		if _, err := f.ReadAt(head, int64(page*size)); err != nil {
+			return false
+		}
+		kind, count, more := number.Uint16(head[8:]), number.Uint16(head[10:]), uint64(number.Uint32(head[12:]))
+		if number.Uint64(head) != page || page+more >= pages || kind != leaf && (kind != branch || count == 0) {
+			return false
+		}
+		items := make([]byte, 16*int(count))
+		if _, err := f.ReadAt(items, int64(page*size)+16); err != nil {
+			return false
+		}
+		for i := range uint64(count) {
+			// A link: position of the key (4), its length (4), page (8). Or an item: type (4), position of the key and
+			// the value (4), their lengths (4 + 4). The position counts from here.
+			item := items[16*i:]
+			a, b, c, d := uint64(number.Uint32(item)), uint64(number.Uint32(item[4:])), uint64(number.Uint32(item[8:])), uint64(number.Uint32(item[12:]))
+			start, room := 16+16*i, (1+more)*size
+			if kind == branch {
+				if start+a+b > room || !visit(number.Uint64(item[8:])) {
+					return false
+				}
+				continue
+			}
+			if start+b+c+d > room {
+				return false
+			}
+			if a == bucket {
+				root := make([]byte, 8) // 0 for a small one, its items are in the value
+				if _, err := f.ReadAt(root, int64(page*size+start+b+c)); err != nil || number.Uint64(root) != 0 && !visit(number.Uint64(root)) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if !visit(uint64(tx.Cursor().Bucket().Root())) {
+		return fmt.Errorf("%w: wrong pages", errDamaged)
+	}
+	return nil
+}
+
+// checkPages is bolt's own check. What it finds in a file that passed check, like lost free pages, is no reason to go
+// back to a backup: compact copies all the data into a sound file. It must not run before checkTree: it reads in
+// another goroutine, where guard can't stop a crash.
+func checkPages(db *bolt.DB) error {
+	return db.View(func(tx *bolt.Tx) (err error) {
 		for e := range tx.Check() {
-			err = cmp.Or(err, fmt.Errorf("%w: %w", errDamaged, e))
+			err = cmp.Or(err, e)
 		}
 		return err
 	})
@@ -114,7 +190,7 @@ func walk(name []byte, b *bolt.Bucket) error {
 		found := b.Get(key)
 		// The items of storm are JSON. A single broken one makes the queries of all fail.
 		if !bytes.Equal(found, value) || len(value) > 0 && value[0] == '{' && !json.Valid(value) {
-			return fmt.Errorf("%w: item %q in %q", errDamaged, key, name)
+			return fmt.Errorf("%w: item %q in %q", errDamaged, key[:min(len(key), 50)], name)
 		}
 		return nil
 	})
@@ -148,11 +224,24 @@ func (d *Database) tryOpen() (*bolt.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The cache grows by 16 MB at a time, a microSD card needs seconds to sync that and all wait. Only for the cache: on
+	// old Android kernels a file can lose its end after a power cut without it.
+	db.NoGrowSync = d.isCaching
+	var pages error
 	if err := guard(func() error {
-		if d.isCaching {
-			return createBuckets(db) // it can be too big to check it at each start, see BoltDatabase.use
+		closed := d.wasClosed(db)
+		if d.isCaching { // it can be too big to read all the values, see BoltDatabase.use for the other damage
+			if !closed {
+				if err := db.View(checkTree); err != nil {
+					return err
+				}
+				if err := checkPages(db); err != nil { // with a wrong list of free pages, a write destroys others
+					return fmt.Errorf("%w: %w", errDamaged, err)
+				}
+			}
+			return createBuckets(db)
 		}
-		if d.wasClosed(db) {
+		if closed {
 			return nil
 		}
 		// Read from the start to the end first: bolt gets it page by page, on a cold start that takes many times longer
@@ -160,10 +249,23 @@ func (d *Database) tryOpen() (*bolt.DB, error) {
 			io.Copy(io.Discard, f)
 			f.Close()
 		}
-		return check(db)
+		if err := check(db); err != nil {
+			return err
+		}
+		if pages = checkPages(db); pages != nil {
+			log.Warningf("Rebuilding %s, its data is fine: %s", d.filePath, pages)
+		}
+		return nil
 	}); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if pages != nil {
+		db.Close()
+		if err := d.compact(); err != nil {
+			log.Errorf("Could not rebuild %s: %s", d.filePath, err)
+		}
+		return openBolt(d.filePath)
 	}
 	return db, nil
 }
@@ -176,11 +278,13 @@ func lastChange(db *bolt.DB) (id string) {
 	return id
 }
 
-// markClosed syncs the file and notes that, the next start needs no check then.
+// markClosed syncs the file and notes that, the next start needs no check then. The cache can have much to sync.
 func (d *Database) markClosed(db *bolt.DB) {
-	if err := db.Sync(); err != nil {
-		log.Errorf("Could not sync %s: %s", d.filePath, err)
-		return
+	if !d.isCaching {
+		if err := db.Sync(); err != nil {
+			log.Errorf("Could not sync %s: %s", d.filePath, err)
+			return
+		}
 	}
 	os.WriteFile(d.filePath+".closed", []byte(lastChange(db)), 0600)
 }
@@ -303,6 +407,7 @@ func (d *Database) compact() (err error) {
 	if err != nil {
 		return err
 	}
+	dst.NoGrowSync = d.isCaching
 	err = bolt.Compact(dst, src, 8<<20)
 	if !d.isCaching { // the cache repairs itself, and everybody waits for it now
 		err = cmp.Or(err, dst.Sync())

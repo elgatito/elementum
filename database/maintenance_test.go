@@ -2,6 +2,7 @@ package database
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -331,6 +332,167 @@ func TestDamaged(t *testing.T) {
 	}
 }
 
+// freePages returns the page with the list of free ones.
+func freePages(t *testing.T, tx *bolt.Tx) int {
+	t.Helper()
+	for i := range int(tx.Size()) / tx.DB().Info().PageSize {
+		if p, _ := tx.Page(i); p.Type == "freelist" && p.Count > 0 {
+			return i
+		}
+	}
+	t.Fatal("no free pages")
+	return 0
+}
+
+// A page that did not get to the disk still has its old content, and that can lead back to where bolt came from. It would
+// follow that until the memory is full. If this test fails, it does just that.
+func TestWrongPages(t *testing.T) {
+	id := func(page uint64) []byte { return binary.NativeEndian.AppendUint64(nil, page) }
+	const items = 2000 // enough for pages that only lead to others
+	for name, damage := range map[string]func(b []byte, tx *bolt.Tx, bucket []byte){
+		"a page leads to itself": func(b []byte, tx *bolt.Tx, bucket []byte) {
+			root := uint64(tx.Bucket(bucket).Root())
+			if p, _ := tx.Page(int(root)); p.Type != "branch" {
+				t.Fatalf("the page is a %s", p.Type)
+			}
+			copy(b[int(root)*tx.DB().Info().PageSize+16+8:], id(root))
+		},
+		"a later link does": func(b []byte, tx *bolt.Tx, bucket []byte) {
+			root := uint64(tx.Bucket(bucket).Root())
+			copy(b[int(root)*tx.DB().Info().PageSize+16+3*16+8:], id(root))
+		},
+		"a page leads to the list of free ones": func(b []byte, tx *bolt.Tx, bucket []byte) {
+			copy(b[int(tx.Bucket(bucket).Root())*tx.DB().Info().PageSize+16+8:], id(uint64(freePages(t, tx))))
+		},
+		"a page in use is a free one": func(b []byte, tx *bolt.Tx, bucket []byte) {
+			copy(b[freePages(t, tx)*tx.DB().Info().PageSize+16:], id(uint64(tx.Bucket(bucket).Root())))
+		},
+		"a page has a wrong size": func(b []byte, tx *bolt.Tx, bucket []byte) {
+			copy(b[int(tx.Bucket(bucket).Root())*tx.DB().Info().PageSize+12:], []byte{255, 255, 255, 255})
+		},
+		"an item has a wrong size": func(b []byte, tx *bolt.Tx, _ []byte) {
+			for i := 2; ; i++ {
+				if p, _ := tx.Page(i); p.Type == "leaf" && p.Count > 5 {
+					copy(b[i*tx.DB().Info().PageSize+16+12:], []byte{0, 0, 0, 64}) // a value of 1 GB
+					return
+				}
+			}
+		},
+		"a bucket is in itself": func(b []byte, tx *bolt.Tx, bucket []byte) {
+			link := append(bytes.Clone(bucket), id(uint64(tx.Bucket(bucket).Root()))...)
+			at := bytes.Index(b[int(tx.Cursor().Bucket().Root())*tx.DB().Info().PageSize:], link)
+			if at < 0 {
+				t.Fatal("no link to the bucket")
+			}
+			at += int(tx.Cursor().Bucket().Root())*tx.DB().Info().PageSize + len(bucket)
+			copy(b[at:], id(uint64(tx.Cursor().Bucket().Root())))
+		},
+	} {
+		apply := func(path string, bucket []byte) {
+			t.Helper()
+			b, _ := os.ReadFile(path)
+			db, err := openBolt(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db.View(func(tx *bolt.Tx) error { damage(b, tx, bucket); return nil })
+			db.Close()
+			os.WriteFile(path, b, 0600)
+		}
+
+		s := newStorm(t)
+		tx, _ := s.db.Begin(true)
+		for i := range items {
+			tx.Save(&BTItem{InfoHash: strconv.Itoa(i)})
+		}
+		tx.Commit()
+		s.backupNow()
+		s.db.Close()
+		apply(s.filePath, []byte("BTItem"))
+		if s.reopen(t); s.GetBTItem("7") == nil {
+			t.Errorf("%s: not restored", name)
+		}
+
+		c := newCache(t)
+		c.db.Update(func(tx *bolt.Tx) error {
+			for i := range items {
+				tx.Bucket(CommonBucket).Put([]byte(strconv.Itoa(i)), []byte("a value"))
+			}
+			return nil
+		})
+		c.db.Close()
+		apply(c.filePath, CommonBucket)
+		c.reopen(t)
+		c.GetBytes(CommonBucket, "7")
+		c.cleanup()
+		c.SetBytes(CommonBucket, "new", []byte("value")) // can be what finds the damage, it fails then
+		if err := c.SetBytes(CommonBucket, "new", []byte("value")); err != nil {
+			t.Errorf("%s: the cache is not usable: %s", name, err)
+		}
+		if err := checkPages(c.db); err != nil {
+			t.Errorf("%s: the cache is still damaged: %s", name, err)
+		}
+	}
+}
+
+// Older versions of bolt could lose track of free pages. All the data is there, so no backup has to replace it.
+func TestLostPages(t *testing.T) {
+	lose := func(path string) {
+		t.Helper()
+		db, err := openBolt(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var at int64
+		db.View(func(tx *bolt.Tx) error { at = int64(freePages(t, tx) * db.Info().PageSize); return nil })
+		db.Close()
+		f, _ := os.OpenFile(path, os.O_RDWR, 0)
+		defer f.Close()
+		count := make([]byte, 1)
+		f.ReadAt(count, at+10)
+		count[0]-- // the last free page is in no list now
+		f.WriteAt(count, at+10)
+	}
+
+	for _, name := range []string{"with a backup", "without a backup", "restored from such a backup"} {
+		d := newStorm(t)
+		for i := range 100 {
+			d.db.Save(&BTItem{InfoHash: strconv.Itoa(i), Query: strings.Repeat("v", 300)})
+		}
+		if name != "without a backup" {
+			d.backupNow()
+		}
+		d.db.Save(&BTItem{InfoHash: "last"})
+		d.db.Close()
+		lose(d.filePath)
+		if name == "restored from such a backup" {
+			lose(d.backupFilePath)
+			os.WriteFile(d.filePath, []byte("damaged"), 0600)
+		}
+
+		d.reopen(t)
+		if d.GetBTItem("7") == nil || (d.GetBTItem("last") != nil) != (name != "restored from such a backup") {
+			t.Errorf("%s: items are lost", name)
+		}
+		if err := checkPages(d.db.Bolt); err != nil {
+			t.Errorf("%s: not rebuilt: %s", name, err)
+		}
+		if d.db.Save(&BTItem{InfoHash: "new"}); d.GetBTItem("new") == nil {
+			t.Errorf("%s: not usable", name)
+		}
+		if d.backupNow(); checkFile(d.backupFilePath) != nil {
+			t.Errorf("%s: no backup", name)
+		}
+		// Not rebuilt again and again when there is no space for it: it works with a few pages less
+		d.db.Close()
+		lose(d.filePath)
+		d.compressFilePath = filepath.Join(t.TempDir(), "missing folder", "compress.db")
+		if d.reopen(t); d.GetBTItem("new") == nil {
+			t.Errorf("%s: not opened without the rebuilding", name)
+		}
+	}
+}
+
 // After a proper end the start does not read the whole file. That counts once, and only for the file that was closed.
 func TestClosedProperly(t *testing.T) {
 	d := newStorm(t)
@@ -378,6 +540,16 @@ func TestClosedProperly(t *testing.T) {
 	}
 }
 
+func TestCacheNotesEnd(t *testing.T) {
+	c := newCache(t)
+	c.SetBytes(CommonBucket, "key", []byte("value"))
+	last := lastChange(c.db)
+	c.Close()
+	if note, _ := os.ReadFile(c.filePath + ".closed"); string(note) != last {
+		t.Errorf("the note is %q, want %q", note, last)
+	}
+}
+
 // Only free pages are missing. bolt opens that, but on Linux it could not make a backup of it anymore.
 func TestCutFreeSpace(t *testing.T) {
 	d := newStorm(t)
@@ -399,7 +571,7 @@ func TestCutFreeSpace(t *testing.T) {
 	}
 }
 
-// The cache is not checked when it opens: damage shows up when a value is read.
+// The cache is not checked when it opens after a proper end: damage shows up when a value is read.
 func TestCacheRepairs(t *testing.T) {
 	d := newCache(t)
 	for i := range 300 {
@@ -418,6 +590,7 @@ func TestCacheRepairs(t *testing.T) {
 			}
 		}
 	})
+	d.markClosed(d.db)
 	d.db.Close()
 	f, _ := os.OpenFile(d.filePath, os.O_RDWR, 0)
 	for _, p := range leaves {

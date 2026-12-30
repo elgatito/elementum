@@ -52,6 +52,7 @@ func (d *BoltDatabase) Close() {
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.markClosed(d.db)
 	d.db.Close()
 }
 
