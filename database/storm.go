@@ -374,23 +374,6 @@ func (d *StormDatabase) GetBTItem(infoHash string) *BTItem {
 	return item
 }
 
-// UpdateBTItemStatus ...
-func (d *StormDatabase) UpdateBTItemStatus(infoHash string, status int) error {
-	if d == nil || d.db == nil {
-		return errors.New("Database not initialized")
-	}
-
-	defer perf.ScopeTimer()()
-
-	item := BTItem{}
-	if err := d.db.One("InfoHash", infoHash, &item); err != nil {
-		return err
-	}
-
-	item.State = status
-	return d.db.Update(&item)
-}
-
 // UpdateBTItem ...
 func (d *StormDatabase) UpdateBTItem(infoHash string, mediaID int, mediaType string, files []string, query string, infos ...int) error {
 	if d == nil || d.db == nil {

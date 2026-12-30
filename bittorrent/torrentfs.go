@@ -21,11 +21,12 @@ import (
 
 const (
 	piecesRefreshDuration = 350 * time.Millisecond
+	// The same while a player waits for a piece: it gets the data that much sooner
+	pieceWaitInterval = 100 * time.Millisecond
 )
 
 // TorrentFS ...
 type TorrentFS struct {
-	http.Dir
 	s      *Service
 	isHead bool
 	// ctx is done when the client of the request closes the connection
@@ -46,11 +47,10 @@ type TorrentFSEntry struct {
 	removed event.Event
 
 	id          int64
-	readahead   int64
+	readahead   atomic.Int64
 	storageType int
 
-	lastUsed time.Time
-	isActive bool
+	isActive atomic.Bool
 	isHead   bool
 }
 
@@ -63,7 +63,6 @@ type PieceRange struct {
 func NewTorrentFS(service *Service, r *http.Request) *TorrentFS {
 	return &TorrentFS{
 		s:      service,
-		Dir:    http.Dir(service.config.DownloadPath),
 		isHead: r.Method == "HEAD",
 		ctx:    r.Context(),
 	}
@@ -75,35 +74,47 @@ func (tfs *TorrentFS) Open(uname string) (http.File, error) {
 	// we should use OS specific separator in the path. URL comes already decoded.
 	name := util.ReconstructFileURL(uname)
 
-	var file http.File
-	var err error
-
 	log.Infof("Opening %s", name)
 
-	for _, t := range tfs.s.q.All() {
+	t, f, path := tfs.s.FindFile(name[1:])
+	if t == nil {
+		return nil, fmt.Errorf("Could not open file: %s", name)
+	}
+	log.Noticef("%s belongs to torrent %s", name, t.Name())
+	if t.IsMemoryStorage() {
+		return NewTorrentFSEntry(nil, tfs, t, f, name)
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+
+	// make sure we don't open a file that's locked, as it can happen
+	// on BSD systems (darwin included)
+	if err := unlockFile(file); err != nil {
+		log.Errorf("Unable to unlock file because: %s", err)
+	}
+	if f == nil {
+		return file, nil
+	}
+	return NewTorrentFSEntry(file, tfs, t, f, name)
+}
+
+// FindFile returns the torrent that a path of a /files URL belongs to, and where the file is on the disk.
+// f is nil for a video unpacked from an archive: it is next to the archive, but is no file of the torrent.
+func (s *Service) FindFile(name string) (t *Torrent, f *File, path string) {
+	for _, t := range s.q.All() {
 		for _, f := range t.files {
-			if name[1:] == f.Path {
-				log.Noticef("%s belongs to torrent %s", name, t.Name())
-
-				if !t.IsMemoryStorage() {
-					file, err = os.Open(filepath.Join(string(tfs.Dir), name))
-					if err != nil {
-						return nil, err
-					}
-
-					// make sure we don't open a file that's locked, as it can happen
-					// on BSD systems (darwin included)
-					if err := unlockFile(file.(*os.File)); err != nil {
-						log.Errorf("Unable to unlock file because: %s", err)
-					}
-				}
-
-				return NewTorrentFSEntry(file, tfs, t, f, name)
+			if name == f.Path {
+				return t, f, t.DiskPath(f)
+			}
+			if completedVolumeRe.MatchString(f.Name) && filepath.Dir(name) == filepath.Join(filepath.Dir(f.Path), extractedDir) {
+				return t, nil, filepath.Join(filepath.Dir(t.DiskPath(f)), extractedDir, filepath.Base(name))
 			}
 		}
 	}
-
-	return file, fmt.Errorf("Could not open file: %s", name)
+	return nil, nil, ""
 }
 
 // lastReaderID makes IDs of readers: the clock gives the same one twice where it is coarse, like on Windows
@@ -132,10 +143,9 @@ func NewTorrentFSEntry(file http.File, tfs *TorrentFS, t *Torrent, f *File, name
 		storageType: t.DownloadStorage,
 		id:          lastReaderID.Add(1),
 
-		lastUsed: time.Now(),
-		isActive: true,
-		isHead:   tfs.isHead,
+		isHead: tfs.isHead,
 	}
+	tf.isActive.Store(true)
 
 	t.muReaders.Lock()
 	t.readers[tf.id] = tf
@@ -174,7 +184,11 @@ func (tf *TorrentFSEntry) Read(data []byte) (n int, err error) {
 		return 0, err
 	}
 
-	left := len(data)
+	// The next piece belongs to another file, which may never be downloaded
+	if currentOffset >= tf.f.Size {
+		return 0, io.EOF
+	}
+	left := int(min(int64(len(data)), tf.f.Size-currentOffset))
 	pos := 0
 	piece, pieceOffset := tf.pieceFromOffset(currentOffset)
 
@@ -202,8 +216,8 @@ func (tf *TorrentFSEntry) Read(data []byte) (n int, err error) {
 		if err != nil {
 			if err == io.ErrShortBuffer {
 				log.Debugf("Retrying to fetch piece: %d", piece)
-				err = nil
 				time.Sleep(500 * time.Millisecond)
+				err = tf.tfs.ctx.Err() // ends the retries when the client has gone
 				continue
 			}
 			log.Infof("Read failed for piece %d: %s", piece, err)
@@ -287,7 +301,7 @@ func (tf *TorrentFSEntry) waitForPiece(piece int) error {
 
 	tf.t.PrioritizePiece(piece, 0)
 
-	pieceRefreshTicker := time.NewTicker(piecesRefreshDuration)
+	pieceRefreshTicker := time.NewTicker(pieceWaitInterval)
 	defer pieceRefreshTicker.Stop()
 
 	removed := tf.removed.C()
@@ -304,6 +318,7 @@ func (tf *TorrentFSEntry) waitForPiece(piece int) error {
 			log.Warningf("Unable to wait for piece %d as the client closed the connection", piece)
 			return tf.tfs.ctx.Err()
 		case <-pieceRefreshTicker.C:
+			tf.t.UpdateStatus(pieceWaitInterval / 2)
 			tf.t.PrioritizePiece(piece, time.Since(now))
 		}
 	}
@@ -336,7 +351,7 @@ func (tf *TorrentFSEntry) ReaderPiecesRange() (ret PieceRange) {
 
 // Readahead returns current reader readahead
 func (tf *TorrentFSEntry) Readahead() int64 {
-	ra := max(tf.readahead,
+	ra := max(tf.readahead.Load(),
 		// Needs to be at least 1, because [x, x) means we don't want
 		// anything.
 		1)
@@ -376,11 +391,6 @@ func (tf *TorrentFSEntry) byteRegionPieces(off, size int64) (pr PieceRange) {
 	return
 }
 
-// IsIdle ...
-func (tf *TorrentFSEntry) IsIdle() bool {
-	return tf.lastUsed.Before(time.Now().Add(time.Minute * -1))
-}
-
 // IsHead ...
 func (tf *TorrentFSEntry) IsHead() bool {
 	return tf.isHead
@@ -388,19 +398,10 @@ func (tf *TorrentFSEntry) IsHead() bool {
 
 // IsActive ...
 func (tf *TorrentFSEntry) IsActive() bool {
-	return tf.isActive
+	return tf.isActive.Load()
 }
 
-// SetActive ...
-func (tf *TorrentFSEntry) SetActive(is bool) (res bool) {
-	res = is != tf.isActive
-
-	if is {
-		tf.lastUsed = time.Now()
-		tf.isActive = true
-	} else {
-		tf.isActive = false
-	}
-
-	return
+// SetActive reports whether this changed it
+func (tf *TorrentFSEntry) SetActive(is bool) bool {
+	return tf.isActive.Swap(is) != is
 }

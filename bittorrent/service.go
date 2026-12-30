@@ -87,8 +87,11 @@ type Service struct {
 	// mappedPorts holds NAT-PMP mappings by local IP
 	mappedPorts sync.Map
 
-	Players      map[string]*Player
-	SpaceChecked map[string]bool
+	Players map[string]*Player
+	// dropping holds the torrents that are being removed from the session, by info hash
+	dropping stdsync.Map
+	// moving is set while a finished torrent is moved
+	moving atomic.Bool
 
 	UserAgent   string
 	PeerID      string
@@ -124,8 +127,7 @@ func NewService() *Service {
 	s := &Service{
 		config: config.Get(),
 
-		SpaceChecked: map[string]bool{},
-		Players:      map[string]*Player{},
+		Players: map[string]*Player{},
 
 		alertsBroadcaster: broadcast.New[*Alert](),
 	}
@@ -315,6 +317,10 @@ func (s *Service) Reconfigure() {
 
 	s.config = config.Get()
 	s.configure()
+	// The folder that a torrent could not be moved to may be right now
+	for _, t := range s.q.All() {
+		t.moveFailed.Store(false)
+	}
 	// Maps ports for changed settings or new local IPs, the mapped ones stay
 	go s.updateInterfaces(true)
 
@@ -969,16 +975,28 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 				return nil, err
 			}
 
-			fastResumeVector := lt.NewStdVectorChar()
-			defer lt.DeleteStdVectorChar(fastResumeVector)
-			for _, c := range fastResumeData {
-				fastResumeVector.Add(c)
-			}
-			// currently we don't need to merge trackers from resume data
-			// but we can with smth like torrentParams.SetFlags(uint64(lt.AddTorrentParamsFlagMergeResumeTrackers))
-			torrentParams.SetResumeData(fastResumeVector)
+			// A moved file can be deleted by the user, or be on a disk that is not mounted yet. libtorrent would download it
+			// into the completed folder again.
+			missing := missingMovedFile(fastResumeData)
+			if missing != "" && options.FirstTime {
+				log.Infof("Downloading anew, moved file is not there: %s", missing)
+			} else {
+				fastResumeVector := lt.NewStdVectorChar()
+				defer lt.DeleteStdVectorChar(fastResumeVector)
+				for _, c := range fastResumeData {
+					fastResumeVector.Add(c)
+				}
+				// currently we don't need to merge trackers from resume data
+				// but we can with smth like torrentParams.SetFlags(uint64(lt.AddTorrentParamsFlagMergeResumeTrackers))
+				torrentParams.SetResumeData(fastResumeVector)
 
-			skipPriorities = true
+				skipPriorities = true
+				if missing != "" {
+					log.Warningf("Torrent stays paused, its moved file is not there: %s", missing)
+					options.Paused = true
+					torrentParams.SetFlags(torrentParams.GetFlags()&^lt.GetTorrentFlagsAutoManaged() | lt.GetTorrentFlagsPaused())
+				}
+			}
 		}
 	}
 
@@ -986,10 +1004,17 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 		// Setting default priorities to 0 to avoid downloading non-wanted files
 		filesPriorities := lt.NewStdVectorDownloadPriority()
 		defer lt.DeleteStdVectorDownloadPriority(filesPriorities)
-		for i := 0; i <= 500; i++ {
+		// shortcut: a file above this number is downloaded without being selected, libtorrent-go would need to offer
+		// default_dont_download. A magnet does not tell how many files there are.
+		for range 20000 {
 			filesPriorities.Add(0)
 		}
 		torrentParams.SetFilePriorities(filesPriorities)
+	}
+
+	// The removal of the same torrent still runs in the background, and would take the new one with its files
+	if old, ok := s.dropping.Load(infoHash); ok {
+		old.(*Torrent).dropped.Wait()
 	}
 
 	// Call torrent creation
@@ -1118,7 +1143,7 @@ func (s *Service) RemoveTorrent(host ui.Host, t *Torrent, flags RemoveOptions) b
 			keepDownloading = true
 		}
 	} else { // action came from playback
-		if flags.ForceDrop || configKeepDownloading == 2 || len(t.ChosenFiles) == 0 {
+		if flags.ForceDrop || configKeepDownloading == 2 || len(t.ChosenFiles()) == 0 {
 			keepDownloading = false
 		} else if configKeepDownloading == 0 {
 			keepDownloading = true
@@ -1146,7 +1171,7 @@ func (s *Service) RemoveTorrent(host ui.Host, t *Torrent, flags RemoveOptions) b
 		} else { // action came from playback
 			if flags.ForceKeepTorrentData {
 				deleteTorrentData = false
-			} else if flags.ForceDelete || len(t.ChosenFiles) == 0 {
+			} else if flags.ForceDelete || len(t.ChosenFiles()) == 0 {
 				deleteTorrentData = true
 			} else if keepSetting == 0 {
 				deleteTorrentData = false
@@ -1180,27 +1205,6 @@ func (s *Service) RemoveTorrent(host ui.Host, t *Torrent, flags RemoveOptions) b
 	}
 
 	return true
-}
-
-func (s *Service) onStateChanged(alert *Alert) {
-	switch alert.State {
-	case int(lt.TorrentStatusDownloading):
-		t := s.GetTorrentByHash(alert.InfoHash)
-		if t == nil {
-			return
-		}
-
-		infoHash := t.InfoHash()
-		if spaceChecked, exists := s.SpaceChecked[infoHash]; exists {
-			if !spaceChecked {
-				if t := s.GetTorrentByHash(infoHash); t != nil {
-					xbmcHost, _ := xbmc.GetLocalXBMCHost()
-					s.checkAvailableSpace(xbmcHost, t)
-					delete(s.SpaceChecked, infoHash)
-				}
-			}
-		}
-	}
 }
 
 func (s *Service) getTorrentByHandle(th lt.TorrentHandle) *Torrent {
@@ -1265,9 +1269,6 @@ func (s *Service) onSaveResumeDataConsumer() {
 				return
 			}
 			switch alert.Type {
-			case lt.StateChangedAlertAlertType:
-				s.onStateChanged(alert)
-
 			case lt.SaveResumeDataAlertAlertType:
 				bEncoded := []byte(lt.Bencode(alert.Entry))
 				b := bytes.NewReader(bEncoded)
@@ -1278,8 +1279,14 @@ func (s *Service) onSaveResumeDataConsumer() {
 				} else if err := dec.Decode(&torrentFile); err != nil {
 					log.Warningf("Resume data corrupted for %s, %d bytes received and failed to decode with: %s, skipping...", alert.Name, len(bEncoded), err.Error())
 				} else {
+					// Replaced as a whole: a torrent with half a file would be checked anew after a crash
 					path := filepath.Join(s.config.TorrentsPath, fmt.Sprintf("%s.fastresume", alert.InfoHash))
-					os.WriteFile(path, bEncoded, 0644)
+					if err := os.WriteFile(path+".tmp", bEncoded, 0644); err != nil {
+						log.Warningf("Could not save resume data for %s: %s", alert.Name, err)
+						os.Remove(path + ".tmp")
+					} else if err := os.Rename(path+".tmp", path); err != nil {
+						log.Warningf("Could not save resume data for %s: %s", alert.Name, err)
+					}
 				}
 				lt.DeleteEntry(alert.Entry)
 			}
@@ -1346,33 +1353,27 @@ func (s *Service) onAlertsConsumer() {
 					splitMessage := strings.Split(alertMessage, ":")
 					splitIP := strings.Split(splitMessage[len(splitMessage)-1], ".")
 					alertMessage = strings.Join(splitMessage[:len(splitMessage)-1], ":") + splitIP[0] + ".XX.XX.XX"
+				case lt.CacheFlushedAlertAlertType:
+					if t := s.getTorrentByHandle(lt.SwigcptrCacheFlushedAlert(alertPtr).GetHandle()); t != nil {
+						infoHash = t.InfoHash()
+					}
 				case lt.MetadataReceivedAlertAlertType:
-					metadataAlert := lt.SwigcptrMetadataReceivedAlert(alertPtr)
-					for _, t := range s.q.All() {
-						if t.th != nil && metadataAlert.GetHandle().Equal(t.th) {
-							t.gotMetainfo.Set()
-						}
+					if t := s.getTorrentByHandle(lt.SwigcptrMetadataReceivedAlert(alertPtr).GetHandle()); t != nil {
+						t.gotMetainfo.Set()
 					}
 				case lt.TrackerReplyAlertAlertType:
 					ta := lt.SwigcptrTrackerReplyAlert(alertPtr)
-					for _, t := range s.q.All() {
-						if t.th != nil && ta.GetHandle().Equal(t.th) {
-							t.trackers.Store(ta.TrackerUrl(), ta.GetNumPeers())
-						}
+					if t := s.getTorrentByHandle(ta.GetHandle()); t != nil {
+						t.trackers.Store(ta.TrackerUrl(), ta.GetNumPeers())
 					}
 				case lt.DhtReplyAlertAlertType:
 					ta := lt.SwigcptrDhtReplyAlert(alertPtr)
-					for _, t := range s.q.All() {
-						if t.th != nil && ta.GetHandle().Equal(t.th) {
-							t.trackers.Store("DHT", ta.GetNumPeers())
-						}
+					if t := s.getTorrentByHandle(ta.GetHandle()); t != nil {
+						t.trackers.Store("DHT", ta.GetNumPeers())
 					}
 				case lt.TorrentFinishedAlertAlertType:
-					ta := lt.SwigcptrTorrentFinishedAlert(alertPtr)
-					for _, t := range s.q.All() {
-						if t.th != nil && ta.GetHandle().Equal(t.th) {
-							go t.AlertFinished()
-						}
+					if t := s.getTorrentByHandle(lt.SwigcptrTorrentFinishedAlert(alertPtr).GetHandle()); t != nil {
+						go t.AlertFinished()
 					}
 				}
 
@@ -1551,11 +1552,6 @@ func (s *Service) onDownloadProgress() {
 	rotateTicker := time.NewTicker(5 * time.Second)
 	defer rotateTicker.Stop()
 
-	// Written from move goroutines, so they must be safe for concurrent use
-	var pathChecked, warnedMissing sync.Map
-
-	xbmcHost, _ := xbmc.GetLocalXBMCHost()
-
 	showNext := 0
 	for {
 		select {
@@ -1600,32 +1596,21 @@ func (s *Service) onDownloadProgress() {
 					continue
 				}
 
-				finished := t.GetSmartState() == StatusSeeding
 				if reason := s.seedLimitReached(t, ts, progress); reason != "" {
-					finished = true
 					if !ts.Paused {
 						log.Warningf("%s, pausing %s", reason, ts.Name)
 						t.withHandle(func(th lt.TorrentHandle) {
 							th.UnsetFlags(lt.GetTorrentFlagsAutoManaged())
 							th.Pause(lt.WrappedTorrentHandleGracefulPause)
 						})
+					} else if t.isMovedAndIdle() {
+						// Seeding was all it was still here for
+						log.Infof("%s and the files are moved, removing %s", reason, ts.Name)
+						go s.RemoveTorrent(ui.Background(), t, RemoveOptions{ForceDrop: true, ForceKeepTorrentData: true})
+						continue
 					}
 				}
-				if t.IsMarkedToMove.CompareAndSwap(true, false) {
-					finished = true
-				}
-
-				if !finished || t.IsMemoryStorage() || !s.config.CompletedMove || s.anyPlayerIsPlaying() || t.IsMoveInProgress.Load() {
-					continue
-				}
-				if xbmcHost != nil && xbmcHost.PlayerIsPlaying() {
-					continue
-				}
-				if _, exists := warnedMissing.Load(t.InfoHash()); exists {
-					continue
-				}
-
-				go s.moveCompleted(xbmcHost, t, ts.Name, &pathChecked, &warnedMissing)
+				s.moveIfFinished(t)
 			}
 
 			showNext = s.updateProgressDialog(ui.Background(), activeTorrents, totalDownloadRate, totalUploadRate, showNext)
@@ -1693,8 +1678,8 @@ func (s *Service) updateProgressDialog(host ui.Host, activeTorrents []*activeTor
 		at := activeTorrents[showNext]
 		showProgress = at.progress
 		torrentName := at.torrentName
-		if len(torrentName) > 30 {
-			torrentName = torrentName[:30] + "..."
+		if name := []rune(torrentName); len(name) > 30 {
+			torrentName = string(name[:30]) + "..."
 		}
 		showTorrent = fmt.Sprintf("%s - %s - %s", torrentName, humanize.Bytes(uint64(at.downloadRate))+"/s", humanize.Bytes(uint64(at.uploadRate))+"/s")
 		showNext++
@@ -1908,22 +1893,19 @@ func (s *Service) GetActivePlayer() *Player {
 	return nil
 }
 
-// HasTorrentByID checks whether there is active torrent for queried tmdb id
-func (s *Service) HasTorrentByID(tmdbID int) *Torrent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+// findTorrent returns the first active torrent that has a database item f accepts, nil if there is none
+func (s *Service) findTorrent(f func(t *Torrent, item *database.BTItem) bool) *Torrent {
 	for _, t := range s.q.All() {
-		if t == nil || t.DBItem == nil {
-			continue
-		}
-
-		if t.DBItem.ID == tmdbID {
+		if item := t.DBItem; item != nil && f(t, item) {
 			return t
 		}
 	}
-
 	return nil
+}
+
+// HasTorrentByID checks whether there is active torrent for queried tmdb id
+func (s *Service) HasTorrentByID(tmdbID int) *Torrent {
+	return s.findTorrent(func(_ *Torrent, item *database.BTItem) bool { return item.ID == tmdbID })
 }
 
 // LinkTorrent makes playback of a TMDB movie, season or episode use this torrent, and takes the item from the
@@ -1941,104 +1923,34 @@ func (s *Service) LinkTorrent(tmdbID int, infoHash string, metadata []byte) {
 
 // HasTorrentByQuery checks whether there is active torrent with searches query
 func (s *Service) HasTorrentByQuery(query string) *Torrent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, t := range s.q.All() {
-		if t == nil || t.DBItem == nil {
-			continue
-		}
-
-		if t.DBItem.Query == query {
-			return t
-		}
-	}
-
-	return nil
+	return s.findTorrent(func(_ *Torrent, item *database.BTItem) bool { return item.Query == query })
 }
 
 // HasTorrentBySeason checks whether there is active torrent for queried season
 func (s *Service) HasTorrentBySeason(tmdbID int, season int) *Torrent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, t := range s.q.All() {
-		if t == nil || t.DBItem == nil {
-			continue
-		}
-
-		if t.DBItem.ShowID == tmdbID && t.DBItem.Season == season {
-			return t
-		}
-	}
-
-	return nil
+	return s.findTorrent(func(_ *Torrent, item *database.BTItem) bool { return item.ShowID == tmdbID && item.Season == season })
 }
 
 // HasTorrentByEpisode checks whether there is active torrent for queried episode
 func (s *Service) HasTorrentByEpisode(tmdbID int, season, episode int) *Torrent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	re := regexp.MustCompile(fmt.Sprintf(episodeMatchRegex, season, episode))
 	episodeRE := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, episode))
 
-	for _, t := range s.q.All() {
-		if t == nil || t.DBItem == nil {
-			continue
+	return s.findTorrent(func(t *Torrent, item *database.BTItem) bool {
+		if item.ShowID != tmdbID {
+			return false
 		}
-
-		if t.DBItem.ShowID == tmdbID && t.DBItem.Season == season && t.DBItem.Episode == episode {
-			// This is a strict match
-			return t
-		} else if t.DBItem.ShowID == tmdbID {
-			// Try to find an episode
-			for _, choice := range t.files {
-				if re.MatchString(choice.Name) || matchSeasonFolderEpisode(choice.Path, season, episodeRE) {
-					return t
-				}
-			}
-		}
-	}
-
-	return nil
-}
-
-// HasTorrentByName checks whether there is active torrent for queried name
-func (s *Service) HasTorrentByName(query string) *Torrent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, t := range s.q.All() {
-		if t == nil {
-			continue
-		}
-
-		if strings.Contains(t.Name(), query) {
-			return t
-		}
-	}
-
-	return nil
+		return (item.Season == season && item.Episode == episode) || slices.ContainsFunc(t.files, func(f *File) bool {
+			return re.MatchString(f.Name) || matchSeasonFolderEpisode(f.Path, season, episodeRE)
+		})
+	})
 }
 
 // HasTorrentByFakeID checks whether there is active torrent with fake id
 func (s *Service) HasTorrentByFakeID(query string) *Torrent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, t := range s.q.All() {
-		if t == nil || t.DBItem == nil {
-			continue
-		}
-
-		id := strconv.Itoa(int(xxhash.Sum64String(t.DBItem.Query)))
-		if id == query {
-			return t
-		}
-	}
-
-	return nil
+	return s.findTorrent(func(_ *Torrent, item *database.BTItem) bool {
+		return strconv.Itoa(int(xxhash.Sum64String(item.Query))) == query
+	})
 }
 
 // GetTorrents return all active torrents

@@ -2,12 +2,12 @@ package api
 
 import (
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/elgatito/elementum/bittorrent"
 
-	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/opensubtitles"
 	"github.com/elgatito/elementum/util/ip"
 	"github.com/elgatito/elementum/xbmc"
@@ -54,8 +54,10 @@ func SubtitlesIndex(s *bittorrent.Service) gin.HandlerFunc {
 			playingFile := xbmcHost.PlayerGetPlayingFile()
 
 			if strings.HasPrefix(playingFile, ip.GetContextHTTPHost(ctx)) {
-				playingFile = strings.Replace(playingFile, ip.GetContextHTTPHost(ctx)+"/files", config.Get().DownloadPath, 1)
-				playingFile, _ = url.PathUnescape(playingFile)
+				name, _ := url.PathUnescape(strings.TrimPrefix(playingFile, ip.GetContextHTTPHost(ctx)+"/files/"))
+				if t, _, path := s.FindFile(filepath.FromSlash(name)); t != nil {
+					playingFile = path
+				}
 			}
 
 			showID := 0

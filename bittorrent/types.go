@@ -62,13 +62,6 @@ var StatusStrings = []string{
 }
 
 const (
-	// Remove ...
-	Remove = iota
-	// Active ...
-	Active
-)
-
-const (
 	profileDefault = iota
 	profileMinMemory
 	profileHighSpeed
@@ -90,7 +83,12 @@ const (
 const (
 	moveAttempts   = 3
 	moveRetryDelay = 10 * time.Second
+	// flushFilesTimeout is how long libtorrent may take to write its cache before a move
+	flushFilesTimeout = time.Minute
 )
+
+// extractedDir is the folder an archive is unpacked to, next to it
+const extractedDir = "extracted"
 
 var dhtBootstrapNodes = []string{
 	"router.bittorrent.com:6881",

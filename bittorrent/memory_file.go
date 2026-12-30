@@ -61,7 +61,7 @@ func (mf *MemoryFile) ReadPiece(b []byte, piece int, pieceOffset int) (n int, er
 	if !mf.t.withHandle(func(lt.TorrentHandle) {
 		n = mf.s.Read(b, len(b), piece, pieceOffset)
 	}) {
-		return
+		return 0, os.ErrClosed // 0 without an error would make io.Copy try again forever
 	}
 
 	if n == -1 {

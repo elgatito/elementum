@@ -46,26 +46,28 @@ type Torrent struct {
 	playTitle         atomic.Pointer[playTitle]
 	ms                lt.MemoryStorage
 	fastResumeFile    string
-	torrentFile       string
+	torrentFile       string // guarded by mu, see TorrentFile
 	partsFile         string
 	memoryStorageFile string
 	fileStorageFile   string
 	addedTime         time.Time
 	DownloadStorage   int
 
-	title              string
-	infoHash           string
-	readers            map[int64]*TorrentFSEntry
-	reservedPieces     []int
-	lastPrioritization string
-	trackers           sync.Map
+	title          string
+	infoHash       string
+	readers        map[int64]*TorrentFSEntry
+	reservedPieces []int
+	lastPriorities []int // piece priorities set last
+	trackers       sync.Map
 
 	awaitingPieces   *roaring.Bitmap
 	demandPieces     *roaring.Bitmap
 	muAwaitingPieces *sync.RWMutex
 	muDemandPieces   *sync.RWMutex
 
-	ChosenFiles []*File
+	muFiles     sync.RWMutex
+	chosenFiles []*File        // see ChosenFiles
+	movedFiles  map[int]string // paths of the files that are in the completed folder, by their index
 
 	Service *Service
 
@@ -77,8 +79,8 @@ type Torrent struct {
 	BufferPiecesProgress   map[int]float64
 	MemorySize             int64
 
-	IsMoveInProgress         atomic.Bool
 	IsMarkedToMove           atomic.Bool
+	moveFailed               atomic.Bool
 	IsPlaying                atomic.Bool
 	IsPaused                 atomic.Bool
 	IsBuffering              atomic.Bool
@@ -106,12 +108,11 @@ type Torrent struct {
 
 	gotMetainfo    event.Event
 	Closer         event.Event
-	bufferFinished chan struct{}
+	dropped        event.Event   // set after Drop, once the removal in the background is done
+	bufferFinished chan struct{} // never closed, a late bufferTickerEvent may still send
 
-	bufferTicker     *time.Ticker
-	prioritizeTicker *time.Ticker
-
-	nextTimer *time.Timer
+	bufferTicker *time.Ticker
+	nextTimer    *time.Timer
 }
 
 // NewTorrent ...
@@ -141,6 +142,9 @@ func NewTorrent(service *Service, handle lt.TorrentHandle, info lt.TorrentInfo, 
 
 		BufferPiecesProgress: map[int]float64{},
 		BufferProgress:       -1,
+		bufferFinished:       make(chan struct{}, 1),
+		bufferTicker:         time.NewTicker(bufferTickInterval),
+		nextTimer:            time.NewTimer(nextFileTimeout),
 
 		mu:               &sync.Mutex{},
 		muBuffer:         &sync.RWMutex{},
@@ -186,11 +190,7 @@ func (t *Torrent) Storage() (storage lt.StorageInterface) {
 func (t *Torrent) Watch() {
 	log.Debug("Starting watch events")
 
-	t.startBufferTicker()
-	t.bufferFinished = make(chan struct{}, 5)
-
-	t.prioritizeTicker = time.NewTicker(1 * time.Second)
-	t.nextTimer = time.NewTimer(0)
+	prioritizeTicker := time.NewTicker(1 * time.Second)
 	updateMetadataTicker := time.NewTicker(5 * time.Minute)
 
 	sc := t.Service.Closer.C()
@@ -200,10 +200,9 @@ func (t *Torrent) Watch() {
 		log.Debugf("Closing torrent tickers")
 
 		t.bufferTicker.Stop()
-		t.prioritizeTicker.Stop()
+		prioritizeTicker.Stop()
 		t.nextTimer.Stop()
 		updateMetadataTicker.Stop()
-		close(t.bufferFinished)
 	}()
 
 	for {
@@ -222,7 +221,7 @@ func (t *Torrent) Watch() {
 		case <-t.bufferFinished:
 			go t.bufferFinishedEvent()
 
-		case <-t.prioritizeTicker.C:
+		case <-prioritizeTicker.C:
 			go t.PrioritizePieces()
 
 		case <-t.nextTimer.C:
@@ -241,7 +240,7 @@ func (t *Torrent) Watch() {
 func (t *Torrent) startNextTimer() {
 	t.IsNextFile.Store(true)
 
-	t.nextTimer.Reset(15 * time.Minute)
+	t.nextTimer.Reset(nextFileTimeout)
 	t.muDemandPieces.Lock()
 	t.demandPieces.Clear()
 	t.muDemandPieces.Unlock()
@@ -255,10 +254,6 @@ func (t *Torrent) stopNextTimer() {
 	}
 }
 
-func (t *Torrent) startBufferTicker() {
-	t.bufferTicker = time.NewTicker(1 * time.Second)
-}
-
 func (t *Torrent) bufferTickerEvent() {
 	if t.Closer.IsSet() {
 		return
@@ -266,7 +261,11 @@ func (t *Torrent) bufferTickerEvent() {
 
 	defer perf.ScopeTimer()()
 
-	if t.IsBuffering.Load() && len(t.BufferPiecesProgress) > 0 {
+	t.muBuffer.RLock()
+	hasPieces := len(t.BufferPiecesProgress) > 0
+	t.muBuffer.RUnlock()
+
+	if t.IsBuffering.Load() && hasPieces {
 		// Making sure current progress is not less then previous
 		thisProgress := t.GetBufferProgress()
 
@@ -300,7 +299,10 @@ func (t *Torrent) bufferTickerEvent() {
 		}
 
 		if t.BufferProgress >= 100 {
-			t.bufferFinished <- struct{}{}
+			select {
+			case t.bufferFinished <- struct{}{}:
+			default: // the last tick told it already
+			}
 		} else {
 			t.IsBufferingFinished.Store(false)
 			if t.BufferProgressPrevious >= t.BufferProgress {
@@ -326,6 +328,12 @@ func (t *Torrent) bufferTickerEvent() {
 }
 
 const (
+	bufferTickInterval = time.Second
+	// How long a torrent waits for the playback of its next file
+	nextFileTimeout = 15 * time.Minute
+	// How much ahead of a reader is downloaded before anything else, see PrioritizePieces
+	readerWindow = 4 * 1024 * 1024
+
 	// Almost everything is requested by then, and what is left waits for the slowest peers.
 	bufferUrgeProgress = 90
 	// Seconds without a gain, when many peers hold blocks and send nothing.
@@ -403,7 +411,7 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 
 	defer perf.ScopeTimer()()
 
-	t.startBufferTicker()
+	t.bufferTicker.Reset(bufferTickInterval)
 
 	startBufferSize := t.Service.GetBufferSize()
 	preBufferStart, preBufferEnd, preBufferOffset, preBufferSize := t.getBufferSize(file.Offset, 0, startBufferSize)
@@ -706,10 +714,17 @@ func (t *Torrent) PrioritizePieces() {
 		readerProgress[idx] = 0
 	}
 
+	// File storage downloads sequentially, where libtorrent looks only at the top priority: without it, everything missing
+	// before the reader's position, like what a seek skipped, is downloaded first.
+	topPieces := 0
+	if !t.IsMemoryStorage() && t.pieceLength > 0 {
+		topPieces = max(int(readerWindow/t.pieceLength), 3)
+	}
+
 	t.muAwaitingPieces.RLock()
 	for _, r := range t.readers {
 		pr := r.ReaderPiecesRange()
-		log.Debugf("Reader range: %+v, last: %s", pr, r.lastUsed.Format(time.RFC3339))
+		log.Debugf("Reader range: %+v", pr)
 
 		for curPiece := pr.Begin; curPiece <= pr.End; curPiece++ {
 			if t.awaitingPieces.ContainsInt(curPiece) {
@@ -717,6 +732,8 @@ func (t *Torrent) PrioritizePieces() {
 			} else {
 				pos := curPiece - pr.Begin
 				switch {
+				case pos < topPieces:
+					readerPieces[curPiece] = 7
 				case pos <= 0:
 					readerPieces[curPiece] = 6
 				case pos <= 2:
@@ -818,7 +835,7 @@ func (t *Torrent) PrioritizePieces() {
 	}
 
 	if !t.IsMemoryStorage() {
-		for _, f := range t.ChosenFiles {
+		for _, f := range t.ChosenFiles() {
 			for i := f.PieceStart; i <= f.PieceEnd; i++ {
 				if len(readerPieces) > i && readerPieces[i] == 0 {
 					readerPieces[i] = 1
@@ -827,20 +844,7 @@ func (t *Torrent) PrioritizePieces() {
 		}
 	}
 
-	minPiece, minPriority, maxPiece, maxPriority, countPiece := -1, 0, -1, 0, 0
-	for curPiece, priority := range readerPieces {
-		if priority == 0 {
-			continue
-		}
-		if minPiece == -1 {
-			minPiece, minPriority = curPiece, priority
-		}
-		maxPiece, maxPriority = curPiece, priority
-		countPiece++
-	}
-
-	status := fmt.Sprintf("%d:%d;%d:%d;%d", minPiece, minPriority, maxPiece, maxPriority, countPiece)
-	if status == t.lastPrioritization {
+	if slices.Equal(readerPieces, t.lastPriorities) {
 		log.Debugf("Skipping prioritization due to stale priorities")
 		return
 	} else if t.Closer.IsSet() {
@@ -853,9 +857,9 @@ func (t *Torrent) PrioritizePieces() {
 		piecesPriorities.Add(priority)
 	}
 
-	t.lastPrioritization = status
 	t.withHandle(func(th lt.TorrentHandle) {
 		th.PrioritizePieces(piecesPriorities)
+		t.lastPriorities = readerPieces
 	})
 }
 
@@ -1049,16 +1053,28 @@ func (t *Torrent) UnDownloadAllFiles() {
 	t.UndownloadFiles(t.files)
 }
 
+// ChosenFiles returns the files selected for download. The slice is replaced on a change, never modified.
+func (t *Torrent) ChosenFiles() []*File {
+	t.muFiles.RLock()
+	defer t.muFiles.RUnlock()
+
+	return t.chosenFiles
+}
+
 // SyncSelectedFiles iterates through torrent files and choosing selected files
 func (t *Torrent) SyncSelectedFiles() []string {
-	t.ChosenFiles = []*File{}
+	chosen := []*File{}
 	selected := []string{}
 	for _, f := range t.files {
 		if f.Selected {
 			selected = append(selected, f.Path)
-			t.ChosenFiles = append(t.ChosenFiles, f)
+			chosen = append(chosen, f)
 		}
 	}
+
+	t.muFiles.Lock()
+	t.chosenFiles = chosen
+	t.muFiles.Unlock()
 
 	return selected
 }
@@ -1075,17 +1091,11 @@ func (t *Torrent) SaveDBFiles() {
 func (t *Torrent) DownloadFileWithPriority(addFile *File, priority int) {
 	addFile.Selected = true
 
-	idx := -1
-	for i, f := range t.ChosenFiles {
-		if f.Index == addFile.Index {
-			idx = i
-			break
-		}
+	t.muFiles.Lock()
+	if !slices.ContainsFunc(t.chosenFiles, func(f *File) bool { return f.Index == addFile.Index }) {
+		t.chosenFiles = append(slices.Clone(t.chosenFiles), addFile)
 	}
-
-	if idx == -1 {
-		t.ChosenFiles = append(t.ChosenFiles, addFile)
-	}
+	t.muFiles.Unlock()
 
 	if t.IsMemoryStorage() {
 		return
@@ -1115,19 +1125,11 @@ func (t *Torrent) DownloadFile(addFile *File) {
 func (t *Torrent) UnDownloadFile(addFile *File) {
 	addFile.Selected = false
 
-	idx := -1
-	for i, f := range t.ChosenFiles {
-		if f.Index == addFile.Index {
-			idx = i
-			break
-		}
-	}
-
 	log.Debugf("UnChoosing file for download: %s", addFile.Path)
 	// Not chosen file can still be downloading, see DownloadingFiles
-	if idx != -1 {
-		t.ChosenFiles = append(t.ChosenFiles[:idx], t.ChosenFiles[idx+1:]...)
-	}
+	t.muFiles.Lock()
+	t.chosenFiles = slices.DeleteFunc(slices.Clone(t.chosenFiles), func(f *File) bool { return f.Index == addFile.Index })
+	t.muFiles.Unlock()
 
 	if t.IsMemoryStorage() {
 		return
@@ -1155,6 +1157,14 @@ func (t *Torrent) DownloadingFiles() (files []*File) {
 		}
 	})
 	return
+}
+
+// TorrentFile returns the magnet or the path of the .torrent file the torrent was added with, later the path it is saved at
+func (t *Torrent) TorrentFile() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return t.torrentFile
 }
 
 // InfoHash ...
@@ -1194,12 +1204,8 @@ func (t *Torrent) Title() string {
 
 // GetSelectedSize returns size of all chosen files
 func (t *Torrent) GetSelectedSize() int64 {
-	if len(t.ChosenFiles) == 0 {
-		return 0
-	}
-
 	var res int64
-	for _, f := range t.ChosenFiles {
+	for _, f := range t.ChosenFiles() {
 		res += int64(f.Size)
 	}
 	return res
@@ -1228,6 +1234,7 @@ func (t *Torrent) Drop(removeFiles, removeData bool) {
 	t.muReaders.Unlock()
 
 	dropStarted := time.Now()
+	t.Service.dropping.Store(t.InfoHash(), t)
 
 	// Removing in background to avoid blocking UI
 	go func() {
@@ -1235,9 +1242,18 @@ func (t *Torrent) Drop(removeFiles, removeData bool) {
 		if t.IsMemoryStorage() {
 			defer util.FreeMemoryGC()
 		}
+		// Runs after the deferred removal of files below
+		defer func() {
+			t.Service.dropping.CompareAndDelete(t.InfoHash(), t)
+			t.dropped.Set()
+		}()
 
 		var toRemove uint64
-		if removeData && !t.IsMemoryStorage() {
+		if removeData && t.hasMovedFiles() {
+			// libtorrent would delete the moved files too, but those belong to the user's library now
+			defer t.removeUnmovedFiles()
+			log.Info("Removing the torrent, its files in the completed folder are kept ...")
+		} else if removeData && !t.IsMemoryStorage() {
 			toRemove = lt.WrappedSessionHandleDeleteFiles
 			log.Info("Removing the torrent and deleting files after playing ...")
 		} else {
@@ -1257,11 +1273,12 @@ func (t *Torrent) Drop(removeFiles, removeData bool) {
 
 		if removeFiles {
 			// Delete torrent file if it is located in temporary path
-			if len(t.torrentFile) > 0 && strings.HasPrefix(t.torrentFile, config.Get().TemporaryPath) {
+			torrentFile := t.TorrentFile()
+			if len(torrentFile) > 0 && strings.HasPrefix(torrentFile, config.Get().TemporaryPath) {
 				// Skip a file re-written after drop started (e.g. /history replay for Up Next), it belongs to the new playback
-				if i, err := os.Stat(t.torrentFile); err == nil && !i.IsDir() && i.ModTime().Before(dropStarted) {
-					log.Infof("Deleting torrent file at %s", t.torrentFile)
-					defer os.Remove(t.torrentFile)
+				if i, err := os.Stat(torrentFile); err == nil && !i.IsDir() && i.ModTime().Before(dropStarted) {
+					log.Infof("Deleting torrent file at %s", torrentFile)
+					defer os.Remove(torrentFile)
 				}
 			}
 
@@ -1462,12 +1479,9 @@ func (t *Torrent) ResetReaders() {
 			size = sizeIdle
 		}
 
-		if r.readahead == size {
-			continue
+		if r.readahead.Swap(size) != size {
+			log.Infof("Setting readahead for reader %d as %s", r.id, humanize.Bytes(uint64(size)))
 		}
-
-		log.Infof("Setting readahead for reader %d as %s", r.id, humanize.Bytes(uint64(size)))
-		r.readahead = size
 	}
 }
 
@@ -1518,20 +1532,56 @@ func (t *Torrent) MakeFiles() {
 	numFiles := t.ti.NumFiles()
 	files := t.ti.Files()
 	t.files = []*File{}
+	moved := map[int]string{}
 
 	for i := range numFiles {
 		pr := t.GetFilePieces(files, i)
+		path := files.FilePath(i)
+		if files.FileAbsolutePath(i) {
+			moved[i] = path
+			path = t.ti.OrigFiles().FilePath(i)
+		}
 
 		t.files = append(t.files, &File{
 			Index:      i,
-			Name:       files.FileName(i),
+			Name:       filepath.Base(path),
 			Size:       files.FileSize(i),
 			Offset:     files.FileOffset(i),
-			Path:       files.FilePath(i),
+			Path:       path,
 			PieceStart: pr.Begin,
 			PieceEnd:   pr.End,
 		})
 	}
+
+	t.muFiles.Lock()
+	t.movedFiles = moved
+	t.muFiles.Unlock()
+}
+
+// DiskPath returns where a file is: in the save path, or in the completed folder once it was moved
+func (t *Torrent) DiskPath(f *File) string {
+	savePath := t.GetStatus().SavePath
+
+	t.muFiles.RLock()
+	defer t.muFiles.RUnlock()
+	if path := t.movedFiles[f.Index]; path != "" {
+		return path
+	}
+	return filepath.Join(savePath, f.Path)
+}
+
+func (t *Torrent) isMoved(f *File) bool {
+	t.muFiles.RLock()
+	defer t.muFiles.RUnlock()
+
+	return t.movedFiles[f.Index] != ""
+}
+
+func (t *Torrent) hasMovedFiles() bool {
+	t.muFiles.RLock()
+	defer t.muFiles.RUnlock()
+
+	return len(t.movedFiles) > 0
 }
 
 // GetFileByPath ...
@@ -1624,12 +1674,15 @@ func (t *Torrent) onMetadataReceived() {
 
 		if p, err := t.SaveMetainfo(t.Service.config.TorrentsPath); err == nil {
 			// Removing .torrent file
-			if i, err := os.Stat(t.torrentFile); err == nil && !i.IsDir() && t.torrentFile != p && strings.Contains(t.torrentFile, t.Service.config.TorrentsPath) {
-				log.Infof("Deleting old torrent file at %s", t.torrentFile)
-				os.Remove(t.torrentFile)
+			old := t.TorrentFile()
+			if i, err := os.Stat(old); err == nil && !i.IsDir() && old != p && strings.Contains(old, t.Service.config.TorrentsPath) {
+				log.Infof("Deleting old torrent file at %s", old)
+				os.Remove(old)
 			}
 
+			t.mu.Lock()
 			t.torrentFile = p
+			t.mu.Unlock()
 		}
 
 		t.SaveMetainfo(config.Get().Info.TempPath)
@@ -1741,7 +1794,7 @@ func (t *Torrent) GetNextSingleEpisodeFile(episode int) *File {
 // HasAvailableFiles ...
 func (t *Torrent) HasAvailableFiles() bool {
 	// Keeping it simple? If not all files are chosen - then true?
-	return len(t.ChosenFiles) < len(t.files)
+	return len(t.ChosenFiles()) < len(t.files)
 }
 
 // GetFilePieces ...
@@ -1988,9 +2041,7 @@ func (t *Torrent) SelectDownloadFiles(btp *Player) {
 		return
 	}
 
-	for _, f := range toDownload {
-		t.DownloadFile(f)
-	}
+	t.DownloadFiles(toDownload)
 	t.SaveDBFiles()
 }
 

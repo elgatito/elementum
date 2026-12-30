@@ -85,7 +85,7 @@ func (q *Queue) FindByURI(uri string) *Torrent {
 	defer q.mu.RUnlock()
 
 	for _, t := range q.torrents {
-		if t.torrentFile == uri {
+		if t.TorrentFile() == uri {
 			return t
 		}
 	}

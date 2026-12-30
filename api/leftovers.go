@@ -265,7 +265,7 @@ func ownedDownloadPaths(s *bittorrent.Service) (map[string]bool, error) {
 
 // elementumDirs returns the top-level names in the download path that hold other folders of Elementum.
 func elementumDirs(c *config.Configuration) map[string]bool {
-	dirs := []string{c.TorrentsPath, c.LibraryPath, c.JellyfinLibraryPath, config.LogFile.Path(), config.LogFile.CrashPath()}
+	dirs := []string{c.TorrentsPath, c.LibraryPath, c.JellyfinLibraryPath, c.CompletedMoviesPath, c.CompletedShowsPath, config.LogFile.Path(), config.LogFile.CrashPath()}
 	if c.Info != nil {
 		dirs = append(dirs, c.Info.Profile, c.Info.TempPath)
 	}

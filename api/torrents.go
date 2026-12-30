@@ -583,6 +583,9 @@ func MoveTorrent(s *bittorrent.Service) gin.HandlerFunc {
 		}
 
 		torrentsLog.Infof("Marking %s to be moved...", torrent.Name())
+		if !config.Get().CompletedMove {
+			torrentsLog.Warning("Moving finished downloads is disabled in the settings, the torrent waits until it is enabled")
+		}
 		torrent.IsMarkedToMove.Store(true)
 
 		xbmcHost.Refresh()

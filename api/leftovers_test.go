@@ -73,9 +73,10 @@ func TestElementumDirsAreNoLeftovers(t *testing.T) {
 	defer config.LogFile.Close()
 	got := elementumDirs(&config.Configuration{
 		DownloadPath: d, TorrentsPath: filepath.Join(d, "elementum", "torrents"), LibraryPath: filepath.Join(d, "library"),
+		CompletedMoviesPath: filepath.Join(d, "movies"), CompletedShowsPath: filepath.Join(d, "shows", "all"),
 		Info: &xbmc.AddonInfo{Profile: filepath.Dir(d), TempPath: d + "-temp"},
 	})
-	if len(got) != 4 || !got["elementum"] || !got["library"] || !got["elementum.log"] || !got["elementum.log.crash"] {
+	if len(got) != 6 || !got["movies"] || !got["shows"] || !got["elementum"] || !got["library"] || !got["elementum.log"] || !got["elementum.log.crash"] {
 		t.Errorf("got %v", got)
 	}
 }

@@ -297,7 +297,7 @@ func GetSearchLabels(s *bittorrent.Service, tmdbID string, idx string) (item *xb
 	}
 
 	if len(chosenFiles) == 0 {
-		for _, f := range torrent.ChosenFiles {
+		for _, f := range torrent.ChosenFiles() {
 			chosenFiles[filepath.Base(f.Path)] = true
 		}
 	}

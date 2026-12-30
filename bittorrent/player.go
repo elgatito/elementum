@@ -337,7 +337,7 @@ func (btp *Player) PlayURL() string {
 		path = btp.chosenFile.Path
 	}
 	if btp.t.IsRarArchive.Load() {
-		extractedPath := filepath.Join(filepath.Dir(path), "extracted", btp.extracted)
+		extractedPath := filepath.Join(filepath.Dir(path), extractedDir, btp.extracted)
 		return util.EncodeFileURL(extractedPath)
 	}
 	return util.EncodeFileURL(path)
@@ -849,8 +849,8 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 				return false, fmt.Errorf("File not chosen")
 			}
 
-			archivePath := filepath.Join(btp.s.config.DownloadPath, btp.chosenFile.Path)
-			destPath := filepath.Join(btp.s.config.DownloadPath, filepath.Dir(btp.chosenFile.Path), "extracted")
+			archivePath := btp.t.DiskPath(btp.chosenFile)
+			destPath := filepath.Join(filepath.Dir(archivePath), extractedDir)
 
 			if _, err := os.Stat(destPath); err == nil {
 				btp.findExtracted(destPath)
@@ -894,11 +894,11 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 			}
 
 			err = cmd.Wait()
+			if err != nil {
+				// The next playback would take a partly unpacked file for a complete one
+				os.RemoveAll(destPath)
+			}
 			if ctx.Err() != nil {
-				if err != nil {
-					// The next playback would take a partly unpacked file for a complete one
-					os.RemoveAll(destPath)
-				}
 				return false, nil
 			}
 			if err != nil {

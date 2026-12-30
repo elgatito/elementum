@@ -152,7 +152,7 @@ func TestDownloadingFiles(t *testing.T) {
 	}
 
 	check("added", "bac")
-	if len(tor.ChosenFiles) != 0 {
+	if len(tor.ChosenFiles()) != 0 {
 		t.Fatal("no file was chosen yet")
 	}
 	tor.UnDownloadFile(tor.GetFileByIndex(1))
@@ -161,7 +161,7 @@ func TestDownloadingFiles(t *testing.T) {
 	check("switched on", "bac")
 	tor.UnDownloadFile(tor.GetFileByIndex(1))
 	check("switched off", "bc")
-	if len(tor.ChosenFiles) != 0 {
+	if len(tor.ChosenFiles()) != 0 {
 		t.Fatal("switched off file is still chosen")
 	}
 }
