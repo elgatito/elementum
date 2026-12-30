@@ -33,14 +33,8 @@ func InTorrentsMap(ctx context.Context, host ui.Host, tmdbID, cacheKey string) *
 		return nil
 	}
 
-	torrent := &bittorrent.TorrentFile{}
-	if tm.Metadata[0] == '{' {
-		torrent.UnmarshalJSON(tm.Metadata)
-	} else {
-		torrent.LoadFromBytes(tm.Metadata)
-	}
-
-	if len(torrent.URI) > 0 {
+	torrent := bittorrent.TorrentFromMetadata(tm.Metadata)
+	if torrent != nil && len(torrent.URI) > 0 {
 		if config.Get().SilentStreamStart {
 			return torrent
 		}

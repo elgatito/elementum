@@ -11,6 +11,8 @@ import (
 var (
 	// Remove only quotes outside of words
 	trailingApostrophe = regexp.MustCompile(`(?:u)\s*'\B|\B'\s*`)
+
+	yearInBrackets = regexp.MustCompile(`\(\d+\)`)
 )
 
 // RemoveTrailingApostrophe ...
@@ -42,15 +44,13 @@ func NormalizeTitle(title string) string {
 	// 	}),
 	// 	norm.NFC), normalizedTitle)
 	normalizedTitle = strings.ToLower(normalizedTitle)
-	normalizedTitle = regexp.MustCompile(`\(\d+\)`).ReplaceAllString(normalizedTitle, " ")
+	normalizedTitle = yearInBrackets.ReplaceAllString(normalizedTitle, " ")
 	normalizedTitle = strings.Map(func(r rune) rune {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '.' && r != '\'' {
 			return ' '
 		}
 		return r
 	}, normalizedTitle)
-	normalizedTitle = regexp.MustCompile(`\s+`).ReplaceAllString(normalizedTitle, " ")
-	normalizedTitle = strings.TrimSpace(normalizedTitle)
 
-	return normalizedTitle
+	return strings.Join(strings.Fields(normalizedTitle), " ")
 }

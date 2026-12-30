@@ -155,17 +155,8 @@ func InTorrentsHistory(infohash string) *bittorrent.TorrentFile {
 		return nil
 	}
 
-	if len(infohash) > 0 && len(th.Metadata) > 0 {
-		torrent := &bittorrent.TorrentFile{}
-		if th.Metadata[0] == '{' {
-			torrent.UnmarshalJSON(th.Metadata)
-		} else {
-			torrent.LoadFromBytes(th.Metadata)
-		}
-
-		if len(torrent.URI) > 0 {
-			return torrent
-		}
+	if torrent := bittorrent.TorrentFromMetadata(th.Metadata); torrent != nil && len(torrent.URI) > 0 {
+		return torrent
 	}
 
 	return nil

@@ -25,6 +25,7 @@ const bbbHash = "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c"
 func TestPlayableURI(t *testing.T) {
 	temp := filepath.Join(os.TempDir(), "elementum")
 	saved := filepath.Join(temp, bbbHash+".torrent")
+	private := filepath.Join(temp, bbbHash+"-0a1b2c3d.torrent")
 	cached := []*bittorrent.TorrentFile{
 		{URI: "https://provider.example/dl/42.torrent", InfoHash: "08ADA5A7A6183AAE1E09D831DF6748D566095A10"},
 		{URI: "http://provider.example/x|Cookie=passkey"}, // providers may send headers; trusted only verbatim
@@ -43,6 +44,7 @@ func TestPlayableURI(t *testing.T) {
 		"cached http":            {uri: cached[0].URI, want: cached[0].URI, hash: "08ada5a7a6183aae1e09d831df6748d566095a10"},
 		"cached http w/ headers": {uri: cached[1].URI, want: cached[1].URI},
 		"saved torrent file":     {uri: saved, want: saved, hash: bbbHash},
+		"saved private torrent":  {uri: private, want: private, hash: bbbHash},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, hash, ok := playableURI(tc.uri, cached, temp)
@@ -64,6 +66,7 @@ func TestPlayableURI(t *testing.T) {
 		"torrent outside temp":    "/tmp/" + bbbHash + ".torrent",
 		"temp subfolder":          filepath.Join(temp, "sub", bbbHash+".torrent"),
 		"temp non-hash name":      filepath.Join(temp, "movie.torrent"),
+		"temp other suffix":       filepath.Join(temp, bbbHash+"-x.torrent"),
 		"temp upper-case hash":    filepath.Join(temp, strings.ToUpper(bbbHash)+".torrent"),
 		"uncached http":           "http://127.0.0.1:65220/shutdown",
 		"uncached https":          "https://provider.example/dl/43.torrent",

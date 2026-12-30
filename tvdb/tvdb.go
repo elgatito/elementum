@@ -7,22 +7,19 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/proxy"
 )
 
 const (
-	tvdbURL                 = "http://thetvdb.com"
-	tvdbEndpoint            = tvdbURL + "/api"
-	apiKey                  = "1D62F2F90030C444"
-	burstRate               = 30
-	burstTime               = 1 * time.Second
-	simultaneousConnections = 20
+	apiKey = "1D62F2F90030C444"
 )
+
+var endpoint = "https://thetvdb.com/api"
 
 // SeasonList ...
 type SeasonList []*Season
@@ -131,9 +128,13 @@ func getShow(tvdbID int, language string) (*Show, error) {
 		Actors []*Actor `xml:"Actor"`
 	}
 
-	resp, err := proxy.GetClient().Get(fmt.Sprintf("%s/%s/series/%d/all/%s.zip", tvdbEndpoint, apiKey, tvdbID, language))
-	if err != nil || resp == nil {
+	resp, err := proxy.GetClient().Get(fmt.Sprintf("%s/%s/series/%d/all/%s.zip", endpoint, apiKey, tvdbID, language))
+	if err != nil {
 		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("TVDB answered %s for show %d", resp.Status, tvdbID)
 	}
 
 	b, err := io.ReadAll(resp.Body)
@@ -170,6 +171,9 @@ func getShow(tvdbID int, language string) (*Show, error) {
 	}
 
 	show := serie.Serie
+	if show == nil {
+		return nil, fmt.Errorf("TVDB has no show %d in %q", tvdbID, language)
+	}
 	show.Actors = actors.Actors
 	show.Banners = banners.Banners
 	show.Seasons = make([]*Season, 0)

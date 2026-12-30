@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/elgatito/elementum/config"
@@ -586,7 +587,8 @@ UNZLP_START:
 			if len(leftover) < dmnl {
 				log.Warningf("Warning: Decompression did not yield enough data for domains['%s']['%d'] (needed %d, got %d). Storing partial data.\n", domains[i].TLD, domains[i].Lengths[j].Length, dmnl, len(leftover))
 			}
-			// We have enough data, take dmnl bytes and split them
+			// Take dmnl bytes, or what is there of them, and split them
+			dmnl = min(dmnl, len(leftover))
 			dataToSplit := leftover[:dmnl]
 			leftover = leftover[dmnl:] // Consume the data
 
@@ -645,7 +647,7 @@ var antizapretProxy = &AntizapretProxy{}
 
 // AntizapretProxy struct
 type AntizapretProxy struct {
-	config *AntizapretConfig
+	config atomic.Pointer[AntizapretConfig] // replaced while requests use it
 }
 
 func (ap *AntizapretProxy) Update() {
@@ -653,9 +655,9 @@ func (ap *AntizapretProxy) Update() {
 	if err != nil {
 		error_message := fmt.Sprintf("Got an error during config generation: %v", err)
 		log.Error(error_message)
-		ap.config = nil // Set config to nil on error
+		ap.config.Store(nil) // Set config to nil on error
 	} else {
-		ap.config = cfg
+		ap.config.Store(cfg)
 	}
 }
 
@@ -673,7 +675,8 @@ func (ap *AntizapretProxy) ProxyURL(r *http.Request) (*url.URL, error) {
 // Detect if a host needs proxying
 // Returns the proxy URL string if proxy is needed, otherwise returns an empty string.
 func (ap *AntizapretProxy) Detect(host string) string {
-	if ap.config == nil {
+	cfg := ap.config.Load()
+	if cfg == nil {
 		return "" // Return empty string for None
 	}
 
@@ -687,7 +690,7 @@ func (ap *AntizapretProxy) Detect(host string) string {
 	host = h // Use the host part without port
 
 	shost := host
-	threePartSuffixesPattern, _ := regexp.Compile(ap.config.ThreePartSuffixesPattern)
+	threePartSuffixesPattern, _ := regexp.Compile(cfg.ThreePartSuffixesPattern)
 	if threePartSuffixesPattern.MatchString(host) {
 		shost = regexp.MustCompile(`(.+)\.([^.]+\.[^.]+\.[^.]+$)`).ReplaceAllString(host, `$2`)
 	} else {
@@ -709,11 +712,11 @@ func (ap *AntizapretProxy) Detect(host string) string {
 	}
 
 	// Apply patternreplace to curhost
-	curhost = patternReplace(curhost, ap.config.PatternsDomainsLzp)
+	curhost = patternReplace(curhost, cfg.PatternsDomainsLzp)
 
 	// Try to find list for curzone and curhost length
 	curarr := []string{}
-	for _, dmnEntry := range ap.config.Domains {
+	for _, dmnEntry := range cfg.Domains {
 		if dmnEntry.TLD == curzone {
 			for _, lenEntry := range dmnEntry.Lengths {
 				if lenEntry.Length == len(curhost) {
@@ -744,13 +747,13 @@ func (ap *AntizapretProxy) Detect(host string) string {
 		ipUint32, err := ipToBigEndianUint32(oip)
 		if err == nil { // Only check if conversion was successful (i.e., it was a valid IPv4)
 			// Check if the IP integer is in the d_ipaddr list
-			yip = slices.Contains(ap.config.DIpaddr, ipUint32)
+			yip = slices.Contains(cfg.DIpaddr, ipUint32)
 		}
 	}
 
 	rip := false
 	if oip != nil { // Only check if we got a resolved IP
-		for _, specialEntry := range ap.config.Special {
+		for _, specialEntry := range cfg.Special {
 			if isInNet(oip, specialEntry.Netaddr, specialEntry.Netmask) {
 				rip = true
 				break
@@ -762,7 +765,7 @@ func (ap *AntizapretProxy) Detect(host string) string {
 	curhostInArr := slices.Contains(curarr, curhost)
 
 	if yip || rip || curhostInArr {
-		return ap.config.ProxyURL
+		return cfg.ProxyURL
 	}
 
 	return "" // Return empty string for None

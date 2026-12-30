@@ -51,9 +51,9 @@ func (h *XBMCHost) SetAddonEnabled(addonID string, enabled bool) (retval string)
 }
 
 // ExecuteAddon ...
-func (h *XBMCHost) ExecuteAddon(addonID string, args ...any) {
+func (h *XBMCHost) ExecuteAddon(addonID string, args ...any) error {
 	var retVal string
-	h.executeJSONRPC("Addons.ExecuteAddon", &retVal, Args{addonID, args})
+	return h.executeJSONRPC("Addons.ExecuteAddon", &retVal, Args{addonID, args})
 }
 
 // GetAddonDetails ...

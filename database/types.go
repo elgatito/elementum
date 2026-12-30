@@ -12,6 +12,8 @@ import (
 
 // Database ...
 type Database struct {
+	// mu is held exclusively only to replace or close the file. Reads and writes share it: bolt keeps them apart
+	// itself, and reads don't wait for a write.
 	mu sync.RWMutex
 
 	IsClosed  bool

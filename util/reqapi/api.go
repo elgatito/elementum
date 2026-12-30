@@ -56,9 +56,10 @@ var (
 	}
 
 	OpenSubtitlesAPI = &API{
-		Ident:       OpenSubtitlesIdent,
-		Endpoint:    "https://api.opensubtitles.com/api/v1",
-		RateLimiter: util.NewRateLimiter(100, 10*time.Second, 25),
+		Ident:    OpenSubtitlesIdent,
+		Endpoint: "https://api.opensubtitles.com/api/v1",
+		// 5 a second. The interval is a bit longer, as requests don't take the same time to get there.
+		RateLimiter: util.NewRateLimiter(5, 1100*time.Millisecond, 5),
 	}
 )
 

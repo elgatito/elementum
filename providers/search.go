@@ -2,7 +2,6 @@ package providers
 
 import (
 	"cmp"
-	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/anacrolix/sync"
 	"github.com/op/go-logging"
-	"github.com/zeebo/bencode"
 
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
@@ -242,9 +240,16 @@ func processLinks(xbmcHost *xbmc.XBMCHost, torrentsChan chan *bittorrent.Torrent
 
 	torrents = make([]*bittorrent.TorrentFile, 0, len(torrentsMap))
 	for _, torrent := range torrentsMap {
-		torrent.UpdateTorrentTrackers()
+		// A file that is not downloaded yet has a http address, it gets its trackers when it is added
+		if err := torrent.UpdateTorrentTrackers(); err != nil && !strings.HasPrefix(torrent.URI, "http") {
+			log.Warningf("Can't update the trackers of %s: %s", torrent.Name, err)
+		}
 		torrents = append(torrents, torrent)
 	}
+	// Torrents that are equal for the sorting below stay in this order, else each search would show another one
+	slices.SortFunc(torrents, func(a, b *bittorrent.TorrentFile) int {
+		return cmp.Or(cmp.Compare(b.Seeds, a.Seeds), cmp.Compare(b.SizeParsed, a.SizeParsed), cmp.Compare(a.InfoHash, b.InfoHash), cmp.Compare(a.Provider, b.Provider))
+	})
 
 	log.Infof("Received %d unique links.", len(torrents))
 
@@ -260,53 +265,6 @@ func processLinks(xbmcHost *xbmc.XBMCHost, torrentsChan chan *bittorrent.Torrent
 		dialogProgressBG = nil
 	}
 
-	for _, t := range torrents {
-		if _, err := os.Stat(t.URI); err != nil {
-			continue
-		}
-
-		in, err := os.ReadFile(t.URI)
-		if err != nil {
-			log.Debugf("Cannot read torrent file: %s", err)
-			continue
-		}
-
-		var torrentFile *bittorrent.TorrentFileRaw
-		err = bencode.DecodeBytes(in, &torrentFile)
-		if err != nil || torrentFile == nil {
-			log.Debugf("Cannot decode torrent file: %s", err)
-			continue
-		}
-
-		torrentFile.Title = t.Name
-		torrentFile.Announce = ""
-		torrentFile.AnnounceList = [][]string{}
-		uniqueTrackers := map[string]struct{}{}
-		for _, tr := range t.Trackers {
-			if len(tr) == 0 {
-				continue
-			}
-
-			uniqueTrackers[tr] = struct{}{}
-		}
-		for tr := range uniqueTrackers {
-			torrentFile.AnnounceList = append(torrentFile.AnnounceList, []string{tr})
-		}
-
-		out, err := bencode.EncodeBytes(torrentFile)
-		if err != nil {
-			log.Debugf("Cannot encode torrent file: %s", err)
-			continue
-		}
-
-		err = os.WriteFile(t.URI, out, 0666)
-		if err != nil {
-			log.Debugf("Cannot write torrent file: %s", err)
-			continue
-		}
-
-	}
-
 	// Sorting resulting list of torrents
 	conf := config.Get()
 	sortMode := conf.SortingModeMovies
@@ -317,48 +275,26 @@ func processLinks(xbmcHost *xbmc.XBMCHost, torrentsChan chan *bittorrent.Torrent
 		resolutionPreference = conf.ResolutionPreferenceShows
 	}
 
+	byResolution := map[int]lessFunc{
+		Sort1080p720p480p: func(c1, c2 *bittorrent.TorrentFile) bool { return c1.Resolution > c2.Resolution },
+		Sort480p720p1080p: func(c1, c2 *bittorrent.TorrentFile) bool { return c1.Resolution < c2.Resolution },
+		Sort720p1080p480p: func(c1, c2 *bittorrent.TorrentFile) bool { return Resolution720p1080p(c1) < Resolution720p1080p(c2) },
+		Sort720p480p1080p: func(c1, c2 *bittorrent.TorrentFile) bool { return Resolution720p480p(c1) < Resolution720p480p(c2) },
+	}[resolutionPreference]
 	seeds := func(c1, c2 *bittorrent.TorrentFile) bool { return c1.Seeds > c2.Seeds }
-	resolutionUp := func(c1, c2 *bittorrent.TorrentFile) bool { return c1.Resolution < c2.Resolution }
-	resolutionDown := func(c1, c2 *bittorrent.TorrentFile) bool { return c1.Resolution > c2.Resolution }
-	resolution720p1080p := func(c1, c2 *bittorrent.TorrentFile) bool { return Resolution720p1080p(c1) < Resolution720p1080p(c2) }
-	resolution720p480p := func(c1, c2 *bittorrent.TorrentFile) bool { return Resolution720p480p(c1) < Resolution720p480p(c2) }
 	balanced := func(c1, c2 *bittorrent.TorrentFile) bool { return float64(c1.Seeds) > Balanced(c2) }
 
-	if sortMode == SortBySize {
-		slices.SortFunc(torrents, func(a, b *bittorrent.TorrentFile) int {
+	switch {
+	case sortMode == SortBySize:
+		slices.SortStableFunc(torrents, func(a, b *bittorrent.TorrentFile) int {
 			return cmp.Compare(b.SizeParsed, a.SizeParsed)
 		})
-	} else if sortMode == SortBySeeders {
-		slices.SortFunc(torrents, func(a, b *bittorrent.TorrentFile) int {
-			return cmp.Compare(b.Seeds, a.Seeds)
-		})
-	} else {
-		switch resolutionPreference {
-		case Sort1080p720p480p:
-			if sortMode == SortBalanced {
-				SortBy(balanced, resolutionDown).Sort(torrents)
-			} else {
-				SortBy(resolutionDown, seeds).Sort(torrents)
-			}
-		case Sort480p720p1080p:
-			if sortMode == SortBalanced {
-				SortBy(balanced, resolutionUp).Sort(torrents)
-			} else {
-				SortBy(resolutionUp, seeds).Sort(torrents)
-			}
-		case Sort720p1080p480p:
-			if sortMode == SortBalanced {
-				SortBy(balanced, resolution720p1080p).Sort(torrents)
-			} else {
-				SortBy(resolution720p1080p, seeds).Sort(torrents)
-			}
-		case Sort720p480p1080p:
-			if sortMode == SortBalanced {
-				SortBy(balanced, resolution720p480p).Sort(torrents)
-			} else {
-				SortBy(resolution720p480p, seeds).Sort(torrents)
-			}
-		}
+	case sortMode == SortBySeeders || byResolution == nil:
+		// Sorted by seeds above
+	case sortMode == SortBalanced:
+		SortBy(balanced, byResolution).Sort(torrents)
+	default:
+		SortBy(byResolution, seeds).Sort(torrents)
 	}
 
 	// log.Info("Sorted torrent candidates.")

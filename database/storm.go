@@ -1,6 +1,7 @@
 package database
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -477,7 +478,6 @@ func (d *StormDatabase) AddTorrentHistory(infoHash, name string, b []byte) {
 	for _, th := range ths {
 		d.db.DeleteStruct(&th)
 	}
-	d.db.ReIndex(&TorrentHistory{})
 }
 
 // Compress ...
@@ -491,10 +491,12 @@ func (d *StormDatabase) Compress() (err error) {
 
 	d.db.Close()
 
-	if err = CompressBoltDB(config.Get(), d.filePath, d.compressFilePath); err != nil {
-		return err
-	}
+	err = CompressBoltDB(config.Get(), d.filePath, d.compressFilePath)
 
-	d.db, err = CreateStormDB(config.Get(), d.filePath, d.backupFilePath)
-	return err
+	// Also after a failure, for example on a full disk: the old file is still there
+	db, errOpen := CreateStormDB(config.Get(), d.filePath, d.backupFilePath)
+	if errOpen == nil {
+		d.db = db
+	}
+	return cmp.Or(err, errOpen)
 }

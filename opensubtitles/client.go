@@ -2,6 +2,8 @@ package opensubtitles
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +29,7 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/jmcvetta/napping"
 	"github.com/op/go-logging"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -130,7 +133,7 @@ func ensureLogin() error {
 
 	err := Authorize()
 	if err != nil {
-		log.Error("Could not authorize on Opensubtitles: %s", err)
+		log.Errorf("Could not authorize on Opensubtitles: %s", err)
 		ui.Toast(err.Error())
 	}
 
@@ -139,10 +142,11 @@ func ensureLogin() error {
 
 func payloadToParams(payload SearchPayload, page int) napping.Params {
 	params := napping.Params{
-		"query":   payload.Query,
-		"imdb_id": payload.IMDBId,
-		"tmdb_id": payload.TMDBId,
-		"year":    strconv.Itoa(payload.Year),
+		"query":     payload.Query,
+		"moviehash": payload.Hash,
+		"imdb_id":   payload.IMDBId,
+		"tmdb_id":   payload.TMDBId,
+		"year":      strconv.Itoa(payload.Year),
 
 		"season_number":  strconv.Itoa(payload.Season),
 		"episode_number": strconv.Itoa(payload.Episode),
@@ -161,6 +165,10 @@ func payloadToParams(payload SearchPayload, page int) napping.Params {
 	return params
 }
 
+// searchWorkers is how many pages are asked for at once.
+const searchWorkers = 4
+
+// SearchSubtitles returns what it found also with an error, when only some of the requests failed.
 func SearchSubtitles(payloads []SearchPayload) (results []SearchResponseData, err error) {
 	if err := optionalLogin(); err != nil {
 		return nil, err
@@ -169,35 +177,56 @@ func SearchSubtitles(payloads []SearchPayload) (results []SearchResponseData, er
 	for _, payload := range payloads {
 		log.Debugf("Searching subtitles with payload: %+v", payload)
 
-		counter := 1
-		maxCounter := 1
-		for counter <= maxCounter {
-			resp := &SearchResponse{}
-			req := &reqapi.Request{
-				API:         reqapi.OpenSubtitlesAPI,
-				Method:      "GET",
-				URL:         "subtitles",
-				Header:      GetAvailableHeader(),
-				Params:      payloadToParams(payload, counter).AsUrlValues(),
-				Description: "Search Subtitles",
+		first, err := searchPage(payload, 1)
+		if err != nil {
+			return results, err
+		}
+		results = append(results, first.Data...)
 
-				Result: resp,
+		pages := make([]*SearchResponse, max(first.TotalPages-1, 0))
+		g, ctx := errgroup.WithContext(context.Background())
+		g.SetLimit(searchWorkers)
+		for i := range pages {
+			g.Go(func() (err error) {
+				if ctx.Err() == nil { // else one has failed, most likely the limit of requests is reached
+					pages[i], err = searchPage(payload, i+2)
+				}
+				return err
+			})
+		}
+		err = g.Wait()
+		for _, page := range pages {
+			if page != nil {
+				results = append(results, page.Data...)
 			}
-
-			err := req.Do()
-			if err != nil {
-				log.Warningf("Error searching for subtitles: %s", err)
-				checkError(req)
-				return results, err
-			}
-
-			results = append(results, resp.Data...)
-			maxCounter = resp.TotalPages
-			counter++
+		}
+		if err != nil {
+			return results, err
 		}
 	}
 
-	return results, err
+	return results, nil
+}
+
+func searchPage(payload SearchPayload, page int) (*SearchResponse, error) {
+	resp := &SearchResponse{}
+	req := &reqapi.Request{
+		API:         reqapi.OpenSubtitlesAPI,
+		Method:      "GET",
+		URL:         "subtitles",
+		Header:      GetAvailableHeader(),
+		Params:      payloadToParams(payload, page).AsUrlValues(),
+		Description: "Search Subtitles",
+
+		Result: resp,
+	}
+
+	if err := req.Do(); err != nil {
+		log.Warningf("Error searching for subtitles: %s", err)
+		checkError(req)
+		return nil, err
+	}
+	return resp, nil
 }
 
 func DownloadSubtitles(id string) (resp DownloadResponse, err error) {
@@ -226,7 +255,7 @@ func DownloadSubtitles(id string) (resp DownloadResponse, err error) {
 
 func DoSearch(payloads []SearchPayload, preferredLanguage string) ([]SearchResponseData, error) {
 	results, err := SearchSubtitles(payloads)
-	if err != nil {
+	if err != nil && len(results) == 0 {
 		return nil, err
 	}
 
@@ -265,29 +294,33 @@ func DoDownload(id string) (*os.File, string, string, error) {
 	}
 
 	resp, err := proxy.GetClient().Get(downloadResp.Link)
-	if err != nil || resp == nil {
+	if err != nil {
 		return nil, "", "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", "", fmt.Errorf("Subtitles are not available: %s", resp.Status)
+	}
 
 	subtitlesPath := filepath.Join(config.Get().DownloadPath, "Subtitles")
 	if config.Get().DownloadPath == "." {
 		subtitlesPath = filepath.Join(config.Get().TemporaryPath, "Subtitles")
 	}
-	if _, errStat := os.Stat(subtitlesPath); errors.Is(errStat, os.ErrNotExist) {
-		if errMk := os.Mkdir(subtitlesPath, 0755); errMk != nil {
-			return nil, "", "", fmt.Errorf("Unable to create Subtitles folder %q: %w", subtitlesPath, errMk)
-		}
+	if errMk := os.MkdirAll(subtitlesPath, 0755); errMk != nil {
+		return nil, "", "", fmt.Errorf("Unable to create Subtitles folder %q: %w", subtitlesPath, errMk)
 	}
 
-	outPath := filepath.Join(subtitlesPath, downloadResp.FileName)
+	// The name comes from the server: only its last part, so that it stays in the folder
+	outPath := filepath.Join(subtitlesPath, filepath.Base(filepath.FromSlash(downloadResp.FileName)))
 	outFile, err := os.Create(outPath)
 	if err != nil {
 		return nil, "", "", err
 	}
-	defer outFile.Close()
 
-	io.Copy(outFile, resp.Body)
+	_, err = io.Copy(outFile, resp.Body)
+	if err = cmp.Or(err, outFile.Close()); err != nil {
+		return nil, "", "", err
+	}
 
 	return outFile, downloadResp.FileName, outPath, nil
 }
@@ -419,10 +452,7 @@ func appendMoviePayloads(labels map[string]string, payloads *[]SearchPayload) er
 	if title == "" {
 		title = labels["VideoPlayer.Title"]
 	}
-	imdb := labels["VideoPlayer.IMDBNumber"]
-	if imdb != "" {
-		imdb = imdb[2:]
-	}
+	imdb := strings.TrimPrefix(labels["VideoPlayer.IMDBNumber"], "tt")
 
 	if title != "" {
 		year, _ := strconv.Atoi(labels["VideoPlayer.Year"])

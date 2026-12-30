@@ -2470,16 +2470,10 @@ func (t *Torrent) UpdateTorrentMetadata() error {
 func (t *Torrent) UpdateMetadataTitle(title string, in []byte) []byte {
 	defer perf.ScopeTimer()()
 
-	var torrentFile *TorrentFileRaw
-	if err := bencode.DecodeBytes(in, &torrentFile); err != nil || torrentFile == nil {
+	if title == "" {
 		return in
 	}
-
-	if title != "" {
-		torrentFile.Title = title
-	}
-
-	out, err := bencode.EncodeBytes(torrentFile)
+	out, err := editTorrent(in, map[string]any{"title": title})
 	if err != nil {
 		return in
 	}
@@ -2512,11 +2506,9 @@ func (t *Torrent) GetOldTorrent() (*TorrentFile, error) {
 		return nil, err
 	}
 
-	oldTorrent := &TorrentFile{}
-	if tm.Metadata[0] == '{' {
-		oldTorrent.UnmarshalJSON(tm.Metadata)
-	} else {
-		oldTorrent.LoadFromBytes(tm.Metadata)
+	oldTorrent := TorrentFromMetadata(tm.Metadata)
+	if oldTorrent == nil {
+		return nil, errors.New("no torrent in the database")
 	}
 
 	return oldTorrent, nil

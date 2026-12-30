@@ -90,7 +90,6 @@ func HistoryRemove(ctx *gin.Context) {
 	var th database.TorrentHistory
 	if err := database.GetStormDB().One("InfoHash", infohash, &th); err == nil {
 		database.GetStormDB().DeleteStruct(&th)
-		database.GetStormDB().ReIndex(&database.TorrentHistory{})
 	}
 
 	xbmcHost.Refresh()

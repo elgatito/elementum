@@ -547,7 +547,7 @@ func (Server) GetStream(c *gin.Context, id SessionIdParam, fileIndex int, p GetS
 	http.FileServer(streamFS(r)).ServeHTTP(c.Writer, r)
 }
 
-var torrentFileName = regexp.MustCompile(`^[0-9a-f]{40}\.torrent$`)
+var torrentFileName = regexp.MustCompile(`^([0-9a-f]{40})(-[0-9a-f]{8})?\.torrent$`) // see TorrentFile.GenerateFileName
 
 // playableURI checks the client's uri, a trust boundary: adding a torrent reads any local path and fetches
 // any http URL (including "|header=value" suffixes). A uri from the stream search cache is used as is; a
@@ -578,8 +578,8 @@ func playableURI(uri string, cached []*bittorrent.TorrentFile, tempPath string) 
 		}
 		return magnet, hash, true
 	}
-	if name := filepath.Base(uri); tempPath != "" && torrentFileName.MatchString(name) && uri == filepath.Join(tempPath, name) {
-		return uri, strings.TrimSuffix(name, ".torrent"), true
+	if m := torrentFileName.FindStringSubmatch(filepath.Base(uri)); tempPath != "" && m != nil && uri == filepath.Join(tempPath, m[0]) {
+		return uri, m[1], true
 	}
 	return "", "", false
 }

@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -34,7 +35,7 @@ type AddonSearcher struct {
 	log          *logging.Logger
 }
 
-var cbLock = sync.RWMutex{}
+var cbLock sync.Mutex
 var callbacks = map[string]chan []byte{}
 
 // GetCallback ...
@@ -47,29 +48,22 @@ func GetCallback() (string, chan []byte) {
 	return cid, c
 }
 
-// RemoveCallback ...
-func RemoveCallback(cid string) {
+// takeCallback forgets a callback and returns it, nil when it is gone: answered already, or too slow.
+func takeCallback(cid string) chan []byte {
 	cbLock.Lock()
 	defer cbLock.Unlock()
 
+	c := callbacks[cid]
 	delete(callbacks, cid)
+	return c
 }
 
 // CallbackHandler ...
 func CallbackHandler(ctx *gin.Context) {
-	cid := ctx.Params.ByName("cid")
-	cbLock.RLock()
-	c, ok := callbacks[cid]
-	cbLock.RUnlock()
-	// maybe the callback was already removed because we were too slow,
-	// it's fine.
-	if !ok {
-		return
+	if c := takeCallback(ctx.Params.ByName("cid")); c != nil {
+		body, _ := io.ReadAll(ctx.Request.Body)
+		c <- body
 	}
-	RemoveCallback(cid)
-	body, _ := io.ReadAll(ctx.Request.Body)
-	c <- body
-	close(c)
 }
 
 // CallbackHost returns daemon address, that Kodi uses to send provider results back.
@@ -160,17 +154,17 @@ func NewAddonSearcher(xbmcHost *xbmc.XBMCHost, callbackHost string, addonID stri
 	}
 }
 
+func (as *AddonSearcher) general() GeneralSearchObject {
+	return GeneralSearchObject{
+		ProxyURL:         config.Get().ProxyURL,
+		ElementumURL:     ip.ElementumURL(as.xbmcHost),
+		InternalProxyURL: ip.InternalProxyURL(as.xbmcHost),
+	}
+}
+
 // GetQuerySearchObject ...
 func (as *AddonSearcher) GetQuerySearchObject(query string) *QuerySearchObject {
-	sObject := &QuerySearchObject{
-		Query: query,
-	}
-
-	sObject.ProxyURL = config.Get().ProxyURL
-	sObject.ElementumURL = ip.ElementumURL(as.xbmcHost)
-	sObject.InternalProxyURL = ip.InternalProxyURL(as.xbmcHost)
-
-	return sObject
+	return &QuerySearchObject{GeneralSearchObject: as.general(), Query: query}
 }
 
 // GetMovieSearchSilentObject ...
@@ -187,100 +181,100 @@ func (as *AddonSearcher) GetMovieSearchObject(movie *tmdb.Movie) *MovieSearchObj
 	year, _ := strconv.Atoi(strings.Split(movie.ReleaseDate, "-")[0])
 	title := movie.OriginalTitle
 
-	// Iterate through all available dates and take the earliest one as a basic date for searching
-	if config.Get().ProviderUseLowestReleaseDate && movie.ReleaseDates != nil && movie.ReleaseDates.Results != nil {
+	// The earliest year of release in each country
+	years := map[string]int{}
+	if movie.ReleaseDates != nil {
 		for _, r := range movie.ReleaseDates.Results {
-			if r.ReleaseDates == nil {
-				continue
-			}
-
 			for _, d := range r.ReleaseDates {
+				if d == nil {
+					continue
+				}
+				country := strings.ToLower(r.Iso3166_1)
 				y, _ := strconv.Atoi(strings.Split(d.ReleaseDate, "-")[0])
-				if y < year {
+				if y > 0 && (years[country] == 0 || y < years[country]) {
+					years[country] = y
+				}
+				if y > 0 && y < year && config.Get().ProviderUseLowestReleaseDate {
 					year = y
 				}
 			}
 		}
 	}
+	years["original"] = year
 
 	sObject := &MovieSearchObject{
+		GeneralSearchObject: as.general(),
+
 		IMDBId: movie.IMDBId,
 		TMDBId: movie.ID,
 		Title:  NormalizeTitle(title),
 		Year:   year,
-		Years: map[string]int{
-			"original": year,
-		},
-		Titles: map[string]string{
-			"original": NormalizeTitle(movie.OriginalTitle),
-			"source":   movie.OriginalTitle,
-		},
+		Years:  years,
+		Titles: movieTitles(movie),
 	}
 
-	// Collect release dates per each location
-	if movie.ReleaseDates != nil && movie.ReleaseDates.Results != nil {
-		for _, r := range movie.ReleaseDates.Results {
-			if r.ReleaseDates == nil {
-				continue
-			}
+	return sObject
+}
 
-			lowestYear := 0
-			for _, d := range r.ReleaseDates {
-				if d == nil {
-					continue
-				}
-
-				y, _ := strconv.Atoi(strings.Split(d.ReleaseDate, "-")[0])
-				if y < lowestYear || lowestYear == 0 {
-					lowestYear = y
-				}
-			}
-
-			if lowestYear > 0 {
-				sObject.Years[strings.ToLower(r.Iso3166_1)] = lowestYear
-			}
-		}
+func movieTitles(movie *tmdb.Movie) map[string]string {
+	var alternative []*tmdb.AlternativeTitle
+	if movie.AlternativeTitles != nil {
+		alternative = movie.AlternativeTitles.Titles
 	}
+	var translations []*tmdb.Translation
+	if movie.Translations != nil {
+		translations = movie.Translations.Translations
+	}
+	return searchTitles(movie.OriginalTitle, movie.OriginalLanguage, movie.GetTitle(), alternative, translations)
+}
 
-	// Collect titles from AlternativeTitles
+func showTitles(show *tmdb.Show) map[string]string {
+	var alternative []*tmdb.AlternativeTitle
+	if show.AlternativeTitles != nil {
+		alternative = show.AlternativeTitles.Titles
+	}
+	var translations []*tmdb.Translation
+	if show.Translations != nil {
+		translations = show.Translations.Translations
+	}
+	return searchTitles(show.OriginalName, show.OriginalLanguage, show.GetName(), alternative, translations)
+}
+
+// searchTitles collects the titles providers can search with, by country and by language.
+func searchTitles(original, originalLanguage, localized string, alternative []*tmdb.AlternativeTitle, translations []*tmdb.Translation) map[string]string {
+	titles := map[string]string{"original": NormalizeTitle(original), "source": original}
+
 	var romaji string
-	if movie.AlternativeTitles != nil && movie.AlternativeTitles.Titles != nil {
-		for _, title := range movie.AlternativeTitles.Titles {
-			lang := strings.ToLower(title.Iso3166_1)
-			sObject.Titles[lang] = NormalizeTitle(title.Title)
-			if lang == "us" {
-				sObject.Titles["en"] = sObject.Titles[lang]
-			}
-			// try to find title in Romaji for anime
-			if lang == "jp" && strings.ToLower(title.Type) == "romaji" {
-				romaji = sObject.Titles[lang]
-			}
+	for _, title := range alternative {
+		lang := strings.ToLower(title.Iso3166_1)
+		titles[lang] = NormalizeTitle(title.Title)
+		if lang == "us" {
+			titles["en"] = titles[lang]
+		}
+		// try to find title in Romaji for anime
+		if lang == "jp" && strings.ToLower(title.Type) == "romaji" {
+			romaji = titles[lang]
 		}
 	}
 	if romaji != "" {
-		sObject.Titles["jp"] = romaji
+		titles["jp"] = romaji
 	}
 
-	// Collect titles from Translations
-	if movie.Translations != nil && movie.Translations.Translations != nil {
-		for _, tr := range movie.Translations.Translations {
-			if tr.Data == nil || tr.Data.Title == "" {
-				continue
-			}
-
-			sObject.Titles[strings.ToLower(tr.Iso3166_1)] = NormalizeTitle(tr.Data.Title)
-			sObject.Titles[strings.ToLower(tr.Iso639_1)] = NormalizeTitle(tr.Data.Title)
+	for _, tr := range translations {
+		if tr.Data == nil {
+			continue
+		}
+		// Movies have a title, shows a name
+		if title := NormalizeTitle(cmp.Or(tr.Data.Title, tr.Data.Name)); title != "" {
+			titles[strings.ToLower(tr.Iso3166_1)] = title
+			titles[strings.ToLower(tr.Iso639_1)] = title
 		}
 	}
 
-	sObject.Titles[strings.ToLower(movie.OriginalLanguage)] = NormalizeTitle(sObject.Titles["source"])
-	sObject.Titles[strings.ToLower(config.Get().Language)] = NormalizeTitle(movie.GetTitle())
+	titles[strings.ToLower(originalLanguage)] = titles["original"]
+	titles[strings.ToLower(config.Get().Language)] = NormalizeTitle(localized)
 
-	sObject.ProxyURL = config.Get().ProxyURL
-	sObject.ElementumURL = ip.ElementumURL(as.xbmcHost)
-	sObject.InternalProxyURL = ip.InternalProxyURL(as.xbmcHost)
-
-	return sObject
+	return titles
 }
 
 // GetSeasonSearchObject ...
@@ -289,53 +283,17 @@ func (as *AddonSearcher) GetSeasonSearchObject(show *tmdb.Show, season *tmdb.Sea
 	title := show.OriginalName
 
 	sObject := &SeasonSearchObject{
+		GeneralSearchObject: as.general(),
+
 		IMDBId:     show.ExternalIDs.IMDBId,
 		TVDBId:     util.StrInterfaceToInt(show.ExternalIDs.TVDBID),
 		ShowTMDBId: show.ID,
 		Title:      NormalizeTitle(title),
-		Titles:     map[string]string{"original": NormalizeTitle(show.OriginalName), "source": show.OriginalName},
+		Titles:     showTitles(show),
 		Year:       year,
 		Season:     season.Season,
 		Anime:      show.IsAnime(),
 	}
-
-	// Collect titles from AlternativeTitles
-	var romaji string
-	if show.AlternativeTitles != nil && show.AlternativeTitles.Titles != nil {
-		for _, title := range show.AlternativeTitles.Titles {
-			lang := strings.ToLower(title.Iso3166_1)
-			sObject.Titles[lang] = NormalizeTitle(title.Title)
-			if lang == "us" {
-				sObject.Titles["en"] = sObject.Titles[lang]
-			}
-			// try to find title in Romaji for anime
-			if lang == "jp" && strings.ToLower(title.Type) == "romaji" {
-				romaji = sObject.Titles[lang]
-			}
-		}
-	}
-	if romaji != "" {
-		sObject.Titles["jp"] = romaji
-	}
-
-	// Collect titles from Translations
-	if show.Translations != nil && show.Translations.Translations != nil {
-		for _, tr := range show.Translations.Translations {
-			if tr.Data == nil || tr.Data.Name == "" {
-				continue
-			}
-
-			sObject.Titles[strings.ToLower(tr.Iso3166_1)] = NormalizeTitle(tr.Data.Name)
-			sObject.Titles[strings.ToLower(tr.Iso639_1)] = NormalizeTitle(tr.Data.Name)
-		}
-	}
-
-	sObject.Titles[strings.ToLower(show.OriginalLanguage)] = NormalizeTitle(sObject.Titles["source"])
-	sObject.Titles[strings.ToLower(config.Get().Language)] = NormalizeTitle(show.GetName())
-
-	sObject.ProxyURL = config.Get().ProxyURL
-	sObject.ElementumURL = ip.ElementumURL(as.xbmcHost)
-	sObject.InternalProxyURL = ip.InternalProxyURL(as.xbmcHost)
 
 	return sObject
 }
@@ -372,12 +330,12 @@ func (as *AddonSearcher) GetEpisodeSearchObject(show *tmdb.Show, season *tmdb.Se
 
 	// Some Torrents use absolute episodes range in name.
 	// Provider can use Absolute number to filter such.
-	absoluteNumber := 0
+	absoluteNumber, episodeNumber := 0, episode.EpisodeNumber
 	if season.GetFirstEpisodeNumber() > 1 {
 		// If season starts with episode number > 1, we need to adjust absolute number
 		// to be able to search for absolute episodes.
 		absoluteNumber = episode.EpisodeNumber
-		episode.EpisodeNumber = episode.EpisodeNumber - show.EpisodesTillSeason(episode.SeasonNumber)
+		episodeNumber -= show.EpisodesTillSeason(episode.SeasonNumber)
 	} else {
 		absoluteNumber = episode.EpisodeNumber + show.EpisodesTillSeason(episode.SeasonNumber)
 	}
@@ -395,59 +353,23 @@ func (as *AddonSearcher) GetEpisodeSearchObject(show *tmdb.Show, season *tmdb.Se
 	}
 
 	sObject := &EpisodeSearchObject{
+		GeneralSearchObject: as.general(),
+
 		IMDBId:         show.ExternalIDs.IMDBId,
 		TVDBId:         tvdbID,
 		TMDBId:         episode.ID,
 		ShowTMDBId:     show.ID,
 		Title:          NormalizeTitle(title),
-		Titles:         map[string]string{"original": NormalizeTitle(show.OriginalName), "source": show.OriginalName},
+		Titles:         showTitles(show),
 		Season:         episode.SeasonNumber,
 		SeasonName:     seasonName,
-		Episode:        episode.EpisodeNumber,
+		Episode:        episodeNumber,
 		Year:           year,
 		SeasonYear:     seasonYear,
 		ShowYear:       showYear,
 		AbsoluteNumber: absoluteNumber,
 		Anime:          show.IsAnime(),
 	}
-
-	// Collect titles from AlternativeTitles
-	var romaji string
-	if show.AlternativeTitles != nil && show.AlternativeTitles.Titles != nil {
-		for _, title := range show.AlternativeTitles.Titles {
-			lang := strings.ToLower(title.Iso3166_1)
-			sObject.Titles[lang] = NormalizeTitle(title.Title)
-			if lang == "us" {
-				sObject.Titles["en"] = sObject.Titles[lang]
-			}
-			// try to find title in Romaji for anime
-			if lang == "jp" && strings.ToLower(title.Type) == "romaji" {
-				romaji = sObject.Titles[lang]
-			}
-		}
-	}
-	if romaji != "" {
-		sObject.Titles["jp"] = romaji
-	}
-
-	// Collect titles from Translations
-	if show.Translations != nil && show.Translations.Translations != nil {
-		for _, tr := range show.Translations.Translations {
-			if tr.Data == nil || tr.Data.Name == "" {
-				continue
-			}
-
-			sObject.Titles[strings.ToLower(tr.Iso3166_1)] = NormalizeTitle(tr.Data.Name)
-			sObject.Titles[strings.ToLower(tr.Iso639_1)] = NormalizeTitle(tr.Data.Name)
-		}
-	}
-
-	sObject.Titles[strings.ToLower(show.OriginalLanguage)] = NormalizeTitle(sObject.Titles["source"])
-	sObject.Titles[strings.ToLower(config.Get().Language)] = NormalizeTitle(show.GetName())
-
-	sObject.ProxyURL = config.Get().ProxyURL
-	sObject.ElementumURL = ip.ElementumURL(as.xbmcHost)
-	sObject.InternalProxyURL = ip.InternalProxyURL(as.xbmcHost)
 
 	return sObject
 }
@@ -456,7 +378,7 @@ func (as *AddonSearcher) call(method string, searchObject any) []*bittorrent.Tor
 	torrents := make([]*bittorrent.TorrentFile, 0)
 	result, ok := as.callRaw(method, searchObject)
 	if !ok {
-		as.log.Warningf("Provider %s was too slow. Ignored.", as.addonID)
+		as.log.Warningf("Provider %s did not answer. Ignored.", as.addonID)
 	} else if err := json.Unmarshal(result, &torrents); err != nil {
 		log.Errorf("Failed to unmarshal torrents: %s", err)
 	}
@@ -485,11 +407,15 @@ func (as *AddonSearcher) callRaw(method string, searchObject any) (result []byte
 		SearchObject:     searchObject,
 	}
 
-	as.xbmcHost.ExecuteAddon(as.addonID, payload.String())
+	if err := as.xbmcHost.ExecuteAddon(as.addonID, payload.String()); err != nil {
+		as.log.Errorf("Can't start %s: %s", as.addonID, err)
+		takeCallback(cid)
+		return nil, false
+	}
 
 	select {
 	case <-time.After(SearchTimeout()):
-		RemoveCallback(cid)
+		takeCallback(cid)
 		return nil, false
 	case result = <-c:
 		return result, true

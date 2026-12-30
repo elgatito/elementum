@@ -16,7 +16,7 @@ type MultiSorter struct {
 
 // Sort ...
 func (ms *MultiSorter) Sort(torrents []*bittorrent.TorrentFile) {
-	slices.SortFunc(torrents, func(p, q *bittorrent.TorrentFile) int {
+	slices.SortStableFunc(torrents, func(p, q *bittorrent.TorrentFile) int {
 		for _, less := range ms.less {
 			switch {
 			case less(p, q):

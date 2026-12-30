@@ -1,12 +1,14 @@
 package bittorrent
 
 import (
+	"cmp"
 	"compress/gzip"
 	"crypto/sha1"
 	"encoding/base32"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/url"
@@ -59,23 +61,28 @@ type TorrentFile struct {
 // Used to avoid infinite recursion in UnmarshalJSON
 type torrent TorrentFile
 
-// TorrentFileRaw ...
+// TorrentFileRaw is what Elementum reads of a .torrent. To change one use editTorrent, which keeps its other fields.
 type TorrentFileRaw struct {
-	Title        string         `bencode:"title"`
-	Announce     string         `bencode:"announce"`
-	AnnounceList [][]string     `bencode:"announce-list"`
-	Info         map[string]any `bencode:"info"`
+	Title        string             `bencode:"title"`
+	Announce     string             `bencode:"announce"`
+	AnnounceList [][]string         `bencode:"announce-list"`
+	Info         bencode.RawMessage `bencode:"info"`
 }
 
-// HasAnnounce checks AnnounceList for specific tracker
-func (t TorrentFileRaw) HasAnnounce(tracker string) bool {
-	for _, tier := range t.AnnounceList {
-		if slices.Contains(tier, tracker) {
-			return true
-		}
+// editTorrent sets fields of a .torrent and keeps the others as they are: the info its hash is made of, web seeds.
+func editTorrent(in []byte, fields map[string]any) ([]byte, error) {
+	file := map[string]bencode.RawMessage{}
+	if err := bencode.DecodeBytes(in, &file); err != nil {
+		return nil, err
 	}
-
-	return false
+	for name, value := range fields {
+		b, err := bencode.EncodeBytes(value)
+		if err != nil {
+			return nil, err
+		}
+		file[name] = b
+	}
+	return bencode.EncodeBytes(file)
 }
 
 const (
@@ -221,6 +228,8 @@ var (
 const (
 	xtPrefix = "urn:btih:"
 	torCache = "http://itorrents.org/torrent/%s.torrent"
+
+	maxTorrentSize = 64 << 20 // the biggest ones have a few megabytes
 )
 
 // UnmarshalJSON ...
@@ -302,6 +311,24 @@ func NewTorrentFile(uri string) *TorrentFile {
 	return t
 }
 
+// TorrentFromMetadata reads a torrent as the database keeps it: a .torrent, or JSON for a magnet. nil without one.
+func TorrentFromMetadata(b []byte) *TorrentFile {
+	t := &TorrentFile{}
+	var err error
+	if len(b) == 0 {
+		return nil
+	} else if b[0] == '{' {
+		err = t.UnmarshalJSON(b)
+	} else {
+		err = t.LoadFromBytes(b)
+	}
+	if err != nil {
+		torrentFileLog.Warningf("Can't read a saved torrent: %s", err)
+		return nil
+	}
+	return t
+}
+
 func (t *TorrentFile) initialize() {
 	if t.IsMagnet() {
 		t.initializeFromMagnet()
@@ -344,13 +371,17 @@ func (t *TorrentFile) initializeFromMagnet() {
 	hash := strings.ToUpper(strings.TrimPrefix(vals.Get("xt"), xtPrefix))
 
 	// for backward compatibility
-	if unBase32Hash, err := base32.StdEncoding.DecodeString(hash); err == nil {
-		hash = hex.EncodeToString(unBase32Hash)
+	if len(hash) == 32 {
+		if unBase32Hash, err := base32.StdEncoding.DecodeString(hash); err == nil {
+			hash = hex.EncodeToString(unBase32Hash)
+		}
 	}
 
-	if t.InfoHash == "" {
-		t.InfoHash = strings.ToLower(hash)
+	// The hash in the link wins, as it is the one that gets added
+	if t.InfoHash == "" || len(hash) == 40 {
+		t.InfoHash = hash
 	}
+	t.InfoHash = strings.ToLower(t.InfoHash)
 	if t.Name == "" {
 		t.Name = vals.Get("dn")
 	}
@@ -408,14 +439,16 @@ func (t *TorrentFile) LoadFromBytes(in []byte) error {
 		return errors.New("Decoding failed")
 	}
 
-	if t.InfoHash == "" {
-		hasher := sha1.New()
-		bencode.NewEncoder(hasher).Encode(torrentFile.Info)
-		t.InfoHash = hex.EncodeToString(hasher.Sum(nil))
+	var info map[string]any
+	if err := bencode.DecodeBytes(torrentFile.Info, &info); err != nil {
+		return fmt.Errorf("Torrent has no info: %w", err)
 	}
 
+	// Not the hash the provider tells: it can be wrong, and it becomes the name of the file
+	t.InfoHash = fmt.Sprintf("%x", sha1.Sum(torrentFile.Info))
+
 	if t.Name == "" {
-		name, ok := torrentFile.Info["name"].(string)
+		name, ok := info["name"].(string)
 		if !ok {
 			return errors.New("Torrent has no name")
 		}
@@ -429,26 +462,22 @@ func (t *TorrentFile) LoadFromBytes(in []byte) error {
 		}
 	}
 
-	if private, ok := torrentFile.Info["private"].(int64); ok && private == 1 {
+	if private, ok := info["private"].(int64); ok && private == 1 {
 		t.IsPrivate = true
 	}
 
 	if len(t.Trackers) == 0 {
-		t.Trackers = append(t.Trackers, torrentFile.Announce)
-		if torrentFile.AnnounceList != nil {
-			for _, trackers := range torrentFile.AnnounceList {
-				for _, tracker := range trackers {
-					if !slices.Contains(t.Trackers, tracker) {
-						t.Trackers = append(t.Trackers, tracker)
-					}
+		for _, trackers := range append([][]string{{torrentFile.Announce}}, torrentFile.AnnounceList...) {
+			for _, tracker := range trackers {
+				if tracker != "" && !slices.Contains(t.Trackers, tracker) {
+					t.Trackers = append(t.Trackers, tracker)
 				}
 			}
 		}
 	}
 
 	fileName := t.GenerateFileName()
-	err := t.SaveToFile(in)
-	if err != nil {
+	if err := saveTorrentFile(fileName, in); err != nil {
 		return err
 	}
 
@@ -525,7 +554,11 @@ func (t *TorrentFile) Download() ([]byte, error) {
 			return nil, err
 		}
 	}
-	return io.ReadAll(reader)
+	b, err := io.ReadAll(io.LimitReader(reader, maxTorrentSize+1))
+	if err == nil && len(b) > maxTorrentSize {
+		return nil, fmt.Errorf("Request %s returned more than %d bytes", uri, maxTorrentSize)
+	}
+	return b, err
 }
 
 // Resolve ...
@@ -562,28 +595,28 @@ func (t *TorrentFile) EnrichTrackers() {
 
 // GenerateFileName ...
 func (t *TorrentFile) GenerateFileName() string {
-	return filepath.Join(config.Get().Info.TempPath, fmt.Sprintf("%s.torrent", t.InfoHash))
+	name := t.InfoHash
+	if t.IsPrivate && t.Provider != "" {
+		// Two private trackers can have the same torrent, but each file holds the user's key for its own tracker
+		name += fmt.Sprintf("-%08x", crc32.ChecksumIEEE([]byte(t.Provider)))
+	}
+	return filepath.Join(config.Get().Info.TempPath, name+".torrent")
 }
 
-// SaveToFile will save torrent to .torrent file for libtorrent
-func (t *TorrentFile) SaveToFile(b []byte) error {
-	// Save torrent file in temp folder
-	fileName := t.GenerateFileName()
-	out, err := os.Create(fileName)
+// saveTorrentFile replaces the file as a whole: several providers can find, and save, the same torrent at once.
+func saveTorrentFile(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "*.tmp")
 	if err != nil {
 		return err
 	}
-	defer func() {
-		cerr := out.Close()
-		if err == nil {
-			err = cerr
-		}
-	}()
-	if _, err := out.Write(b); err != nil {
-		return err
+	_, err = tmp.Write(b)
+	if err = cmp.Or(err, tmp.Close()); err == nil {
+		err = os.Rename(tmp.Name(), path)
 	}
-
-	return nil
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
 
 func matchTags(t *TorrentFile, tokens map[*regexp.Regexp]int) int {
@@ -674,13 +707,12 @@ func (t *TorrentFile) parseSize() {
 	}
 }
 
-// UpdateTorrentTrackers updates raw torrent file trackers
+// UpdateTorrentTrackers writes the trackers into the magnet link, or with the name into the saved file.
 func (t *TorrentFile) UpdateTorrentTrackers() error {
-	if t.IsPrivate {
-		return nil
-	}
-
 	if t.IsMagnet() {
+		if t.IsPrivate {
+			return nil
+		}
 		magnetURI, err := url.Parse(t.URI)
 		if err != nil {
 			return err
@@ -689,39 +721,25 @@ func (t *TorrentFile) UpdateTorrentTrackers() error {
 
 		for _, tracker := range t.Trackers {
 			if !slices.Contains(existing, tracker) {
-				t.URI += "&tr=" + tracker
+				t.URI += "&tr=" + url.QueryEscape(tracker)
 			}
 		}
-	} else {
-		_, err := os.Stat(t.URI)
-		if err != nil {
-			return err
-		}
-
-		var b []byte
-		b, err = os.ReadFile(t.URI)
-		if err != nil {
-			return err
-		}
-
-		var torrentFile *TorrentFileRaw
-		if err := bencode.DecodeBytes(b, &torrentFile); err != nil {
-			return err
-		}
-
-		for _, tracker := range t.Trackers {
-			if torrentFile != nil && torrentFile.AnnounceList != nil && !torrentFile.HasAnnounce(tracker) {
-				torrentFile.AnnounceList = append(torrentFile.AnnounceList, []string{tracker})
-			}
-		}
-
-		b, err = bencode.EncodeBytes(torrentFile)
-		if err != nil {
-			return err
-		}
-
-		return t.SaveToFile(b)
+		return nil
 	}
 
-	return nil
+	b, err := os.ReadFile(t.URI)
+	if err != nil {
+		return err
+	}
+
+	tiers := [][]string{}
+	for _, tracker := range t.Trackers {
+		if tracker != "" {
+			tiers = append(tiers, []string{tracker})
+		}
+	}
+	if b, err = editTorrent(b, map[string]any{"title": t.Name, "announce": "", "announce-list": tiers}); err != nil {
+		return err
+	}
+	return saveTorrentFile(t.URI, b)
 }
