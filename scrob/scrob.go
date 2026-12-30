@@ -593,8 +593,8 @@ func (p *Provider) markWatched(i *tracker.WatchedItem) error {
 	switch {
 	case !i.LastWatchedAt.IsZero():
 		body["watched_at"] = i.LastWatchedAt.UTC().Format(time.RFC3339)
-	case i.KodiKey != 0:
-		body["watched_at"] = nil // a library item watched at an unknown date; omitted means now
+	case i.Undated:
+		body["watched_at"] = nil // omitted means now
 	}
 	if i.Type != tracker.MovieType {
 		if i.IDs.TMDB != 0 {

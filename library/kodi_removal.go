@@ -24,7 +24,7 @@ func PlanKodiRemoval(kodiID int, mediaType int) {
 		return
 	}
 
-	uids := uid.GetUIDsFromKodi(kodiID)
+	uids := uid.GetUIDsFromKodi(kodiID, uid.MediaItemType(mediaType))
 	if uids == nil || uids.TMDB == 0 || !IsInLibrary(uids.TMDB, mediaType) {
 		return
 	}

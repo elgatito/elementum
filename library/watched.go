@@ -48,18 +48,22 @@ func SetWatched(item tracker.Item, watched bool) error {
 			return err
 		}
 	}
-	id := item.IDs.TMDB
+	id, state := item.IDs.TMDB, notSent
+	if tracker.Active() != nil {
+		state = sent
+	}
 	regular, complete := 0, 0
 	switch item.Type {
 	case tracker.MovieType:
-		playcount.Set(playcount.MovieType, watched, id)
+		states.set([]watchedKey{{MovieType, id, 0, 0}}, watched, state)
 		return nil
 	case tracker.EpisodeType:
-		playcount.Set(playcount.EpisodeType, watched, id, item.Season, item.Episode)
+		states.set([]watchedKey{{EpisodeType, id, item.Season, item.Episode}}, watched, state)
 		if !watched {
 			playcount.Set(playcount.SeasonType, false, id, item.Season)
 		}
 	default:
+		var episodes []watchedKey
 		for _, season := range seasons {
 			if season == nil {
 				continue
@@ -69,11 +73,13 @@ func SetWatched(item tracker.Item, watched bool) error {
 				if episode == nil {
 					continue
 				}
-				_, isAired := util.AirDateWithAiredCheck(episode.AirDate, time.DateOnly, config.Get().ShowEpisodesOnReleaseDay)
+				isAired := isAired(episode)
 				if isAired {
 					aired++
 				}
-				playcount.Set(playcount.EpisodeType, watched && isAired, id, season.Season, episode.EpisodeNumber)
+				if isAired || !watched {
+					episodes = append(episodes, watchedKey{EpisodeType, id, season.Season, episode.EpisodeNumber})
+				}
 			}
 			// A bulk mark covers aired episodes; future or undated episodes keep the parent incomplete.
 			seasonWatched := watched && aired > 0 && aired == len(season.Episodes)
@@ -85,6 +91,7 @@ func SetWatched(item tracker.Item, watched bool) error {
 				}
 			}
 		}
+		states.set(episodes, watched, state)
 	}
 	// Keep a known show state even without Kodi or a populated tracker sync container.
 	showWatched := bool(playcount.GetWatchedShowByTMDB(id))
@@ -95,6 +102,11 @@ func SetWatched(item tracker.Item, watched bool) error {
 	}
 	playcount.Set(playcount.ShowType, showWatched, id)
 	return nil
+}
+
+func isAired(e *tmdb.Episode) bool {
+	_, isAired := util.AirDateWithAiredCheck(e.AirDate, time.DateOnly, config.Get().ShowEpisodesOnReleaseDay)
+	return isAired
 }
 
 // KodiWatchedSetter returns nil when the requested item is absent from Kodi's library.
@@ -110,17 +122,31 @@ func KodiWatchedSetter(item tracker.Item) func(h *xbmc.XBMCHost, playcount int) 
 	if err != nil || show == nil {
 		return nil
 	}
-	switch item.Type {
-	case tracker.ShowType:
-		return func(h *xbmc.XBMCHost, pc int) { h.SetShowWatched(show.ID, pc) }
-	case tracker.SeasonType:
-		if se := show.GetSeason(item.Season); se != nil {
-			return func(h *xbmc.XBMCHost, pc int) { h.SetSeasonWatched(se.ID, pc) }
-		}
-	case tracker.EpisodeType:
-		if e := show.GetEpisode(item.Season, item.Episode); e != nil {
-			return func(h *xbmc.XBMCHost, pc int) { h.SetEpisodeWatched(e.ID, pc, 0, 0) }
+	// Kodi rejects a play count of a season, and ignores that of a show
+	var episodes []*uid.Episode
+	for _, e := range show.Episodes {
+		if item.Type == tracker.ShowType || e.Season == item.Season && (item.Type == tracker.SeasonType || e.Episode == item.Episode) {
+			episodes = append(episodes, e)
 		}
 	}
-	return nil
+	if len(episodes) == 0 {
+		return nil
+	}
+	return func(h *xbmc.XBMCHost, pc int) {
+		seasons := map[int]*tmdb.Season{}
+		for _, e := range episodes {
+			// As in SetWatched, a season or a show marks only what is aired
+			if pc > 0 && item.Type != tracker.EpisodeType {
+				if _, ok := seasons[e.Season]; !ok {
+					seasons[e.Season] = tmdb.GetSeason(item.IDs.TMDB, e.Season, config.Get().Language, 0, false)
+				}
+				if s := seasons[e.Season]; s != nil {
+					if episode := s.GetEpisode(e.Episode); episode != nil && !isAired(episode) {
+						continue
+					}
+				}
+			}
+			h.SetEpisodeWatched(e.ID, pc, 0, 0)
+		}
+	}
 }

@@ -133,18 +133,6 @@ func FetchList(p Provider, kind ListKind, listID string, t MediaType, refresh bo
 	return
 }
 
-// FetchWatched returns watched items as stored by the previous successful fetch and the current ones.
-func FetchWatched(p Provider, t MediaType, refresh bool) (prev, cur []*WatchedItem, err error) {
-	store := cache.NewDBStore()
-	key := cacheKey(p, "snapshot.watched.", int(t))
-	_ = store.Get(key, &prev)
-
-	if cur, err = p.Watched(t, refresh); err == nil {
-		_ = store.Set(key, cur, StateExpire)
-	}
-	return
-}
-
 // ViewItems reads a watchlist, collection or user list for display. It refreshes the list when bucket moved
 // since the last view of this kind. When p lacks the kind it returns no items and the activities error, if any.
 // Unlike FetchList it keeps no snapshot, so it never moves the library sync's diff base.

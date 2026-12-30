@@ -10,6 +10,7 @@ import (
 	"github.com/elgatito/elementum/jellyfin"
 	"github.com/elgatito/elementum/library/playcount"
 	"github.com/elgatito/elementum/tracker"
+	"github.com/elgatito/elementum/xbmc"
 )
 
 const (
@@ -50,9 +51,8 @@ func reconcile(items map[string]jellyfin.Played, prev map[string]bool, ops watch
 				state = true
 				changed++
 			}
-		// Unchanged in Jellyfin: Elementum wins. Its state lives in memory and is rebuilt from the tracker and Kodi on
-		// each refresh, so "not watched" is often just unknown (no tracker, after a restart): only an explicit unwatch
-		// unmarks an item in Jellyfin, else a lost state would wipe Jellyfin's.
+		// Unchanged in Jellyfin: Elementum wins. "Not watched" can also be unknown: only an item that was unmarked is
+		// unmarked in Jellyfin.
 		case local != it.Played && (local || known):
 			err = ops.setJF(it.ID, local)
 			state = local
@@ -118,6 +118,8 @@ func SyncJellyfinWatched() {
 	})
 	if changed > 0 {
 		log.Infof("Jellyfin watched sync changed %d items", changed)
+		xbmcHost, _ := xbmc.GetLocalXBMCHost()
+		syncKodiWatched(xbmcHost, append(kodiMovies(), kodiEpisodes()...), time.Time{})
 	}
 	if db != nil {
 		if b, err := json.Marshal(next); err == nil {

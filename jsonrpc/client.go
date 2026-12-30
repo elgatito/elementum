@@ -62,20 +62,28 @@ func (c *clientCodec) WriteRequest(r *rpc.Request, param any) error {
 
 type clientResponse struct {
 	ID     uint64           `json:"id"`
+	Method string           `json:"method"` // set only in a notification
 	Result *json.RawMessage `json:"result"`
 	Error  any              `json:"error"`
 }
 
 func (r *clientResponse) reset() {
 	r.ID = 0
+	r.Method = ""
 	r.Result = nil
 	r.Error = nil
 }
 
 func (c *clientCodec) ReadResponseHeader(r *rpc.Response) error {
-	c.resp.reset()
-	if err := c.dec.Decode(&c.resp); err != nil {
-		return err
+	for {
+		c.resp.reset()
+		if err := c.dec.Decode(&c.resp); err != nil {
+			return err
+		}
+		if c.resp.Method == "" {
+			break
+		}
+		// Kodi sends its notifications on each connection, also before the answer
 	}
 
 	c.mutex.Lock()

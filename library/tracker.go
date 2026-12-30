@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
-	"github.com/cespare/xxhash/v2"
 
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
@@ -25,8 +24,7 @@ import (
 var (
 	// IsTrackerInitialized used to mark if we need only incremental updates from the tracker
 	IsTrackerInitialized bool
-	isKodiAdded          bool
-	isKodiUpdated        bool
+	isKodiAdded          atomic.Bool
 
 	lastTrackerID   string
 	lastTrackerSync time.Time
@@ -38,7 +36,7 @@ var (
 // requestLibraryScan rescans Kodi library according to library_update setting,
 // deferring it to the end of a running tracker sync, which syncs many lists in a row.
 func requestLibraryScan(question string) {
-	if uid.Get().Running.IsTracker {
+	if uid.Get().Running.IsTracker.Load() {
 		trackerAddedItems.Store(true)
 		return
 	}
@@ -87,12 +85,12 @@ func refreshTracker(force bool) error {
 			trakt.GetLastActivities()
 		}
 
-		l.Pending.IsTracker = false
+		l.Pending.IsTracker.Store(false)
 		return nil
-	} else if l.Running.IsTracker {
+	} else if l.Running.IsTracker.Load() {
 		log.Debugf("TrackerSync: already in scanning")
 		return nil
-	} else if l.Running.IsOverall {
+	} else if l.Running.IsOverall.Load() {
 		return nil
 	}
 
@@ -101,15 +99,15 @@ func refreshTracker(force bool) error {
 		lastTrackerID = p.ID()
 		IsTrackerInitialized = false
 	}
-	if !force && IsTrackerInitialized && time.Since(lastTrackerSync) < p.MinSyncInterval() {
-		l.Pending.IsTracker = false
+	if !sendWatchedNow.Swap(false) && !force && IsTrackerInitialized && time.Since(lastTrackerSync) < p.MinSyncInterval() {
+		l.Pending.IsTracker.Store(false)
 		return nil
 	}
 
-	l.Pending.IsTracker = false
-	l.Running.IsTracker = true
+	l.Pending.IsTracker.Store(false)
+	l.Running.IsTracker.Store(true)
 	defer func() {
-		l.Running.IsTracker = false
+		l.Running.IsTracker.Store(false)
 	}()
 
 	trackerAddedItems.Store(false)
@@ -133,8 +131,10 @@ func refreshTracker(force bool) error {
 	}
 
 	// If nothing changed from last check - skip everything
-	isFirstRun := !IsTrackerInitialized || isKodiUpdated
-	if !activities.Any() && !isFirstRun {
+	isFirstRun := !IsTrackerInitialized
+	isAdded := isKodiAdded.Swap(false)
+	hasMovies, hasEpisodes := states.hasUnsent(MovieType), states.hasUnsent(EpisodeType)
+	if !activities.Any() && !isFirstRun && !isAdded && !hasMovies && !hasEpisodes {
 		log.Debugf("Skipping %s sync due to stale activities", p.Name())
 		return nil
 	}
@@ -148,8 +148,6 @@ func refreshTracker(force bool) error {
 
 	if isFirstRun {
 		IsTrackerInitialized = true
-		isKodiUpdated = false
-		isKodiAdded = false
 	}
 
 	run := func(f func() error) {
@@ -159,7 +157,7 @@ func refreshTracker(force bool) error {
 	}
 
 	// Movies
-	if isFirstRun || isKodiAdded || activities.Changed(tracker.MoviesWatched) {
+	if isFirstRun || hasMovies || activities.Changed(tracker.MoviesWatched) {
 		run(func() error {
 			return RefreshTrackerWatched(xbmcHost, p, MovieType, activities.Changed(tracker.MoviesWatched))
 		})
@@ -174,7 +172,7 @@ func refreshTracker(force bool) error {
 			return RefreshTrackerWatchlisted(p, MovieType, activities.Changed(tracker.MoviesWatchlisted))
 		})
 	}
-	if isFirstRun || isKodiAdded || activities.Changed(tracker.MoviesPaused) {
+	if isFirstRun || isAdded || activities.Changed(tracker.MoviesPaused) {
 		run(func() error {
 			return RefreshTrackerPaused(xbmcHost, p, MovieType, activities.Changed(tracker.MoviesPaused))
 		})
@@ -184,7 +182,7 @@ func refreshTracker(force bool) error {
 	}
 
 	// Episodes
-	if isFirstRun || isKodiAdded || activities.Changed(tracker.EpisodesWatched) {
+	if isFirstRun || hasEpisodes || activities.Changed(tracker.EpisodesWatched) {
 		run(func() error {
 			return RefreshTrackerWatched(xbmcHost, p, EpisodeType, activities.Changed(tracker.EpisodesWatched))
 		})
@@ -199,7 +197,7 @@ func refreshTracker(force bool) error {
 			return RefreshTrackerWatchlisted(p, EpisodeType, activities.Changed(tracker.EpisodesWatchlisted))
 		})
 	}
-	if isFirstRun || isKodiAdded || activities.Changed(tracker.EpisodesPaused) {
+	if isFirstRun || isAdded || activities.Changed(tracker.EpisodesPaused) {
 		run(func() error {
 			return RefreshTrackerPaused(xbmcHost, p, EpisodeType, activities.Changed(tracker.EpisodesPaused))
 		})
@@ -250,290 +248,7 @@ func RefreshTrackerWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, itemType
 		RefreshUIDsRunner(true)
 	}()
 
-	if itemType == MovieType {
-		return refreshTrackerMoviesWatched(xbmcHost, p, isRefreshNeeded)
-	} else if itemType == EpisodeType || itemType == SeasonType || itemType == ShowType {
-		return refreshTrackerShowsWatched(xbmcHost, p, isRefreshNeeded)
-	}
-
-	return nil
-}
-
-func refreshTrackerMoviesWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, isRefreshNeeded bool) error {
-	l := uid.Get()
-	l.Running.IsMovies = true
-
-	defer func() { l.Running.IsMovies = false }()
-
-	previous, current, err := tracker.FetchWatched(p, tracker.MovieType, isRefreshNeeded)
-	if err != nil {
-		log.Warningf("Got error from getting watched movies: %s", err)
-		return err
-	} else if len(current) == 0 || config.Get().LibraryReadOnly {
-		return nil
-	}
-
-	ItemsToUID(uid.WatchedMoviesContainer, watchedToItems(current))
-	watchedItems := l.GetContainer(uid.WatchedMoviesContainer)
-
-	cacheStore := cache.NewDBStore()
-
-	lastPlaycount := map[uint64]bool{}
-	syncPlaycount := map[uint64]bool{}
-
-	lastCacheKey := fmt.Sprintf(cache.LibraryWatchedPlaycountKey, "movies")
-	syncCacheKey := fmt.Sprintf(cache.LibrarySyncPlaycountKey, "movies")
-
-	// Should parse all movies for Watched marks, but process only difference,
-	// to avoid overwriting Kodi unwatched items
-	watchedMovies := tracker.DiffWatchedMovies(previous, current, true)
-	unwatchedMovies := tracker.DiffWatchedMovies(current, previous, false)
-
-	fileKey := uint64(0)
-	missedItems := uid.NewLibraryContainer()
-
-	// Sync local items with exact list
-	for _, m := range watchedMovies {
-		updateMovieWatched(xbmcHost, m, true)
-	}
-	for _, m := range unwatchedMovies {
-		updateMovieWatched(xbmcHost, m, false)
-	}
-
-	cacheStore.Get(lastCacheKey, &lastPlaycount)
-	cacheStore.Get(syncCacheKey, &syncPlaycount)
-	defer cacheStore.Set(lastCacheKey, &lastPlaycount, cache.LibraryWatchedPlaycountExpire)
-	defer cacheStore.Set(syncCacheKey, &syncPlaycount, cache.LibrarySyncPlaycountExpire)
-
-	for _, m := range current {
-		if m == nil {
-			continue
-		}
-
-		if r := getKodiMovieByIDs(m.IDs); r != nil {
-			// Check if we previously set this item as watched, to avoid re-setting local items again and again.
-			fileKey = xxhash.Sum64String(r.File)
-			if _, ok := lastPlaycount[fileKey]; ok && !r.IsWatched() {
-				continue
-			}
-
-			// Update local item Watched status if it is unwatched or was added after it is was watched
-			if !r.IsWatched() {
-				lastPlaycount[fileKey] = true
-				updateMovieWatched(xbmcHost, m, true)
-			}
-		} else {
-			missedItems.Add(MovieType, toUniqueIDs(m.IDs))
-		}
-	}
-
-	if !config.Get().TraktSyncWatchedBack {
-		return nil
-	}
-
-	syncWatchMovies := []*tracker.WatchedItem{}
-	syncUnwatchMovies := []*tracker.WatchedItem{}
-
-	mu := l.GetMutex(uid.MoviesMutex)
-	mu.Lock()
-	for _, m := range l.Movies {
-		if m.UIDs.TMDB == 0 {
-			continue
-		}
-
-		fileKey = xxhash.Sum64String(m.File)
-		previousRun, isDone := syncPlaycount[fileKey]
-
-		has := watchedItems.Has(MovieType, m.UIDs)
-		if (has && m.IsWatched()) || (!has && !m.IsWatched() || (isDone && previousRun == m.IsWatched())) {
-			continue
-		}
-
-		item := &tracker.WatchedItem{
-			Item:    tracker.Item{Type: tracker.MovieType, IDs: tracker.IDs{TMDB: m.UIDs.TMDB, IMDB: m.UIDs.IMDB}},
-			KodiKey: fileKey,
-			Watched: !has && m.IsWatched(),
-		}
-		if item.Watched {
-			syncWatchMovies = append(syncWatchMovies, item)
-		} else {
-			syncUnwatchMovies = append(syncUnwatchMovies, item)
-		}
-	}
-	mu.Unlock()
-
-	if len(syncUnwatchMovies) > 0 {
-		if err := p.SetWatched(syncUnwatchMovies, false); err == nil {
-			// Set cached entry to avoid running same item again
-			for _, i := range syncUnwatchMovies {
-				delete(lastPlaycount, i.KodiKey)
-				syncPlaycount[i.KodiKey] = i.Watched
-			}
-		}
-	}
-	if len(syncWatchMovies) > 0 {
-		if err := p.SetWatched(syncWatchMovies, true); err == nil {
-			// Set cached entry to avoid running same item again
-			for _, i := range syncWatchMovies {
-				syncPlaycount[i.KodiKey] = i.Watched
-			}
-		}
-	}
-
-	return nil
-}
-
-func refreshTrackerShowsWatched(xbmcHost *xbmc.XBMCHost, p tracker.Provider, isRefreshNeeded bool) error {
-	l := uid.Get()
-	l.Running.IsShows = true
-
-	defer func() { l.Running.IsShows = false }()
-
-	previous, current, err := tracker.FetchWatched(p, tracker.ShowType, isRefreshNeeded)
-	if err != nil {
-		log.Warningf("Got error from getting watched shows: %s", err)
-		return err
-	} else if len(current) == 0 || config.Get().LibraryReadOnly {
-		// Kind of strange check to make sure watched items are not empty
-		return nil
-	}
-
-	cacheStore := cache.NewDBStore()
-
-	lastPlaycount := map[uint64]bool{}
-	syncPlaycount := map[uint64]bool{}
-
-	lastCacheKey := fmt.Sprintf(cache.LibraryWatchedPlaycountKey, "shows")
-	syncCacheKey := fmt.Sprintf(cache.LibrarySyncPlaycountKey, "shows")
-
-	// Should parse all shows for Watched marks, but process only difference,
-	// to avoid overwriting Kodi unwatched items
-	watchedShows := tracker.DiffWatchedShows(previous, current)
-	unwatchedShows := tracker.DiffWatchedShows(current, previous)
-
-	fileKey := uint64(0)
-	missedItems := uid.NewLibraryContainer()
-	watchedItems := l.GetContainer(uid.WatchedShowsContainer)
-	items := uid.NewLibraryContainer()
-
-	cacheStore.Get(lastCacheKey, &lastPlaycount)
-	cacheStore.Get(syncCacheKey, &syncPlaycount)
-	defer cacheStore.Set(lastCacheKey, &lastPlaycount, cache.LibraryWatchedPlaycountExpire)
-	defer cacheStore.Set(syncCacheKey, &syncPlaycount, cache.LibrarySyncPlaycountExpire)
-
-	// Sync local items with exact list
-	for _, s := range watchedShows {
-		updateShowWatched(xbmcHost, s, true)
-	}
-	for _, s := range unwatchedShows {
-		updateShowWatched(xbmcHost, s, false)
-	}
-
-	forEach(current, func(s *tracker.WatchedItem) { addWatchedShow(items, s) })
-
-	for _, s := range current {
-		if s == nil {
-			continue
-		}
-		uids := toUniqueIDs(s.IDs)
-
-		if r := getKodiShowByIDs(s.IDs); r != nil {
-			toRun := false
-			for i, episode := range s.Episodes {
-				if e := r.GetEpisode(episode.Season, episode.Number); e != nil {
-					fileKey = xxhash.Sum64String(e.File)
-					if _, ok := lastPlaycount[fileKey]; ok && !e.IsWatched() {
-						// Reset Plays to mark this episode as non-watched
-						s.Episodes[i].Plays = 0
-						continue
-					}
-
-					if !e.IsWatched() {
-						lastPlaycount[fileKey] = true
-						toRun = true
-					}
-				} else {
-					missedItems.Add(EpisodeType, uids, episode.Season, episode.Number)
-				}
-			}
-
-			if toRun || r.DateAdded.After(s.LastWatchedAt) {
-				updateShowWatched(xbmcHost, s, true)
-			}
-		} else {
-			missedItems.Add(ShowType, uids)
-		}
-	}
-	watchedItems.Replace(items)
-	l.Store()
-
-	if !config.Get().TraktSyncWatchedBack {
-		return nil
-	}
-
-	syncWatchShows := []*tracker.WatchedItem{}
-	syncUnwatchShows := []*tracker.WatchedItem{}
-
-	mu := l.GetMutex(uid.ShowsMutex)
-	mu.Lock()
-	for _, s := range l.Shows {
-		if s.UIDs.TMDB == 0 || watchedItems.Has(ShowType, s.UIDs) {
-			continue
-		} else if missedItems.Has(ShowType, s.UIDs) {
-			continue
-		}
-
-		for _, e := range s.Episodes {
-			fileKey = xxhash.Sum64String(e.File)
-			previousRun, isDone := syncPlaycount[fileKey]
-
-			has := watchedItems.Has(EpisodeType, s.UIDs, e.Season, e.Episode) ||
-				watchedItems.Has(SeasonType, s.UIDs, e.Season)
-			if (has && e.IsWatched()) || (!has && !e.IsWatched()) || (isDone && previousRun == e.IsWatched()) {
-				continue
-			} else if missedItems.Has(EpisodeType, s.UIDs, e.Season, e.Episode) {
-				// Item not in Kodi library
-				continue
-			}
-
-			item := &tracker.WatchedItem{
-				Item: tracker.Item{
-					Type:    tracker.EpisodeType,
-					IDs:     tracker.IDs{TMDB: s.UIDs.TMDB, IMDB: s.UIDs.IMDB, TVDB: s.UIDs.TVDB},
-					Season:  e.Season,
-					Episode: e.Episode,
-				},
-				KodiKey: fileKey,
-				Watched: !has && e.IsWatched(),
-			}
-			if item.Watched {
-				syncWatchShows = append(syncWatchShows, item)
-			} else {
-				syncUnwatchShows = append(syncUnwatchShows, item)
-			}
-		}
-	}
-	mu.Unlock()
-
-	if len(syncUnwatchShows) > 0 {
-		if err := p.SetWatched(syncUnwatchShows, false); err == nil {
-			// Set cached entry to avoid running same item again
-			for _, i := range syncUnwatchShows {
-				delete(lastPlaycount, i.KodiKey)
-				syncPlaycount[i.KodiKey] = i.Watched
-			}
-		}
-	}
-	if len(syncWatchShows) > 0 {
-		if err := p.SetWatched(syncWatchShows, true); err == nil {
-			// Set cached entry to avoid running same item again
-			for _, i := range syncWatchShows {
-				syncPlaycount[i.KodiKey] = i.Watched
-			}
-		}
-	}
-
-	return nil
+	return refreshTrackerWatched(xbmcHost, p, itemType, isRefreshNeeded)
 }
 
 // addWatchedShow adds the watched episodes of a show, with the seasons and the show itself when they are complete.
@@ -563,101 +278,6 @@ func addWatchedShow(items *uid.LibraryContainer, s *tracker.WatchedItem) {
 	if total := tmdbShow.CountRealSeasons(); s.Watched || (total != 0 && completed == total) {
 		s.Watched = true
 		items.Add(ShowType, uids)
-	}
-}
-
-func getKodiMovieByIDs(ids tracker.IDs) (r *uid.Movie) {
-	if r == nil && ids.TMDB != 0 {
-		r, _ = uid.GetMovieByTMDB(ids.TMDB)
-	}
-	if r == nil && ids.IMDB != "" {
-		r, _ = uid.GetMovieByIMDB(ids.IMDB)
-	}
-	return
-}
-
-func getKodiShowByIDs(ids tracker.IDs) (r *uid.Show) {
-	if r == nil && ids.TMDB != 0 {
-		r, _ = uid.GetShowByTMDB(ids.TMDB)
-	}
-	if r == nil && ids.IMDB != "" {
-		r, _ = uid.GetShowByIMDB(ids.IMDB)
-	}
-	return
-}
-
-func updateMovieWatched(xbmcHost *xbmc.XBMCHost, m *tracker.WatchedItem, watched bool) {
-	if m == nil {
-		return
-	}
-
-	var r = getKodiMovieByIDs(m.IDs)
-	if r == nil {
-		return
-	}
-
-	// Resetting Resume state to avoid having old resume states,
-	// when item is watched on another device
-	if watched {
-		if m.Plays <= 0 {
-			return
-		}
-
-		// Skip setting item as watched if it is the same LastPlayed (or newer) as in the tracker
-		if r.IsWatched() && !r.LastPlayed.IsZero() && !m.LastWatchedAt.After(r.LastPlayed) {
-			return
-		}
-		r.UIDs.Playcount++
-		xbmcHost.SetMovieWatchedWithDate(r.UIDs.Kodi, r.UIDs.Playcount, 0, 0, m.LastWatchedAt)
-		// TODO: There should be a check for allowing resume state, otherwise we always reset it for already searched items
-		// } else if watched && r.IsWatched() && r.Resume != nil && r.Resume.Position > 0 {
-		// 	xbmc.SetMovieWatchedWithDate(r.UIDs.Kodi, 1, 0, 0, m.LastWatchedAt)
-	} else if !watched && r.IsWatched() {
-		r.UIDs.Playcount = 0
-		xbmcHost.SetMoviePlaycount(r.UIDs.Kodi, 0)
-	}
-}
-
-func updateShowWatched(xbmcHost *xbmc.XBMCHost, s *tracker.WatchedItem, watched bool) {
-	if s == nil {
-		return
-	}
-
-	var r = getKodiShowByIDs(s.IDs)
-	if r == nil {
-		return
-	}
-
-	if watched && s.Watched && !r.IsWatched() {
-		r.UIDs.Playcount = 1
-		xbmcHost.SetShowWatchedWithDate(r.UIDs.Kodi, 1, s.LastWatchedAt)
-	}
-
-	for _, episode := range s.Episodes {
-		if episode.Plays <= 0 {
-			continue
-		}
-
-		e := r.GetEpisode(episode.Season, episode.Number)
-		if e != nil {
-			// Resetting Resume state to avoid having old resume states,
-			// when item is watched on another device
-			if watched && !e.IsWatched() {
-				// Skip setting item as watched if it is the same LastPlayed (or newer) as in the tracker
-				if !e.LastPlayed.IsZero() && !episode.LastWatchedAt.After(e.LastPlayed) {
-					continue
-				}
-
-				e.UIDs.Playcount = 1
-				xbmcHost.SetEpisodeWatchedWithDate(e.UIDs.Kodi, 1, 0, 0, episode.LastWatchedAt)
-				// TODO: There should be a check for allowing resume state, otherwise we always reset it for already searched items
-				// } else if watched && e.IsWatched() && e.Resume != nil && e.Resume.Position > 0 {
-				//   xbmc.SetEpisodeWatchedWithDate(e.UIDs.Kodi, 1, 0, 0, episode.LastWatchedAt)
-			} else if !watched && e.IsWatched() {
-				e.UIDs.Playcount = 0
-				xbmcHost.SetEpisodePlaycount(e.UIDs.Kodi, 0)
-			}
-		}
 	}
 }
 
@@ -723,9 +343,9 @@ func RefreshTrackerPaused(xbmcHost *xbmc.XBMCHost, p tracker.Provider, itemType 
 	l := uid.Get()
 
 	if itemType == MovieType {
-		l.Running.IsMovies = true
+		l.Running.IsMovies.Store(true)
 		defer func() {
-			l.Running.IsMovies = false
+			l.Running.IsMovies.Store(false)
 		}()
 
 		movies, err := pr.Paused(tracker.MovieType, isRefreshNeeded)
@@ -762,9 +382,9 @@ func RefreshTrackerPaused(xbmcHost *xbmc.XBMCHost, p tracker.Provider, itemType 
 			}
 		}
 	} else if itemType == EpisodeType || itemType == SeasonType || itemType == ShowType {
-		l.Running.IsShows = true
+		l.Running.IsShows.Store(true)
 		defer func() {
-			l.Running.IsShows = false
+			l.Running.IsShows.Store(false)
 		}()
 
 		shows, err := pr.Paused(tracker.EpisodeType, isRefreshNeeded)

@@ -75,6 +75,20 @@ func LibraryItemKey(mediaType, id int) string {
 	return strconv.Itoa(mediaType) + "_" + strconv.Itoa(id)
 }
 
+// WatchedItem is the watched state of a movie or an episode, as Elementum holds it
+type WatchedItem struct {
+	Key       string    `storm:"id"`
+	MediaType int       `json:",omitzero"`
+	TMDB      int       // of the movie or the show
+	Season    int       `json:",omitzero"`
+	Episode   int       `json:",omitzero"`
+	Watched   bool      `json:",omitzero"`
+	WatchedAt time.Time `json:",omitzero"` // zero if the date is not known
+	ChangedAt time.Time // when Elementum got to know this state
+	Tracker   bool      `json:",omitzero"` // state last seen on the tracker
+	Sent      int       `json:",omitzero"` // whether the tracker got this state from Elementum, but did not show it yet
+}
+
 // QueryHistory ...
 type QueryHistory struct {
 	ID    string    `storm:"id"`

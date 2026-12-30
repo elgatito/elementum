@@ -69,7 +69,7 @@ type WatchedItem struct {
 	LastWatchedAt time.Time        `json:"last_watched_at"`
 	Episodes      []WatchedEpisode `json:"episodes"` // shows only
 	Watched       bool             `json:"watched"`  // shows: whole show is watched
-	KodiKey       uint64           `json:"-"`        // library bookkeeping for write-back
+	Undated       bool             `json:"-"`        // for writes: it is not known when it was watched
 }
 
 // PausedItem is a movie, or an episode carrying the show's IDs, with playback progress.

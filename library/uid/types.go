@@ -2,6 +2,7 @@ package uid
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/elgatito/elementum/xbmc"
@@ -47,14 +48,14 @@ const (
 
 // Status represents library bool statuses
 type Status struct {
-	IsOverall    bool
-	IsMovies     bool
-	IsShows      bool
-	IsEpisodes   bool
-	IsTracker    bool
-	IsKodi       bool
-	IsKodiMovies bool
-	IsKodiShows  bool
+	IsOverall    atomic.Bool
+	IsMovies     atomic.Bool
+	IsShows      atomic.Bool
+	IsEpisodes   atomic.Bool
+	IsTracker    atomic.Bool
+	IsKodi       atomic.Bool
+	IsKodiMovies atomic.Bool
+	IsKodiShows  atomic.Bool
 }
 
 // UniqueIDs represents all IDs for a library item
@@ -142,12 +143,12 @@ type Library struct {
 }
 
 func (s *Status) IsAny() bool {
-	return s.IsOverall ||
-		s.IsMovies ||
-		s.IsShows ||
-		s.IsEpisodes ||
-		s.IsTracker ||
-		s.IsKodi ||
-		s.IsKodiMovies ||
-		s.IsKodiShows
+	return s.IsOverall.Load() ||
+		s.IsMovies.Load() ||
+		s.IsShows.Load() ||
+		s.IsEpisodes.Load() ||
+		s.IsTracker.Load() ||
+		s.IsKodi.Load() ||
+		s.IsKodiMovies.Load() ||
+		s.IsKodiShows.Load()
 }

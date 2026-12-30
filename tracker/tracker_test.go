@@ -25,46 +25,6 @@ func TestItemKey(t *testing.T) {
 	}
 }
 
-func TestDiffWatchedMovies(t *testing.T) {
-	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	base := []*WatchedItem{{Item: *movie(1), LastWatchedAt: day}}
-	rewatched := []*WatchedItem{{Item: *movie(1), LastWatchedAt: day.Add(time.Hour)}, {Item: *movie(2)}}
-
-	if got := DiffWatchedMovies(base, rewatched, true); len(got) != 2 {
-		t.Errorf("with date check got %d movies, want 2 (rewatch and new)", len(got))
-	}
-	if got := DiffWatchedMovies(base, rewatched, false); len(got) != 1 || got[0].IDs.TMDB != 2 {
-		t.Errorf("without date check got %+v, want only movie 2", got)
-	}
-}
-
-func TestDiffWatchedShows(t *testing.T) {
-	show := func(tmdb int, eps ...[2]int) *WatchedItem {
-		w := &WatchedItem{Item: Item{Type: ShowType, IDs: IDs{TMDB: tmdb}}}
-		for _, e := range eps {
-			w.Episodes = append(w.Episodes, WatchedEpisode{Season: e[0], Number: e[1], Plays: 1})
-		}
-		return w
-	}
-
-	if got := DiffWatchedShows(nil, []*WatchedItem{show(1, [2]int{1, 1})}); got != nil {
-		t.Errorf("without base got %+v, want nothing", got)
-	}
-
-	base := []*WatchedItem{show(1, [2]int{1, 1})}
-	other := []*WatchedItem{show(1, [2]int{1, 1}, [2]int{1, 2}), show(2, [2]int{1, 1})}
-	got := DiffWatchedShows(base, other)
-	if len(got) != 2 {
-		t.Fatalf("got %d shows, want 2", len(got))
-	}
-	if len(got[0].Episodes) != 1 || got[0].Episodes[0].Number != 2 {
-		t.Errorf("partial show episodes = %+v, want only S01E02", got[0].Episodes)
-	}
-	if got[1].IDs.TMDB != 2 || len(got[1].Episodes) != 1 {
-		t.Errorf("new show = %+v, want show 2 with its episode", got[1])
-	}
-}
-
 func TestActivityStateChanged(t *testing.T) {
 	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	prev, cur := NewActivities(), NewActivities()

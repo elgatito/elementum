@@ -27,6 +27,7 @@ import (
 	"github.com/elgatito/elementum/broadcast"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
+	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/library/playcount"
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/opensubtitles"
@@ -1203,30 +1204,29 @@ func (btp *Player) UpdateWatched() {
 	SetWatchedFile(btp.chosenFile.Path, btp.chosenFile.Size, btp.IsWatched())
 
 	if btp.IsWatched() {
-		var watched *tracker.WatchedItem
+		var watched *tracker.Item
 
 		// TODO: Make use of Playcount, possibly increment when Watched, use old value if in progress
 		if btp.p.ContentType == movieType {
-			watched = &tracker.WatchedItem{Item: tracker.Item{Type: tracker.MovieType, IDs: tracker.IDs{TMDB: btp.p.TMDBId}}}
+			watched = &tracker.Item{Type: tracker.MovieType, IDs: tracker.IDs{TMDB: btp.p.TMDBId}}
 			if btp.p.KodiID != 0 && btp.xbmcHost != nil {
 				btp.xbmcHost.SetMovieWatched(btp.p.KodiID, 1, 0, 0)
 			}
 		} else if btp.p.ContentType == episodeType {
-			watched = &tracker.WatchedItem{Item: tracker.Item{
+			watched = &tracker.Item{
 				Type:        tracker.EpisodeType,
 				IDs:         tracker.IDs{TMDB: btp.p.ShowID},
 				Season:      btp.p.Season,
 				Episode:     btp.p.Episode,
 				EpisodeTMDB: btp.p.TMDBId,
-			}}
+			}
 			if btp.p.KodiID != 0 && btp.xbmcHost != nil {
 				btp.xbmcHost.SetEpisodeWatched(btp.p.KodiID, 1, 0, 0)
 			}
 		}
 
-		if watched != nil && !btp.p.TraktScrobbled {
-			log.Debugf("Setting tracker watched for: %#v", watched)
-			go tracker.SetWatched([]*tracker.WatchedItem{watched}, true)
+		if watched != nil {
+			go library.Played(*watched, btp.p.TraktScrobbled)
 		}
 	} else if btp.p.WatchedTime > 180 {
 		if btp.p.Resume != nil {

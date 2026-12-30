@@ -2,12 +2,10 @@ package api
 
 import (
 	"encoding/base64"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/elgatito/elementum/bittorrent"
-	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/exit"
 	"github.com/elgatito/elementum/library"
@@ -17,6 +15,19 @@ import (
 )
 
 var seekCatched = false
+
+// kodiMediaType returns the library type of an item in a notification of Kodi, -1 for other items.
+func kodiMediaType(itemType string) int {
+	switch itemType {
+	case movieType:
+		return library.MovieType
+	case "tvshow":
+		return library.ShowType
+	case episodeType:
+		return library.EpisodeType
+	}
+	return -1
+}
 
 // Notification serves callbacks from Kodi
 func Notification(s *bittorrent.Service) gin.HandlerFunc {
@@ -208,8 +219,9 @@ func Notification(s *bittorrent.Service) gin.HandlerFunc {
 					ID   int    `json:"id"`
 					Type string `json:"type"`
 				} `json:"item"`
-				Added     bool `json:"added"`
-				Playcount int  `json:"playcount"`
+				Added       bool `json:"added"`
+				Playcount   int  `json:"playcount"`
+				Transaction bool `json:"transaction"` // set during a scan
 			}
 			request.Playcount = -1
 			if err := json.Unmarshal(jsonData, &request); err != nil {
@@ -218,19 +230,23 @@ func Notification(s *bittorrent.Service) gin.HandlerFunc {
 			}
 
 			go func() {
+				mediaType := kodiMediaType(request.Item.Type)
 				if request.Added {
-					library.MarkKodiUpdated()
+					library.ForgetKodi(mediaType, request.Item.ID)
 					library.MarkKodiAdded()
-				}
-				if request.Playcount != -1 {
-					library.MarkKodiUpdated()
+					if !request.Transaction {
+						// Kodi refreshed an item, which gave it a new ID. There is no end of a scan to wait for.
+						library.PlanKodiItemsUpdate(mediaType)
+					}
+				} else if request.Playcount != -1 && library.IsKodiWatchedKnown(mediaType, request.Item.ID, request.Playcount) {
+					// Elementum set it, so there is nothing to read
+					return
 				}
 
-				if request.Item.Type == movieType {
+				switch mediaType {
+				case library.MovieType:
 					library.RefreshMovie(request.Item.ID, library.ActionUpdate)
-				} else if request.Item.Type == showType {
-					library.RefreshShow(request.Item.ID, library.ActionUpdate)
-				} else if request.Item.Type == episodeType {
+				case library.EpisodeType:
 					library.RefreshEpisode(request.Item.ID, library.ActionUpdate)
 				}
 			}()
@@ -248,30 +264,19 @@ func Notification(s *bittorrent.Service) gin.HandlerFunc {
 			}
 
 			go func() {
-				if item.Type == movieType {
-					if !item.Transaction {
-						library.PlanKodiRemoval(item.ID, library.MovieType)
-					}
+				mediaType := kodiMediaType(item.Type)
+				if !item.Transaction && mediaType == library.MovieType {
+					library.PlanKodiRemoval(item.ID, mediaType)
+				}
+				library.ForgetKodi(mediaType, item.ID)
+
+				switch mediaType {
+				case library.MovieType:
 					library.RefreshMovie(item.ID, library.ActionSafeDelete)
-
-					// Remove local playcount history to allow re-setting watched status
-					cacheStore := cache.NewDBStore()
-					cacheStore.Delete(fmt.Sprintf(cache.LibraryWatchedPlaycountKey, "movies"))
-				} else if item.Type == showType {
-					if !item.Transaction {
-						library.PlanKodiRemoval(item.ID, library.ShowType)
-					}
+				case library.ShowType:
 					library.RefreshShow(item.ID, library.ActionSafeDelete)
-
-					// Remove local playcount history to allow re-setting watched status
-					cacheStore := cache.NewDBStore()
-					cacheStore.Delete(fmt.Sprintf(cache.LibraryWatchedPlaycountKey, "shows"))
-				} else if item.Type == episodeType {
+				case library.EpisodeType:
 					library.RefreshEpisode(item.ID, library.ActionSafeDelete)
-
-					// Remove local playcount history to allow re-setting watched status
-					cacheStore := cache.NewDBStore()
-					cacheStore.Delete(fmt.Sprintf(cache.LibraryWatchedPlaycountKey, "shows"))
 				}
 			}()
 

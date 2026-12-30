@@ -66,8 +66,8 @@ func TestCheckKodiScan(t *testing.T) {
 		l.Pending = uid.Status{}
 		MarkKodiRefresh()
 		checkKodiScan()
-		if l.Running.IsKodi != c.want || l.Pending.IsOverall == c.want {
-			t.Errorf("%s: running %v, refresh planned %v; want running %v", name, l.Running.IsKodi, l.Pending.IsOverall, c.want)
+		if l.Running.IsKodi.Load() != c.want || l.Pending.IsOverall.Load() == c.want {
+			t.Errorf("%s: running %v, refresh planned %v; want running %v", name, l.Running.IsKodi.Load(), l.Pending.IsOverall.Load(), c.want)
 		}
 	}
 }
@@ -93,8 +93,8 @@ func TestRefreshKodiRetries(t *testing.T) {
 		xbmc.XBMCJSONRPCPort = c.port
 		PlanKodiUpdate()
 		RefreshKodi()
-		if got := kodiScanRetry != nil; got != c.want || l.Running.IsKodi {
-			t.Errorf("port %s: retry planned %v, want %v; running %v", c.port, got, c.want, l.Running.IsKodi)
+		if got := kodiScanRetry != nil; got != c.want || l.Running.IsKodi.Load() {
+			t.Errorf("port %s: retry planned %v, want %v; running %v", c.port, got, c.want, l.Running.IsKodi.Load())
 		}
 	}
 }

@@ -422,27 +422,6 @@ func (h *XBMCHost) SetMoviePlaycount(movieID int, playcount int) (ret string) {
 	return
 }
 
-// SetShowWatched ...
-func (h *XBMCHost) SetShowWatched(showID int, playcount int) (ret string) {
-	params := map[string]any{
-		"tvshowid":  showID,
-		"playcount": playcount,
-	}
-	h.executeJSONRPCO("VideoLibrary.SetTVShowDetails", &ret, params)
-	return
-}
-
-// SetShowWatchedWithDate ...
-func (h *XBMCHost) SetShowWatchedWithDate(showID int, playcount int, dt time.Time) (ret string) {
-	params := map[string]any{
-		"tvshowid":   showID,
-		"playcount":  playcount,
-		"lastplayed": dt.Format("2006-01-02 15:04:05"),
-	}
-	h.executeJSONRPCO("VideoLibrary.SetTVShowDetails", &ret, params)
-	return
-}
-
 // SetEpisodeWatched ...
 func (h *XBMCHost) SetEpisodeWatched(episodeID int, playcount int, position int, total int) (ret string) {
 	params := map[string]any{
@@ -509,16 +488,6 @@ func (h *XBMCHost) SetEpisodePlaycount(episodeID int, playcount int) (ret string
 		"lastplayed": time.Now().Format("2006-01-02 15:04:05"),
 	}
 	h.executeJSONRPCO("VideoLibrary.SetEpisodeDetails", &ret, params)
-	return
-}
-
-// SetSeasonWatched marks season as watched in Kodi library
-func (h *XBMCHost) SetSeasonWatched(seasonID int, playcount int) (ret string) {
-	params := map[string]any{
-		"seasonid":  seasonID,
-		"playcount": playcount,
-	}
-	h.executeJSONRPCO("VideoLibrary.SetSeasonDetails", &ret, params)
 	return
 }
 

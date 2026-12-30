@@ -94,12 +94,10 @@ const (
 
 	LibraryStateKey               = LibraryKey + "State.%s"
 	LibraryStateExpire            = 30 * 24 * time.Hour
-	LibraryWatchedPlaycountKey    = LibraryKey + "WatchedLastPlaycount.%s"
-	LibraryWatchedPlaycountExpire = 30 * 24 * time.Hour
+	LibraryKodiWatchedKey         = LibraryKey + "KodiWatched"
+	LibraryKodiWatchedExpire      = 30 * 24 * time.Hour
 	LibraryShowsLastUpdatesKey    = LibraryKey + "showsLastUpdates"
 	LibraryShowsLastUpdatesExpire = 7 * 24 * time.Hour
 	LibraryResolveFileKey         = LibraryKey + "Resolve_File_%s"
 	LibraryResolveFileExpire      = 60 * 24 * time.Hour
-	LibrarySyncPlaycountKey       = LibraryKey + "SyncLastPlaycount.%s"
-	LibrarySyncPlaycountExpire    = 30 * 24 * time.Hour
 )

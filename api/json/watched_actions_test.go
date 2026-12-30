@@ -249,7 +249,7 @@ func TestLegacyWatchedKodiSetterAndFallback(t *testing.T) {
 	}{
 		{"season", "ToggleWatched", false},
 		{"episode", "ToggleWatched", false},
-		{"season", "VideoLibrary.SetSeasonDetails", true},
+		{"season", "VideoLibrary.SetEpisodeDetails", true}, // Kodi has no play count of a season to set
 		{"episode", "VideoLibrary.SetEpisodeDetails", true},
 	} {
 		t.Run(tc.method, func(t *testing.T) {

@@ -129,6 +129,10 @@ var (
 // InitDB ...
 func InitDB() {
 	cacheStore = cache.NewDBStore()
+
+	states.mu.Lock()
+	defer states.mu.Unlock()
+	states.load()
 }
 
 // Init makes preparations on program start
@@ -239,19 +243,19 @@ func InitKodi() {
 		case <-watcherTicker.C:
 			if !initialized || l.Running.IsAny() {
 				continue
-			} else if l.Pending.IsKodi {
+			} else if l.Pending.IsKodi.Load() {
 				go RefreshKodi()
-			} else if l.Pending.IsTracker {
+			} else if l.Pending.IsTracker.Load() {
 				go RefreshTracker()
-			} else if l.Pending.IsMovies {
+			} else if l.Pending.IsMovies.Load() {
 				go RefreshMovies()
-			} else if l.Pending.IsShows {
+			} else if l.Pending.IsShows.Load() {
 				go RefreshShows()
-			} else if l.Pending.IsEpisodes {
+			} else if l.Pending.IsEpisodes.Load() {
 				go RefreshEpisodes()
-			} else if l.Pending.IsKodiShows {
+			} else if l.Pending.IsKodiShows.Load() {
 				go updateLibraryShows(xbmcHost)
-			} else if l.Pending.IsOverall {
+			} else if l.Pending.IsOverall.Load() {
 				go Refresh()
 			}
 		case <-updateTicker.C:
@@ -305,20 +309,20 @@ func ShowsLibraryPath() string {
 func updateLibraryShows(xbmcHost *xbmc.XBMCHost) error {
 	l := uid.Get()
 	if !config.Get().LibraryEnabled || config.Get().LibraryReadOnly {
-		l.Pending.IsKodiShows = false
-		l.Running.IsKodiShows = false
+		l.Pending.IsKodiShows.Store(false)
+		l.Running.IsKodiShows.Store(false)
 		return nil
 	} else if !config.Get().LibrarySyncEnabled || (!config.Get().LibrarySyncPlaybackEnabled && xbmcHost != nil && xbmcHost.PlayerIsPlaying()) {
 		return nil
-	} else if l.Running.IsKodiShows || l.Running.IsKodi {
+	} else if l.Running.IsKodiShows.Load() || l.Running.IsKodi.Load() {
 		return nil
 	}
 
-	l.Pending.IsKodiShows = false
-	l.Running.IsKodiShows = true
+	l.Pending.IsKodiShows.Store(false)
+	l.Running.IsKodiShows.Store(true)
 
 	defer func() {
-		l.Running.IsKodiShows = false
+		l.Running.IsKodiShows.Store(false)
 	}()
 
 	if err := checkShowsPath(); err != nil {

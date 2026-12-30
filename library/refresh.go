@@ -43,8 +43,8 @@ const (
 // RefreshOnScan is launched when scan is finished
 func RefreshOnScan() error {
 	l := uid.Get()
-	l.Pending.IsOverall = true
-	l.Running.IsKodi = false
+	l.Pending.IsOverall.Store(true)
+	l.Running.IsKodi.Store(false)
 
 	return nil
 }
@@ -52,16 +52,16 @@ func RefreshOnScan() error {
 // RefreshKodi runs Kodi library refresh
 func RefreshKodi() error {
 	l := uid.Get()
-	if l.Running.IsKodi {
+	if l.Running.IsKodi.Load() {
 		return nil
 	}
 
-	l.Running.IsKodi = true
-	l.Pending.IsKodi = false
+	l.Running.IsKodi.Store(true)
+	l.Pending.IsKodi.Store(false)
 	if xbmcHost, err := xbmc.GetLocalXBMCHost(); xbmcHost != nil && err == nil {
 		scanKodi(xbmcHost)
 	}
-	l.Running.IsKodi = false
+	l.Running.IsKodi.Store(false)
 
 	return nil
 }
@@ -81,7 +81,7 @@ func scanKodi(xbmcHost *xbmc.XBMCHost) {
 // checkKodiScan ends a Kodi scan which Kodi itself does not run anymore. The notification of its end is lost
 // if Kodi is closed during the scan or the network fails, and all library updates wait for it.
 func checkKodiScan() {
-	if !uid.Get().Running.IsKodi {
+	if !uid.Get().Running.IsKodi.Load() {
 		return
 	}
 	xbmcHost, _ := xbmc.GetLocalXBMCHost()
@@ -89,7 +89,7 @@ func checkKodiScan() {
 		return
 	}
 	// No answer does not mean there is no scan
-	if scanning, ok := xbmcHost.InfoBooleans(kodiScanning)[kodiScanning]; ok && !scanning && uid.Get().Running.IsKodi {
+	if scanning, ok := xbmcHost.InfoBooleans(kodiScanning)[kodiScanning]; ok && !scanning && uid.Get().Running.IsKodi.Load() {
 		log.Warning("Kodi is not scanning its library, but did not notify about the end of the scan")
 		RefreshOnScan()
 	}
@@ -98,14 +98,14 @@ func checkKodiScan() {
 // Refresh is updating library from Kodi
 func Refresh() error {
 	l := uid.Get()
-	if l.Running.IsTracker || !config.Get().LibraryEnabled {
+	if l.Running.IsTracker.Load() || !config.Get().LibraryEnabled {
 		return nil
 	}
 
-	l.Pending.IsOverall = false
-	l.Running.IsOverall = true
+	l.Pending.IsOverall.Store(false)
+	l.Running.IsOverall.Store(true)
 	defer func() {
-		l.Running.IsOverall = false
+		l.Running.IsOverall.Store(false)
 		util.FreeMemoryGC()
 	}()
 
@@ -133,17 +133,17 @@ func RefreshMovies() error {
 	}
 
 	l := uid.Get()
-	if l.Running.IsMovies || l.Running.IsKodi || !config.Get().LibraryEnabled || !config.Get().LibrarySyncEnabled || (!config.Get().LibrarySyncPlaybackEnabled && xbmcHost.PlayerIsPlaying()) {
+	if l.Running.IsMovies.Load() || l.Running.IsKodi.Load() || !config.Get().LibraryEnabled || !config.Get().LibrarySyncEnabled || (!config.Get().LibrarySyncPlaybackEnabled && xbmcHost.PlayerIsPlaying()) {
 		return nil
 	}
 
-	l.Pending.IsMovies = false
-	l.Running.IsMovies = true
+	l.Pending.IsMovies.Store(false)
+	l.Running.IsMovies.Store(true)
 
 	defer func() {
 		RefreshUIDs()
 		l.Store()
-		l.Running.IsMovies = false
+		l.Running.IsMovies.Store(false)
 	}()
 
 	started := time.Now()
@@ -151,6 +151,7 @@ func RefreshMovies() error {
 	if err != nil {
 		return err
 	} else if movies != nil && movies.Limits != nil && movies.Limits.Total == 0 {
+		states.keepKodi(MovieType, nil)
 		return nil
 	} else if movies == nil || movies.Movies == nil {
 		return errors.New("Could not fetch Movies from Kodi")
@@ -193,6 +194,9 @@ func RefreshMovies() error {
 	l.Movies = items
 	mu.Unlock()
 
+	videos := kodiMovies()
+	states.keepKodi(MovieType, videos)
+	syncKodiWatched(xbmcHost, videos, started)
 	return nil
 }
 
@@ -204,21 +208,21 @@ func RefreshShows() error {
 	}
 
 	l := uid.Get()
-	if l.Running.IsShows ||
-		l.Running.IsKodi ||
+	if l.Running.IsShows.Load() ||
+		l.Running.IsKodi.Load() ||
 		!config.Get().LibraryEnabled ||
 		!config.Get().LibrarySyncEnabled ||
 		(!config.Get().LibrarySyncPlaybackEnabled && xbmcHost.PlayerIsPlaying()) {
 		return nil
 	}
 
-	l.Pending.IsShows = false
-	l.Running.IsShows = true
+	l.Pending.IsShows.Store(false)
+	l.Running.IsShows.Store(true)
 
 	defer func() {
 		RefreshUIDs()
 		l.Store()
-		l.Running.IsShows = false
+		l.Running.IsShows.Store(false)
 	}()
 
 	started := time.Now()
@@ -226,6 +230,7 @@ func RefreshShows() error {
 	if err != nil {
 		return err
 	} else if shows != nil && shows.Limits != nil && shows.Limits.Total == 0 {
+		states.keepKodi(EpisodeType, nil)
 		return nil
 	} else if shows == nil || shows.Shows == nil {
 		return errors.New("Could not fetch Shows from Kodi")
@@ -270,8 +275,9 @@ func RefreshShows() error {
 	for _, s := range items {
 		ids = append(ids, s.ID)
 	}
-	if err := refreshEpisodes(ids); err != nil {
-		log.Debugf("RefreshEpisodes got an error: %v", err)
+	errEpisodes := refreshEpisodes(ids)
+	if errEpisodes != nil {
+		log.Debugf("RefreshEpisodes got an error: %v", errEpisodes)
 	}
 
 	mu.Lock()
@@ -313,6 +319,11 @@ func RefreshShows() error {
 	}
 	mu.Unlock()
 
+	if errEpisodes == nil {
+		videos := kodiEpisodes()
+		states.keepKodi(EpisodeType, videos)
+		syncKodiWatched(xbmcHost, videos, started)
+	}
 	return nil
 }
 
@@ -377,14 +388,20 @@ func RefreshSeasons() error {
 
 // RefreshEpisodes updates the episodes of the shows planned with PlanShowUpdate
 func RefreshEpisodes() error {
-	uid.Get().Pending.IsEpisodes = false
+	uid.Get().Pending.IsEpisodes.Store(false)
 	shows := takePendingShows()
 	if len(shows) == 0 {
 		return nil
 	}
 	defer RefreshUIDs()
 
-	return refreshEpisodes(shows)
+	started := time.Now()
+	if err := refreshEpisodes(shows); err != nil {
+		return err
+	}
+	xbmcHost, _ := xbmc.GetLocalXBMCHost()
+	syncKodiWatched(xbmcHost, kodiEpisodes(shows...), started)
+	return nil
 }
 
 func takePendingShows() []int {
@@ -399,10 +416,10 @@ func takePendingShows() []int {
 // refreshEpisodes updates the episodes of shows, which are their Kodi IDs
 func refreshEpisodes(shows []int) error {
 	l := uid.Get()
-	l.Running.IsEpisodes = true
+	l.Running.IsEpisodes.Store(true)
 
 	defer func() {
-		l.Running.IsEpisodes = false
+		l.Running.IsEpisodes.Store(false)
 	}()
 
 	xbmcHost, err := xbmc.GetLocalXBMCHost()
@@ -473,7 +490,7 @@ func without[T any](items []*T, drop func(*T) bool) []*T {
 
 // RefreshMovie ...
 func RefreshMovie(kodiID, action int) {
-	uids := uid.GetUIDsFromKodi(kodiID)
+	uids := uid.GetUIDsFromKodi(kodiID, MovieType)
 	if uids == nil || uids.TMDB == 0 {
 		return
 	}
@@ -501,7 +518,7 @@ func RefreshMovie(kodiID, action int) {
 
 // RefreshShow ...
 func RefreshShow(kodiID, action int) {
-	uids := uid.GetUIDsFromKodi(kodiID)
+	uids := uid.GetUIDsFromKodi(kodiID, ShowType)
 	if uids == nil || uids.TMDB == 0 {
 		return
 	}
@@ -563,13 +580,17 @@ func RefreshUIDs() error {
 // RefreshUIDsRunner completes RefreshUIDs target
 func RefreshUIDsRunner(force bool) error {
 	l := uid.Get()
-	if !force && (l.Running.IsTracker || l.Running.IsKodi) {
+	if !force && (l.Running.IsTracker.Load() || l.Running.IsKodi.Load()) {
 		return nil
 	}
 
 	defer perf.ScopeTimer()()
 
 	now := time.Now()
+
+	states.mu.Lock()
+	defer states.mu.Unlock()
+	states.load()
 
 	mu := l.GetMutex(uid.UIDsMutex)
 	mu.Lock()
@@ -613,6 +634,15 @@ func RefreshUIDsRunner(force bool) error {
 		}
 	}
 	mu.Unlock()
+
+	// The states of seasons and shows are of the tracker and Kodi, and can be older than those of their episodes
+	for k, i := range states.items {
+		playcount.Watched[playcount.Key(k.mediaType, k.ids()...)] = playcount.WatchedState(i.Watched)
+		if k.mediaType == EpisodeType && !i.Watched && k.season > 0 {
+			playcount.Watched[playcount.Key(SeasonType, k.id, k.season)] = false
+			playcount.Watched[playcount.Key(ShowType, k.id)] = false
+		}
+	}
 
 	log.Debugf("UIDs refresh finished in %s", time.Since(now))
 	return nil
@@ -837,14 +867,14 @@ func findTMDBIDs(entityType uid.MediaItemType, source string, id string) int {
 // RefreshLocal checks media directory to save up-to-date strm library
 func RefreshLocal() error {
 	l := uid.Get()
-	if l.Running.IsOverall {
+	if l.Running.IsOverall.Load() {
 		return nil
 	}
 
-	l.Pending.IsOverall = false
-	l.Running.IsOverall = true
+	l.Pending.IsOverall.Store(false)
+	l.Running.IsOverall.Store(true)
 	defer func() {
-		l.Running.IsOverall = false
+		l.Running.IsOverall.Store(false)
 		util.FreeMemoryGC()
 	}()
 
@@ -963,37 +993,42 @@ func searchStrm(dir string) []string {
 
 // MarkKodiRefresh ...
 func MarkKodiRefresh() {
-	uid.Get().Running.IsKodi = true
-}
-
-// MarkKodiUpdated ...
-func MarkKodiUpdated() {
-	isKodiUpdated = true
+	uid.Get().Running.IsKodi.Store(true)
 }
 
 // MarkKodiAdded ...
 func MarkKodiAdded() {
-	isKodiAdded = true
+	isKodiAdded.Store(true)
 }
 
 // PlanOverallUpdate ...
 func PlanOverallUpdate() {
-	uid.Get().Pending.IsOverall = true
+	uid.Get().Pending.IsOverall.Store(true)
 }
 
 // PlanKodiUpdate ...
 func PlanKodiUpdate() {
-	uid.Get().Pending.IsKodi = true
+	uid.Get().Pending.IsKodi.Store(true)
 }
 
 // PlanTrackerUpdate ...
 func PlanTrackerUpdate() {
-	uid.Get().Pending.IsTracker = true
+	uid.Get().Pending.IsTracker.Store(true)
 }
 
 // PlanMoviesUpdate ...
 func PlanMoviesUpdate() {
-	uid.Get().Pending.IsMovies = true
+	uid.Get().Pending.IsMovies.Store(true)
+}
+
+// PlanKodiItemsUpdate plans to read all movies, or all shows with their episodes, from Kodi
+func PlanKodiItemsUpdate(mediaType int) {
+	switch mediaType {
+	case MovieType:
+		PlanMoviesUpdate()
+	case ShowType, EpisodeType:
+		uid.Get().Pending.IsShows.Store(true)
+	}
 }
 
 // PlanShowUpdate ...
@@ -1001,10 +1036,10 @@ func PlanShowUpdate(showID int) {
 	lock.Lock()
 	pendingShows[showID] = true
 	lock.Unlock()
-	uid.Get().Pending.IsEpisodes = true
+	uid.Get().Pending.IsEpisodes.Store(true)
 }
 
 // PlanKodiShowsUpdate ...
 func PlanKodiShowsUpdate() {
-	uid.Get().Pending.IsKodiShows = true
+	uid.Get().Pending.IsKodiShows.Store(true)
 }
