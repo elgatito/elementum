@@ -66,7 +66,7 @@ func (p *Provider) refreshURL() {
 	// the address may have just been typed in settings, before the daemon reloaded them
 	if xbmcHost, _ := xbmc.GetLocalXBMCHost(); xbmcHost != nil {
 		if u := strings.TrimSpace(xbmcHost.GetSettingString("scrob_url")); u != "" {
-			config.Get().ScrobURL = u
+			config.Update(func(c *config.Configuration) { c.ScrobURL = u })
 		}
 	}
 }

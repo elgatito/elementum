@@ -567,7 +567,7 @@ func (s *Service) configure() {
 
 		if config.Get().MemorySize < needSize {
 			log.Noticef("Raising memory size (%d) to fit all the buffer (%d)", config.Get().MemorySize, needSize)
-			config.Get().MemorySize = needSize
+			config.Update(func(c *config.Configuration) { c.MemorySize = needSize })
 		}
 
 		// Set Memory storage specific settings

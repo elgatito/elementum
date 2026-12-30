@@ -1001,17 +1001,22 @@ var trackerContainers = map[string][2]uid.ContainerType{
 	"":           {uid.UserlistedMoviesContainer, uid.UserlistedShowsContainer},
 }
 
-// fetchTrackerList reads one list of the active tracker with the label and container it syncs into.
-func fetchTrackerList(listID string, t tracker.MediaType, isUpdateNeeded bool) (previous, current []*tracker.Item, label string, addEnabled bool, container uid.ContainerType, err error) {
+// SyncList syncs a list of movies or shows of the active tracker into the library.
+func SyncList(listID string, t tracker.MediaType, updating, isUpdateNeeded bool) error {
+	started := time.Now()
+	defer func() {
+		log.Debugf("Tracker sync of list %s (%s) finished in %s", listID, ItemTypes[t], time.Since(started))
+	}()
+
 	p := tracker.Active()
 	if p == nil {
-		return nil, nil, "", false, 0, tracker.ErrNotAuthorized
+		return tracker.ErrNotAuthorized
 	}
 
 	kind, containers := tracker.KindList, trackerContainers[""]
 	// Empty selection means all lists are synced
 	ids := config.Get().TraktSyncUserlistsIDs
-	label, addEnabled = "LOCALIZE[30263]", config.Get().TraktSyncUserlists && (ids == "" || slices.Contains(strings.Split(ids, ","), listID))
+	label, addEnabled := "LOCALIZE[30263]", config.Get().TraktSyncUserlists && (ids == "" || slices.Contains(strings.Split(ids, ","), listID))
 	switch listID {
 	case "watchlist":
 		kind, containers = tracker.KindWatchlist, trackerContainers[listID]
@@ -1021,166 +1026,111 @@ func fetchTrackerList(listID string, t tracker.MediaType, isUpdateNeeded bool) (
 		label, addEnabled = "LOCALIZE[30257]", config.Get().TraktSyncCollections
 	}
 
-	container = containers[1]
-	if t == tracker.MovieType {
-		container = containers[0]
+	container, checkPath, add, removeBack := containers[0], checkMoviesPath, SyncMoviesListAdded, syncMoviesRemovedBack
+	removeEnabled := config.Get().TraktSyncRemovedMoviesBack
+	if t != tracker.MovieType {
+		container, checkPath, add, removeBack = containers[1], checkShowsPath, SyncShowsListAdded, syncShowsRemovedBack
+		// Trackers remove a whole show from the watchlist once any episode is watched
+		removeEnabled = config.Get().TraktSyncRemovedShowsBack && kind != tracker.KindWatchlist
 	}
 
-	previous, current, err = tracker.FetchList(p, kind, listID, t, isUpdateNeeded)
-	return
-}
-
-// SyncMoviesList syncs a movie list of the active tracker into the library
-func SyncMoviesList(listID string, updating bool, isUpdateNeeded bool) (err error) {
-	started := time.Now()
-	defer func() {
-		log.Debugf("Tracker sync movies %s finished in %s", listID, time.Since(started))
-	}()
-
-	var addedMovies []*tracker.Item
-	var removedMovies []*tracker.Item
-
-	previous, current, label, addEnabled, container, err := fetchTrackerList(listID, tracker.MovieType, isUpdateNeeded)
+	previous, current, err := tracker.FetchList(p, kind, listID, t, isUpdateNeeded)
 	if err == tracker.ErrUnsupported {
 		return nil
 	} else if err != nil {
 		// Never diff against a failed fetch, it would remove everything from the library
 		return err
 	}
-	removeEnabled := config.Get().TraktSyncRemovedMoviesBack
 	ItemsToUID(container, current)
 
-	if err = checkMoviesPath(); err != nil || config.Get().LibraryReadOnly {
-		return
+	if err := checkPath(); err != nil || config.Get().LibraryReadOnly {
+		return err
 	}
 
-	// For first run we will try to write all movies, not only the delta
-	if !IsTrackerInitialized {
-		addedMovies = current
-	} else {
-		addedMovies = DiffTrackerItems(previous, current, IsTrackerInitialized)
-		removedMovies = DiffTrackerItems(current, previous, IsTrackerInitialized)
+	// For first run we will try to write all items, not only the delta
+	added, removed := current, []*tracker.Item(nil)
+	if IsTrackerInitialized {
+		added = DiffTrackerItems(previous, current)
+		removed = DiffTrackerItems(current, previous)
 	}
 
-	// Syncing movies added to tracker source
-	if addEnabled && len(addedMovies) > 0 {
-		if err = SyncMoviesListAdded(addedMovies, updating, isUpdateNeeded, label, listID); err != nil {
-			log.Warningf("Could not sync added movies: %s", err)
+	done := current
+	if addEnabled && len(added) > 0 {
+		failed, err := add(added, updating, isUpdateNeeded, label, listID)
+		if err != nil {
+			log.Warningf("Could not sync items added to list %s (%s): %s", listID, ItemTypes[t], err)
+			failed = added
 		}
+		done = without(current, func(i *tracker.Item) bool { return slices.Contains(failed, i) })
 	}
 
-	// Sync back removed Movies, meaning removing them from Kodi library.
-	if removeEnabled && len(removedMovies) > 0 {
-		if err := syncMoviesRemovedBack(removedMovies); err != nil {
-			log.Warningf("Could not sync back removed movies: %s", err)
+	// Sync back removed items, meaning removing them from Kodi library.
+	if removeEnabled && len(removed) > 0 {
+		if err := removeBack(removed); err != nil {
+			log.Warningf("Could not sync back items removed from list %s (%s): %s", listID, ItemTypes[t], err)
 		}
-		log.Infof("Movies list (%s) removed %d items", listID, len(removedMovies))
+		log.Infof("List %s (%s) removed %d items", listID, ItemTypes[t], len(removed))
 	}
 
-	return nil
+	return tracker.SaveList(p, kind, listID, t, done)
 }
 
-// SyncMoviesListAdded updates added movies
-func SyncMoviesListAdded(movies []*tracker.Item, updating, isUpdateNeeded bool, label, listID string) (err error) {
+// SyncMoviesListAdded updates added movies and returns those it could not write. It must not change them: their keys
+// are compared with the next answer of the tracker.
+func SyncMoviesListAdded(movies []*tracker.Item, updating, isUpdateNeeded bool, label, listID string) (failed []*tracker.Item, err error) {
 	var movieIDs []int
 	for _, movie := range movies {
 		if movie == nil {
 			continue
 		}
 
-		title := movie.Title
+		id := movie.IDs.TMDB
 		// Try to resolve TMDB id through IMDB id, if provided
-		if movie.IDs.TMDB == 0 && len(movie.IDs.IMDB) > 0 {
-			movie.IDs.TMDB = tmdb.FindID(movie.IDs.IMDB, true)
+		if id == 0 && len(movie.IDs.IMDB) > 0 {
+			id = tmdb.FindID(movie.IDs.IMDB, true)
 		}
 
-		if movie.IDs.TMDB == 0 {
-			log.Warningf("Missing TMDB ID for %s", title)
+		if id == 0 {
+			log.Warningf("Missing TMDB ID for %s", movie.Title)
+			failed = append(failed, movie)
 			continue
 		}
 
-		tmdbID := strconv.Itoa(movie.IDs.TMDB)
+		tmdbID := strconv.Itoa(id)
 
 		if uid.IsDuplicateMovie(tmdbID) {
 			continue
 		}
 
-		if _, err := writeMovieStrm(tmdbID, false); err != nil {
+		if _, err := writeMovieStrm(tmdbID, false); err == ErrVideoRemoved {
+			continue
+		} else if err != nil {
+			log.Warningf("Could not write movie %s: %s", movie.Title, err)
+			failed = append(failed, movie)
 			continue
 		}
 
-		movieIDs = append(movieIDs, movie.IDs.TMDB)
+		movieIDs = append(movieIDs, id)
 	}
 
 	if err := updateBatchDBItem(movieIDs, StateActive, MovieType, 0); err != nil {
-		return err
+		return nil, err
 	}
 
 	if !updating && len(movieIDs) > 0 {
-		log.Infof("Movies list (%s) added %d items", listID, len(movies))
+		log.Infof("Movies list (%s) added %d items", listID, len(movieIDs))
 		requestLibraryScan(fmt.Sprintf("LOCALIZE[30277];;%s", label))
 	}
 
-	return nil
+	return failed, nil
 }
 
 //
 // Shows internals
 //
 
-// SyncShowsList syncs a show list of the active tracker into the library
-func SyncShowsList(listID string, updating bool, isUpdateNeeded bool) (err error) {
-	started := time.Now()
-	defer func() {
-		log.Debugf("Tracker sync shows %s finished in %s", listID, time.Since(started))
-	}()
-
-	var addedShows []*tracker.Item
-	var removedShows []*tracker.Item
-
-	previous, current, label, addEnabled, container, err := fetchTrackerList(listID, tracker.ShowType, isUpdateNeeded)
-	if err == tracker.ErrUnsupported {
-		return nil
-	} else if err != nil {
-		// Never diff against a failed fetch, it would remove everything from the library
-		return err
-	}
-	removeEnabled := config.Get().TraktSyncRemovedShowsBack
-	ItemsToUID(container, current)
-
-	if err = checkShowsPath(); err != nil || config.Get().LibraryReadOnly {
-		return err
-	}
-
-	// For first run we will try to write all shows, not only the delta
-	if !IsTrackerInitialized {
-		addedShows = current
-	} else {
-		addedShows = DiffTrackerItems(previous, current, IsTrackerInitialized)
-		removedShows = DiffTrackerItems(current, previous, IsTrackerInitialized)
-	}
-
-	// Syncing shows added to tracker source
-	if addEnabled && len(addedShows) > 0 {
-		if err = SyncShowsListAdded(addedShows, updating, isUpdateNeeded, label, listID); err != nil {
-			log.Warningf("Could not sync added shows: %s", err)
-		}
-	}
-
-	// Sync back removed Shows, meaning removing them from Kodi library.
-	// Ignoring watchlist items, because trackers remove whole show from Watchlist once any episode is watched.
-	if removeEnabled && len(removedShows) > 0 && listID != "watchlist" {
-		if err := syncShowsRemovedBack(removedShows); err != nil {
-			log.Warningf("Could not sync back removed shows: %s", err)
-		}
-		log.Infof("Shows list (%s) removed %d items", listID, len(removedShows))
-	}
-
-	return nil
-}
-
-// SyncShowsListAdded updates added shows
-func SyncShowsListAdded(shows []*tracker.Item, updating, isUpdateNeeded bool, label, listID string) (err error) {
+// SyncShowsListAdded is SyncMoviesListAdded for shows.
+func SyncShowsListAdded(shows []*tracker.Item, updating, isUpdateNeeded bool, label, listID string) (failed []*tracker.Item, err error) {
 	cacheStore := cache.NewDBStore()
 	showsLastUpdates := map[string]time.Time{}
 
@@ -1196,26 +1146,25 @@ func SyncShowsListAdded(shows []*tracker.Item, updating, isUpdateNeeded bool, la
 			continue
 		}
 
-		title := show.Title
+		id := show.IDs.TMDB
 		// Try to resolve TMDB id through IMDB id, if provided
-		if show.IDs.TMDB == 0 {
-			if len(show.IDs.IMDB) > 0 {
-				show.IDs.TMDB = tmdb.FindID(show.IDs.IMDB, false)
-			}
-			if show.IDs.TMDB == 0 && show.IDs.TVDB != 0 {
-				r := tmdb.Find(strconv.Itoa(show.IDs.TVDB), "tvdb_id")
-				if r != nil && len(r.TVResults) > 0 {
-					show.IDs.TMDB = r.TVResults[0].ID
-				}
+		if id == 0 && len(show.IDs.IMDB) > 0 {
+			id = tmdb.FindID(show.IDs.IMDB, false)
+		}
+		if id == 0 && show.IDs.TVDB != 0 {
+			r := tmdb.Find(strconv.Itoa(show.IDs.TVDB), "tvdb_id")
+			if r != nil && len(r.TVResults) > 0 {
+				id = r.TVResults[0].ID
 			}
 		}
 
-		if show.IDs.TMDB == 0 {
-			log.Warningf("Missing TMDB ID for %s", title)
+		if id == 0 {
+			log.Warningf("Missing TMDB ID for %s", show.Title)
+			failed = append(failed, show)
 			continue
 		}
 
-		tmdbID := strconv.Itoa(show.IDs.TMDB)
+		tmdbID := strconv.Itoa(id)
 		if t, ok := showsLastUpdates[show.Key()]; ok && uid.IsDuplicateShow(tmdbID) && t.After(show.UpdatedAt) {
 			continue
 		}
@@ -1225,11 +1174,15 @@ func SyncShowsListAdded(shows []*tracker.Item, updating, isUpdateNeeded bool, la
 			continue
 		}
 
-		if _, err := writeShowStrm(show.IDs.TMDB, false, false); err != nil {
+		if _, err := writeShowStrm(id, false, false); err == ErrVideoRemoved {
+			continue
+		} else if err != nil {
+			log.Warningf("Could not write show %s: %s", show.Title, err)
+			failed = append(failed, show)
 			continue
 		}
 
-		showIDs = append(showIDs, show.IDs.TMDB)
+		showIDs = append(showIDs, id)
 	}
 
 	// Cleanup unused map items
@@ -1246,7 +1199,7 @@ func SyncShowsListAdded(shows []*tracker.Item, updating, isUpdateNeeded bool, la
 	}
 
 	if err := updateBatchDBItem(showIDs, StateActive, ShowType, 0); err != nil {
-		return err
+		return nil, err
 	}
 
 	if !updating && len(showIDs) > 0 {
@@ -1254,12 +1207,11 @@ func SyncShowsListAdded(shows []*tracker.Item, updating, isUpdateNeeded bool, la
 		requestLibraryScan(fmt.Sprintf("LOCALIZE[30277];;%s", label))
 	}
 
-	return nil
+	return failed, nil
 }
 
 // DiffTrackerItems returns items of current missing in previous.
-// Before the first sync it also returns items that are not in the library yet.
-func DiffTrackerItems(previous, current []*tracker.Item, isInitialized bool) []*tracker.Item {
+func DiffTrackerItems(previous, current []*tracker.Item) []*tracker.Item {
 	known := make(map[string]struct{}, len(previous))
 	for _, pr := range previous {
 		if pr != nil {
@@ -1273,12 +1225,7 @@ func DiffTrackerItems(previous, current []*tracker.Item, isInitialized bool) []*
 			continue
 		}
 
-		_, found := known[ce.Key()]
-		inLibrary := uid.IsDuplicateMovieByInt(ce.IDs.TMDB)
-		if ce.Type != tracker.MovieType {
-			inLibrary = uid.IsDuplicateShowByInt(ce.IDs.TMDB)
-		}
-		if !found || (!isInitialized && !inLibrary) {
+		if _, found := known[ce.Key()]; !found {
 			ret = append(ret, ce)
 		}
 	}

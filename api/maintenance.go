@@ -265,7 +265,7 @@ func Notification(s *bittorrent.Service) gin.HandlerFunc {
 
 			go func() {
 				mediaType := kodiMediaType(item.Type)
-				if !item.Transaction && mediaType == library.MovieType {
+				if !item.Transaction && (mediaType == library.MovieType || mediaType == library.ShowType) {
 					library.PlanKodiRemoval(item.ID, mediaType)
 				}
 				library.ForgetKodi(mediaType, item.ID)

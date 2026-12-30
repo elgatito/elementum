@@ -47,11 +47,10 @@ func (p *Provider) AuthStrings() tracker.AuthStrings {
 
 // AuthChanged mirrors the credentials into the Trakt* config fields read by the rest of the package.
 func (p *Provider) AuthChanged(c *config.TrackerCredentials, refresh bool) {
-	cfg := config.Get()
-	cfg.TraktToken, cfg.TraktRefreshToken, cfg.TraktTokenExpiry, cfg.TraktUsername = c.Token, c.RefreshToken, c.TokenExpiry, c.Username
-	if c.Token == "" {
-		cfg.TraktAuthorized = false
-	}
+	config.Update(func(cfg *config.Configuration) {
+		cfg.TraktToken, cfg.TraktRefreshToken, cfg.TraktTokenExpiry, cfg.TraktUsername = c.Token, c.RefreshToken, c.TokenExpiry, c.Username
+		cfg.TraktAuthorized = cfg.TraktAuthorized && c.Token != ""
+	})
 	if refresh {
 		return
 	}

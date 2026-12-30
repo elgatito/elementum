@@ -321,7 +321,9 @@ func GetLastActivities() (ret *UserActivities, err error) {
 		return nil, ErrLocked
 	}
 
-	config.Get().TraktAuthorized = true
+	if !config.Get().TraktAuthorized {
+		config.Update(func(c *config.Configuration) { c.TraktAuthorized = c.TraktToken != "" }) // empty: signed out meanwhile
+	}
 
 	return
 }

@@ -57,7 +57,7 @@ func TestDeviceRefreshKeepsTraktCredentialsAndText(t *testing.T) {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			cfg := config.Get()
 			oldConfig, oldPath := *cfg, config.Args.ConfigPath
-			t.Cleanup(func() { *cfg, config.Args.ConfigPath = oldConfig, oldPath })
+			t.Cleanup(func() { *config.Get(), config.Args.ConfigPath = oldConfig, oldPath })
 			expiry := time.Now().Unix() + 60
 			cfg.TraktToken, cfg.TraktRefreshToken, cfg.TraktUsername, cfg.TraktTokenExpiry = "old", "old-refresh", "old-user", expiry
 			cfg.TraktAuthorized = true
@@ -84,6 +84,7 @@ func TestDeviceRefreshKeepsTraktCredentialsAndText(t *testing.T) {
 				}
 			})
 			err := NewProvider().RefreshToken()
+			cfg = config.Get() // the renewed token is in a new copy
 			b, readErr := os.ReadFile(path)
 			if readErr != nil {
 				t.Fatal(readErr)

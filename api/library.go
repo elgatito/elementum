@@ -12,6 +12,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/library/uid"
+	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
@@ -120,7 +121,7 @@ func AddMoviesList(ctx *gin.Context) {
 		updating = true
 	}
 
-	library.SyncMoviesList(listID, updating, updating)
+	library.SyncList(listID, tracker.MovieType, updating, updating)
 }
 
 // RemoveMovie ...
@@ -224,7 +225,7 @@ func AddShowsList(ctx *gin.Context) {
 		updating = true
 	}
 
-	library.SyncShowsList(listID, updating, updating)
+	library.SyncList(listID, tracker.ShowType, updating, updating)
 }
 
 // RemoveShow ...

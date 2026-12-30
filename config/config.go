@@ -423,11 +423,21 @@ func Get() *Configuration {
 	return config
 }
 
+// Update changes the running configuration. The change is made in a copy that replaces it, as others read it without a
+// lock; a map has to be replaced too.
+func Update(change func(c *Configuration)) {
+	lock.Lock()
+	defer lock.Unlock()
+	c := *config
+	change(&c)
+	config = &c
+}
+
 // Reload ...
 func Reload() (ret *Configuration, err error) {
 	// Avoid running multiple reloads at once.
 	if !isUpdating.CompareAndSwap(false, true) {
-		return config, errors.New("config is already reloading")
+		return Get(), errors.New("config is already reloading")
 	}
 	defer isUpdating.Store(false)
 
@@ -1062,12 +1072,12 @@ func Reload() (ret *Configuration, err error) {
 	setRawSettings(settings, true)
 
 	// Replacing passwords with asterisks
-	configOutput := litter.Sdump(config)
+	configOutput := litter.Sdump(&newConfig)
 	configOutput = maskSecrets(configOutput)
 
 	log.Infof("Using configuration: %s", configOutput)
 
-	return config, nil
+	return &newConfig, nil
 }
 
 // AddonIcon ...

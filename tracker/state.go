@@ -118,24 +118,26 @@ func readList(p Provider, kind ListKind, listID string, t MediaType, refresh boo
 	return nil, ErrUnsupported
 }
 
-// FetchList returns the list as stored by the previous successful fetch and the current one.
-// On error the snapshot is kept, so callers must not diff against a failed fetch.
+// FetchList returns the list as SaveList stored it and the current one.
+// Callers must not diff against a failed fetch.
 func FetchList(p Provider, kind ListKind, listID string, t MediaType, refresh bool) (prev, cur []*Item, err error) {
-	store := cache.NewDBStore()
-	key := cacheKey(p, "snapshot.", kind, ".", listID, ".", int(t))
-	_ = store.Get(key, &prev)
-
+	_ = cache.NewDBStore().Get(snapshotKey(p, kind, listID, t), &prev)
 	cur, err = readList(p, kind, listID, t, refresh)
-
-	if err == nil {
-		_ = store.Set(key, cur, StateExpire)
-	}
 	return
+}
+
+// SaveList stores the items of a list that are dealt with, as the base for the next comparison. The others are new again.
+func SaveList(p Provider, kind ListKind, listID string, t MediaType, items []*Item) error {
+	return cache.NewDBStore().Set(snapshotKey(p, kind, listID, t), items, StateExpire)
+}
+
+func snapshotKey(p Provider, kind ListKind, listID string, t MediaType) string {
+	return cacheKey(p, "snapshot.", kind, ".", listID, ".", int(t))
 }
 
 // ViewItems reads a watchlist, collection or user list for display. It refreshes the list when bucket moved
 // since its last view. When p lacks the kind it returns no items and the activities error, if any.
-// Unlike FetchList it keeps no snapshot, so it never moves the library sync's diff base.
+// It does not touch the snapshot of FetchList, so it never moves the library sync's diff base.
 func ViewItems(p Provider, kind ListKind, listID string, t MediaType, bucket Bucket) (items []*Item, err error) {
 	activities, err := GetActivities(p, fmt.Sprintf("view.%s.%s.%d", kind, listID, t))
 	refresh := err != nil || activities.Changed(bucket)

@@ -3,6 +3,7 @@ package tracker
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,10 +86,12 @@ func Credentials(id string) *config.TrackerCredentials {
 
 func saveCredentials(p Provider, c *config.TrackerCredentials, refresh bool) {
 	id := p.ID()
-	if config.Get().TrackerCredentials == nil {
-		config.Get().TrackerCredentials = map[string]*config.TrackerCredentials{}
-	}
-	config.Get().TrackerCredentials[id] = c
+	config.Update(func(cfg *config.Configuration) {
+		all := map[string]*config.TrackerCredentials{}
+		maps.Copy(all, cfg.TrackerCredentials)
+		all[id] = c
+		cfg.TrackerCredentials = all
+	})
 	config.SetSetting(id+"_token", c.Token)
 	config.SetSetting(id+"_refresh_token", c.RefreshToken)
 	config.SetSetting(id+"_token_expiry", strconv.FormatInt(c.TokenExpiry, 10))

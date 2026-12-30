@@ -29,9 +29,18 @@ var (
 	lastTrackerID   string
 	lastTrackerSync time.Time
 
+	// failedLists could not be read, the next sync reads only them again. Used only by the running sync.
+	failedLists []listOfType
+
 	// trackerAddedItems collects list additions during a tracker sync, so Kodi is rescanned once at the end
 	trackerAddedItems atomic.Bool
 )
+
+// listOfType is the movies or the shows of a list.
+type listOfType struct {
+	id string
+	t  tracker.MediaType
+}
 
 // requestLibraryScan rescans Kodi library according to library_update setting,
 // deferring it to the end of a running tracker sync, which syncs many lists in a row.
@@ -134,7 +143,7 @@ func refreshTracker(force bool) error {
 	isFirstRun := !IsTrackerInitialized
 	isAdded := isKodiAdded.Swap(false)
 	hasMovies, hasEpisodes := states.hasUnsent(MovieType), states.hasUnsent(EpisodeType)
-	if !activities.Any() && !isFirstRun && !isAdded && !hasMovies && !hasEpisodes {
+	if !activities.Any() && !isFirstRun && !isAdded && !hasMovies && !hasEpisodes && len(failedLists) == 0 {
 		log.Debugf("Skipping %s sync due to stale activities", p.Name())
 		return nil
 	}
@@ -228,6 +237,8 @@ func refreshTracker(force bool) error {
 	// Lists
 	if isFirstRun || activities.Changed(tracker.ListsUpdated) {
 		run(func() error { return RefreshTrackerLists(p, activities.Changed(tracker.ListsUpdated)) })
+	} else {
+		syncLists(failedLists, true)
 	}
 
 	return nil
@@ -289,36 +300,25 @@ func RefreshTrackerCollected(p tracker.Provider, itemType int, isRefreshNeeded b
 		return nil
 	}
 
-	if itemType == MovieType {
-		if err := SyncMoviesList("collection", false, isRefreshNeeded); err != nil {
-			log.Warningf("TrackerSync: Got error from SyncMoviesList for Collection: %s", err)
-			return err
-		}
-	} else if itemType == EpisodeType || itemType == SeasonType || itemType == ShowType {
-		if err := SyncShowsList("collection", false, isRefreshNeeded); err != nil {
-			log.Warningf("TrackerSync: Got error from SyncShowsList for Collection: %s", err)
-			return err
-		}
-	}
-
-	return nil
+	return syncOwnList("collection", itemType, isRefreshNeeded)
 }
 
 // RefreshTrackerWatchlisted ...
 func RefreshTrackerWatchlisted(p tracker.Provider, itemType int, isRefreshNeeded bool) error {
-	if itemType == MovieType {
-		if err := SyncMoviesList("watchlist", false, isRefreshNeeded); err != nil {
-			log.Warningf("TrackerSync: Got error from SyncMoviesList for Watchlist: %s", err)
-			return err
-		}
-	} else if itemType == EpisodeType || itemType == SeasonType || itemType == ShowType {
-		if err := SyncShowsList("watchlist", false, isRefreshNeeded); err != nil {
-			log.Warningf("TrackerSync: Got error from SyncShowsList for Watchlist: %s", err)
-			return err
-		}
-	}
+	return syncOwnList("watchlist", itemType, isRefreshNeeded)
+}
 
-	return nil
+// syncOwnList syncs the watchlist or collection, which have shows for everything but movies.
+func syncOwnList(listID string, itemType int, isRefreshNeeded bool) error {
+	t := tracker.ShowType
+	if itemType == MovieType {
+		t = tracker.MovieType
+	}
+	err := SyncList(listID, t, false, isRefreshNeeded)
+	if err != nil {
+		log.Warningf("Could not sync %s (%s): %s", listID, ItemTypes[t], err)
+	}
+	return err
 }
 
 // RefreshTrackerPaused ...
@@ -453,6 +453,7 @@ func RefreshTrackerHidden(p tracker.Provider, itemType int, isRefreshNeeded bool
 
 // RefreshTrackerLists ...
 func RefreshTrackerLists(p tracker.Provider, isRefreshNeeded bool) error {
+	failedLists = nil // all are read here, or none exist
 	lr, ok := p.(tracker.ListReader)
 	if !ok {
 		return nil
@@ -466,21 +467,27 @@ func RefreshTrackerLists(p tracker.Provider, isRefreshNeeded bool) error {
 	} else if err != nil {
 		return err
 	}
+	all := make([]listOfType, 0, 2*len(lists))
 	for _, list := range lists {
-		if list == nil {
-			continue
-		}
-
-		// shortcut: a list that failed is read again when a list changes or after a restart. As an error it would repeat
-		// the whole sync, for ever if a list can't be read at all.
-		for _, sync := range []func(string, bool, bool) error{SyncMoviesList, SyncShowsList} {
-			if err := sync(list.ID, false, isRefreshNeeded); err != nil {
-				log.Warningf("Could not sync list %s: %s", list.ID, err)
-			}
+		if list != nil {
+			all = append(all, listOfType{list.ID, tracker.MovieType}, listOfType{list.ID, tracker.ShowType})
 		}
 	}
+	syncLists(all, isRefreshNeeded)
 
 	return nil
+}
+
+// syncLists remembers the lists that fail, instead of returning an error: that would repeat the whole sync,
+// for ever if a list can't be read at all.
+func syncLists(lists []listOfType, isRefreshNeeded bool) {
+	failedLists = nil
+	for _, l := range lists {
+		if err := SyncList(l.id, l.t, false, isRefreshNeeded); err != nil {
+			log.Warningf("Could not sync list %s (%s), trying again with the next sync: %s", l.id, ItemTypes[l.t], err)
+			failedLists = append(failedLists, l)
+		}
+	}
 }
 
 func syncMoviesRemovedBack(movies []*tracker.Item) error {

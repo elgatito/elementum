@@ -204,7 +204,7 @@ func WriteBackOnlyChange() bool {
 	if err != nil || appliedNorm == nil || !bytes.Equal(normalizeNoWriteBack(b), appliedNorm) {
 		return false
 	}
-	applyWriteBack(b.Settings, Get())
+	Update(func(c *Configuration) { applyWriteBack(b.Settings, c) })
 	log.Info("Settings file changed only in tokens, applied without a restart")
 	return true
 }
@@ -216,9 +216,7 @@ func applyWriteBack(s XbmcSettings, c *Configuration) {
 	c.TraktTokenExpiry = s.ToInt64("trakt_token_expiry")
 	c.OSDBToken = s.ToString("opensubtitles_token")
 	c.OSDBTokenExpiry = s.ToInt64("opensubtitles_token_expiry")
-	if c.TrackerCredentials == nil {
-		c.TrackerCredentials = map[string]*TrackerCredentials{}
-	}
+	c.TrackerCredentials = map[string]*TrackerCredentials{}
 	loadTrackerCredentials(s, c.TrackerCredentials)
 }
 

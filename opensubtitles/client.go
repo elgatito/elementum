@@ -105,13 +105,13 @@ func Authorize() error {
 }
 
 func updateToken(token string) {
-	config.Get().OSDBToken = token
+	config.Update(func(c *config.Configuration) { c.OSDBToken = token })
 	config.SetSetting("opensubtitles_token", token)
 }
 
 func updateExpiry() {
 	expiry := time.Now().UTC().Add(time.Hour * 24).Unix()
-	config.Get().OSDBTokenExpiry = expiry
+	config.Update(func(c *config.Configuration) { c.OSDBTokenExpiry = expiry })
 	config.SetSetting("opensubtitles_token_expiry", strconv.Itoa(int(expiry)))
 }
 
