@@ -8,6 +8,9 @@ import (
 
 //go:generate go tool msgp -o msgp.go -io=false -tests=false
 //msgp:tag json
+//msgp:limit arrays:100000 maps:100000
+// Tuples have no field names in the cache. The generator fails on types that contain an unnamed struct.
+//msgp:tuple AlternativeTitle Cast ContentRating Country Credits Crew DiscoverFilters EntityList Episode ExternalIDs FindResult GenreList IDName IDNameLogo Image ImageQualityBundle Images Language LanguageList ReleaseDate ReleaseDates ReleaseDatesResults Season Trailer Translation TranslationData
 //msgp:ignore APIRequest
 
 // Movies ...
@@ -200,9 +203,7 @@ type Images struct {
 // Cast ...
 type Cast struct {
 	IDName
-	CastID      int    `json:"cast_id"`
 	Character   string `json:"character"`
-	CreditID    string `json:"credit_id"`
 	Order       int    `json:"order"`
 	ProfilePath string `json:"profile_path"`
 }
@@ -210,7 +211,6 @@ type Cast struct {
 // Crew ...
 type Crew struct {
 	IDName
-	CreditID    string `json:"credit_id"`
 	Department  string `json:"department"`
 	Job         string `json:"job"`
 	ProfilePath string `json:"profile_path"`
@@ -252,11 +252,9 @@ type Language struct {
 
 // Translation ...
 type Translation struct {
-	Iso3166_1   string           `json:"iso_3166_1"`
-	Iso639_1    string           `json:"iso_639_1"`
-	Name        string           `json:"name"`
-	EnglishName string           `json:"english_name"`
-	Data        *TranslationData `json:"data"`
+	Iso3166_1 string           `json:"iso_3166_1"`
+	Iso639_1  string           `json:"iso_639_1"`
+	Data      *TranslationData `json:"data"`
 }
 
 // TranslationData ...
@@ -264,7 +262,6 @@ type TranslationData struct {
 	Name     string `json:"name"`
 	Title    string `json:"title"`
 	Overview string `json:"overview"`
-	Homepage string `json:"homepage"`
 	TagLine  string `json:"tagline"`
 }
 

@@ -182,6 +182,11 @@ func details[T any](path, description, language, extra string, stale bool) (resu
 		}.AsUrlValues(),
 		Result:      &result,
 		Description: description,
+		Fetched: func(result any) {
+			if e, ok := any(*result.(**T)).(interface{ dropTexts(language string) }); ok && *result.(**T) != nil {
+				e.dropTexts(language)
+			}
+		},
 
 		Cache:       true,
 		CacheExpire: cache.CacheExpireLong,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
+	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
@@ -48,7 +49,7 @@ func newServer(t *testing.T) *server {
 			<-s.hold
 		}
 		w.WriteHeader(int(s.status.Load()))
-		fmt.Fprintf(w, `{"Version":%d}`, n)
+		fmt.Fprintf(w, `{"Version":%d,"id":%[1]d}`, n)
 	}))
 	t.Cleanup(srv.Close)
 	s.api = &reqapi.API{Ident: reqapi.TraktIdent, Endpoint: srv.URL, RateLimiter: util.NewRateLimiter(100, time.Second, 10)}
@@ -138,5 +139,38 @@ func TestStaleNotFoundIsNotKept(t *testing.T) {
 	s.status.Store(200)
 	if v, err := s.get(true); v != 2 || err != nil {
 		t.Errorf("an expired 404 was returned: %d, %v", v, err)
+	}
+}
+
+// What Fetched changes is what gets cached, also by the refresh in the background. It runs once: a type with bindings is
+// cached as it was changed, of any other the answer is cached.
+func TestFetched(t *testing.T) {
+	t.Run("answer", func(t *testing.T) { testFetched(t, func(p *page) *int { return &p.Version }) })
+	t.Run("bindings", func(t *testing.T) { testFetched(t, func(p *tmdb.IDName) *int { return &p.ID }) })
+}
+
+func testFetched[T any](t *testing.T, version func(*T) *int) {
+	s := newServer(t)
+	close(s.hold)
+	get := func() int {
+		var p *T
+		(&reqapi.Request{API: s.api, URL: t.Name(), Result: &p, Cache: true, CacheExpire: -5 * time.Second, CacheStale: time.Hour, AllowStale: true,
+			Fetched: func(result any) { *version(*result.(**T)) += 100 }}).Do()
+		if p == nil {
+			return 0
+		}
+		return *version(p)
+	}
+	if v := get(); v != 101 {
+		t.Errorf("new answer: %d", v)
+	}
+	v := 0
+	for start := time.Now(); v < 103 && time.Since(start) < 5*time.Second; time.Sleep(5 * time.Millisecond) {
+		if v = get(); v < 101 || v > 199 { // 1 without Fetched, 201 when it runs twice
+			t.Fatalf("cached answer: %d", v)
+		}
+	}
+	if v < 103 {
+		t.Errorf("the refreshed answer never came, only %d", v)
 	}
 }

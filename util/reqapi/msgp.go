@@ -6,6 +6,11 @@ import (
 	"github.com/tinylib/msgp/msgp"
 )
 
+// Size limits for msgp deserialization
+const (
+	z7ff46cb6limitMaps = 1000
+)
+
 // MarshalMsg implements msgp.Marshaler
 func (z *CacheEntry) MarshalMsg(b []byte) (o []byte, err error) {
 	o = msgp.Require(b, z.Msgsize())
@@ -48,6 +53,10 @@ func (z *CacheEntry) UnmarshalMsg(bts []byte) (o []byte, err error) {
 		err = msgp.WrapError(err)
 		return
 	}
+	if zb0001 > z7ff46cb6limitMaps {
+		err = msgp.ErrLimitExceeded
+		return
+	}
 	for zb0001 > 0 {
 		zb0001--
 		field, bts, err = msgp.ReadMapKeyZC(bts)
@@ -61,6 +70,10 @@ func (z *CacheEntry) UnmarshalMsg(bts []byte) (o []byte, err error) {
 			zb0002, bts, err = msgp.ReadMapHeaderBytes(bts)
 			if err != nil {
 				err = msgp.WrapError(err, "Header")
+				return
+			}
+			if zb0002 > z7ff46cb6limitMaps {
+				err = msgp.ErrLimitExceeded
 				return
 			}
 			if z.Header == nil {

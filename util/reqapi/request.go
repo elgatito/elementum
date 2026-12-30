@@ -26,6 +26,7 @@ import (
 
 //go:generate go tool msgp -o msgp.go -io=false -tests=false
 //msgp:tag json
+//msgp:limit maps:1000
 //msgp:ignore Request
 
 type Request struct {
@@ -51,6 +52,8 @@ type Request struct {
 	ResponseIgnore     []int
 
 	Result any
+	// Fetched can change the Result after it was decoded from JSON, before it is cached.
+	Fetched func(result any)
 
 	Cache            bool
 	CacheExpire      time.Duration
@@ -180,7 +183,7 @@ func (r *Request) refresh() {
 	fresh := &Request{
 		API: r.API, Method: r.Method, URL: r.URL, Params: maps.Clone(r.Params), Header: r.Header.Clone(),
 		Description: r.Description, ResponseIgnore: r.ResponseIgnore,
-		Cache: true, CacheKey: key, CacheExpire: r.CacheExpire, CacheStale: r.CacheStale,
+		Cache: true, CacheKey: key, CacheExpire: r.CacheExpire, CacheStale: r.CacheStale, Fetched: r.Fetched,
 	}
 	if r.Result != nil {
 		fresh.Result = reflect.New(reflect.TypeOf(r.Result).Elem()).Interface()
@@ -373,7 +376,11 @@ func (r *Request) UnmarshalCache(b *bytes.Buffer) (*CacheEntry, error) {
 func (r *Request) Unmarshal(b *bytes.Buffer) error {
 	// if we unmarshal cached "not found" response into Result - then Result will be an empty struct, not nil, which will break many checks
 	if r.Result != nil && r.ResponseStatusCode != 404 {
-		return json.Unmarshal(b.Bytes(), r.Result)
+		err := json.Unmarshal(b.Bytes(), r.Result)
+		if err == nil && r.Fetched != nil {
+			r.Fetched(r.Result)
+		}
+		return err
 	} else {
 		r.ResponseBody = b
 	}

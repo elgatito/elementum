@@ -54,7 +54,10 @@ func UnmarshalMsg(b []byte, value any) ([]byte, error) {
 	if err != nil || fp != fingerprint(v.Type()) {
 		return b, fmt.Errorf("cached data layout differs from %T", value)
 	}
-	return readMsg(b, v.Elem())
+	if b, err = readMsg(b, v.Elem()); err != nil {
+		v.Elem().SetZero() // half of an item is worse than none
+	}
+	return b, err
 }
 
 var fingerprints sync.Map // reflect.Type -> uint64
@@ -140,6 +143,9 @@ func readMsg(b []byte, v reflect.Value) ([]byte, error) {
 		n, b, err := msgp.ReadArrayHeaderBytes(b)
 		if err != nil {
 			return b, err
+		}
+		if uint64(n) > uint64(len(b)) { // damaged: each item has at least a byte
+			return b, msgp.ErrShortBytes
 		}
 		s := reflect.MakeSlice(v.Type(), int(n), int(n))
 		for i := range int(n) {

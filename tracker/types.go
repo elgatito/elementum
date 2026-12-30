@@ -7,6 +7,8 @@ import (
 
 //go:generate go tool msgp -o msgp.go -io=false -tests=false
 //msgp:tag json
+//msgp:limit arrays:100000 maps:100000
+//msgp:tuple Activities IDs Item List PausedItem WatchedEpisode WatchedItem
 //msgp:timezone utc
 //msgp:replace MediaType with:int
 

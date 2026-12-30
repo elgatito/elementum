@@ -4,6 +4,8 @@ import "time"
 
 //go:generate go tool msgp -o msgp.go -io=false -tests=false
 //msgp:tag json
+//msgp:limit arrays:100000 maps:100000
+//msgp:tuple Airs CalendarMovie CalendarShow Code Episode HistoryResponseStats IDs List ListContainer ListItem Movie Object Pagination PausedEpisode PausedMovie ProgressShow Season Show Token UserSettings WatchedEpisode WatchedMovie WatchedProgressShow WatchedSeason WatchedShow
 //msgp:timezone utc
 
 // Object ...

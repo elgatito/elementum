@@ -15,6 +15,8 @@ import (
 
 //go:generate go tool msgp -o msgp.go -io=false -tests=false
 //msgp:tag json
+//msgp:limit arrays:100000 maps:100000
+//msgp:tuple Disk Image Movie Show ShowImage
 //msgp:ignore Art
 
 const (

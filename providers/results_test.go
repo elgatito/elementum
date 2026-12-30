@@ -16,8 +16,10 @@ import (
 	"github.com/zeebo/bencode"
 
 	"github.com/elgatito/elementum/bittorrent"
+	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/tmdb"
+	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -178,6 +180,56 @@ func TestSearchTitles(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// Providers choose the language themselves, and fall back to others. So they need the titles in all languages, also of what
+// is cached without the descriptions in the languages the user does not have.
+func TestTitlesInAllLanguages(t *testing.T) {
+	change(t, func(c *config.Configuration) { c.Language, c.SecondLanguage = "ru", "" })
+	const translations = `"translations": {"translations": [
+		{"iso_3166_1": "RU", "iso_639_1": "ru", "data": {"KEY": "Фильм", "overview": "ru"}},
+		{"iso_3166_1": "KR", "iso_639_1": "ko", "data": {"KEY": "영화", "overview": "ko"}},
+		{"iso_3166_1": "BR", "iso_639_1": "pt", "data": {"KEY": "O Filme", "overview": "br"}},
+		{"iso_3166_1": "PT", "iso_639_1": "pt", "data": {"KEY": "A Fita", "overview": "pt"}}]}}`
+	answers := map[string]string{
+		"/movie/5": `{"id": 5, "original_title": "Film", "original_language": "fr", "alternative_titles": {"titles": [{"iso_3166_1": "JP", "title": "Eiga", "type": "Romaji"}]}, ` +
+			strings.ReplaceAll(translations, "KEY", "title"),
+		"/tv/5": `{"id": 5, "original_name": "Film", "original_language": "fr", "alternative_titles": {"results": [{"iso_3166_1": "JP", "title": "Eiga", "type": "Romaji"}]}, ` +
+			strings.ReplaceAll(translations, "KEY", "name"),
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, answers[r.URL.Path]) }))
+	defer srv.Close()
+	defer func(old string) { reqapi.TMDBAPI.Endpoint = old }(reqapi.TMDBAPI.Endpoint)
+	reqapi.TMDBAPI.Endpoint = srv.URL
+
+	movie, show := tmdb.GetMovie(5, "ru"), tmdb.GetShow(5, "ru")
+	if movie == nil || show == nil || movie.Translations.Translations[1].Data.Overview != "" || show.Translations.Translations[1].Data.Overview != "" {
+		t.Fatalf("the test needs items without the Korean description: %+v, %+v", movie, show)
+	}
+	var cachedMovie *tmdb.Movie
+	var cachedShow *tmdb.Show
+	for from, to := range map[any]any{movie: &cachedMovie, show: &cachedShow} {
+		b, err := cache.MarshalMsg(nil, from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cache.UnmarshalMsg(b, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]string{
+		"original": "film", "source": "Film", "fr": "film", "jp": "eiga",
+		"ru": "фильм", "ko": "영화", "kr": "영화", "br": "o filme", "pt": "a fita",
+	}
+	searcher := NewAddonSearcher(nil, "x", "x")
+	for name, got := range map[string]map[string]string{
+		"movie": searcher.GetMovieSearchObject(movie).Titles, "cached movie": searcher.GetMovieSearchObject(cachedMovie).Titles,
+		"show": showTitles(show), "cached show": showTitles(cachedShow),
+	} {
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got  %q\nwant %q", name, got, want)
+		}
 	}
 }
 
