@@ -67,11 +67,15 @@ func TestUnownedPath(t *testing.T) {
 
 func TestElementumDirsAreNoLeftovers(t *testing.T) {
 	d := filepath.Join(t.TempDir(), "downloads")
+	if err := config.LogFile.Open(filepath.Join(d, "elementum.log"), 1); err != nil {
+		t.Fatal(err)
+	}
+	defer config.LogFile.Close()
 	got := elementumDirs(&config.Configuration{
 		DownloadPath: d, TorrentsPath: filepath.Join(d, "elementum", "torrents"), LibraryPath: filepath.Join(d, "library"),
 		Info: &xbmc.AddonInfo{Profile: filepath.Dir(d), TempPath: d + "-temp"},
 	})
-	if len(got) != 2 || !got["elementum"] || !got["library"] {
+	if len(got) != 4 || !got["elementum"] || !got["library"] || !got["elementum.log"] || !got["elementum.log.crash"] {
 		t.Errorf("got %v", got)
 	}
 }

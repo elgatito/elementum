@@ -109,11 +109,13 @@ func ResetPath(ctx *gin.Context) {
 		config.SetSetting("download_path", "")
 		config.SetSetting("library_path", config.TranslatePath(xbmcHost, "special://temp/elementum_library/"))
 		config.SetSetting("torrents_path", config.TranslatePath(xbmcHost, "special://temp/elementum_torrents/"))
+		config.SetSetting("logs_path", config.TranslatePath(xbmcHost, "special://temp/elementum_logs/"))
 		return
 	}
 	config.SetSetting("download_path", "")
 	config.SetSetting("library_path", "special://temp/elementum_library/")
 	config.SetSetting("torrents_path", "special://temp/elementum_torrents/")
+	config.SetSetting("logs_path", "special://temp/elementum_logs/")
 }
 
 // ResetCustomPath ...

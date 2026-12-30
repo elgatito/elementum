@@ -576,6 +576,7 @@ func Reload() (ret *Configuration, err error) {
 	if Args.ConfigPath != "" {
 		pathHost = nil
 	}
+	openLogFile(pathHost, settings, info.Profile) // first, so that the problems below are in it
 	downloadPath := WindowsToWSLPath(TranslatePath(pathHost, settings.ToString("download_path")))
 	torrentsPath := WindowsToWSLPath(TranslatePath(pathHost, settings.ToString("torrents_path")))
 	libraryKodiPath, libraryPath := translatePath(pathHost, settings.ToString("library_path"))
@@ -1177,6 +1178,32 @@ func getKodiBufferSize(xbmcHost *xbmc.XBMCHost) int {
 	}
 
 	return 0
+}
+
+// openLogFile puts the log in the chosen folder, or in the profile without one: there it stays when a container is recreated.
+func openLogFile(pathHost *xbmc.XBMCHost, settings XbmcSettings, profile string) {
+	if Args.LogPath != "" {
+		return // open since the start
+	}
+	fallback := filepath.Join(profile, "logs")
+	dir, _ := settings["logs_path"].(string) // older add-ons and settings files do not have it
+	if dir != "" {
+		dir = WindowsToWSLPath(TranslatePath(pathHost, dir))
+	}
+	// "/" is what resetting a path stores; a network or special:// path that Kodi did not translate is not absolute
+	if dir == "/" || !filepath.IsAbs(dir) {
+		dir = fallback
+	}
+	err := LogFile.Open(filepath.Join(dir, "elementum.log"), 2)
+	if err != nil && dir != fallback {
+		log.Warningf("Could not write the log to %s, using %s: %s", dir, fallback, err)
+		err = LogFile.Open(filepath.Join(fallback, "elementum.log"), 2)
+	}
+	if err != nil {
+		log.Warningf("Could not write the log to a file: %s", err)
+		return
+	}
+	log.Infof("Using log file: %s", LogFile.Path())
 }
 
 func updateLoggingLevel(level int) {

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -134,20 +133,17 @@ func Auth() gin.HandlerFunc {
 }
 
 // Routes ...
-func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer) *gin.Engine {
+func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *gin.Engine {
 	r := gin.New()
-	r.Use(gin.Recovery())
+	r.Use(gin.RecoveryWithWriter(io.MultiWriter(config.LogFile, gin.DefaultErrorWriter)))
 
-	logOutput := gin.DefaultWriter
-	if fileLogger != nil && !reflect.ValueOf(fileLogger).IsNil() {
-		logOutput = fileLogger
+	for _, out := range logs {
+		r.Use(gin.LoggerWithConfig(gin.LoggerConfig{
+			Formatter: logFormatter,
+			Output:    out,
+			SkipPaths: []string{"/torrents/list", "/notification"},
+		}))
 	}
-
-	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{
-		Formatter: logFormatter,
-		Output:    logOutput,
-		SkipPaths: []string{"/torrents/list", "/notification"},
-	}))
 	r.Use(CORS())
 	r.Use(SameSite())
 	r.Use(Auth())
@@ -170,7 +166,8 @@ func Routes(s *bittorrent.Service, shutdown func(code int), fileLogger io.Writer
 	r.Any("/info/*ident", s.ClientInfo)
 
 	r.Any("/debug/all", bittorrent.DebugAll(s))
-	r.Any("/debug/bundle", bittorrent.DebugBundle(s))
+	r.Any("/debug/bundle", bittorrent.DebugBundle(s, false))
+	r.Any("/debug/elementum", bittorrent.DebugBundle(s, true))
 
 	r.Any("/reload", Reload(s))
 	r.Any("/notification", Notification(s))

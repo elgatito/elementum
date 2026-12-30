@@ -63,8 +63,8 @@ func actionRoute(action string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(action, pluginAction), ")")
 }
 
-// kodiActions are the buttons that work on Kodi itself: its library, and its provider add-ons.
-var kodiActions = []string{"/library/unduplicate", "/providers/diagnose"}
+// kodiActions are the buttons that work on Kodi itself: its library, its provider add-ons and its log.
+var kodiActions = []string{"/library/unduplicate", "/providers/diagnose", "/cmd/paste/bundle"}
 
 // options lists the choices of an enum (indexes) or a select (the values themselves).
 func options(lang string, d config.SettingDef) []string {

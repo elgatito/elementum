@@ -1,8 +1,10 @@
 package bittorrent
 
 import (
+	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strings"
@@ -21,90 +23,107 @@ func DebugAll(s *Service) gin.HandlerFunc {
 		defer perf.ScopeTimer()()
 
 		ctx.Writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
-
-		writeHeader(ctx.Writer, "Torrent Client")
-		writeResponse(ctx.Writer, "/info")
-
-		writeHeader(ctx.Writer, "Debug Perf")
-		writeResponse(ctx.Writer, "/debug/perf")
-
-		writeHeader(ctx.Writer, "Debug LockTimes")
-		writeResponse(ctx.Writer, "/debug/lockTimes")
-
-		writeHeader(ctx.Writer, "Debug GoRoutines")
-		writeResponse(ctx.Writer, "/debug/pprof/goroutine?debug=1")
-
-		writeHeader(ctx.Writer, "Debug Vars")
-		writeResponse(ctx.Writer, "/debug/vars")
+		writeDebug(ctx.Writer)
 	}
 }
 
-// DebugBundle ...
-func DebugBundle(s *Service) gin.HandlerFunc {
+func writeDebug(w http.ResponseWriter) {
+	writeHeader(w, "Torrent Client")
+	writeResponse(w, "/info")
+
+	writeHeader(w, "Debug Perf")
+	writeResponse(w, "/debug/perf")
+
+	writeHeader(w, "Debug LockTimes")
+	writeResponse(w, "/debug/lockTimes")
+
+	writeHeader(w, "Debug GoRoutines")
+	writeResponse(w, "/debug/pprof/goroutine?debug=1")
+
+	writeHeader(w, "Debug Vars")
+	writeResponse(w, "/debug/vars")
+}
+
+// Paste services take up to 2 MB.
+// shortcut: with ?tail=1 only the end of a log, upload in parts if it is too little.
+const (
+	maxOwnLog  = 512 << 10
+	maxKodiLog = 1200 << 10
+)
+
+// DebugBundle answers the debug information with Kodi's log. Elementum's own log is there instead with ownLog or
+// without Kodi, and next to it with -logPath: Kodi's log then has nothing of Elementum.
+func DebugBundle(s *Service, ownLog bool) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		defer perf.ScopeTimer()()
 
 		now := time.Now()
 		fileName := fmt.Sprintf("bundle_%d_%d_%d_%d_%d.log", now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute())
 		ctx.Writer.Header().Set("Content-Disposition", "attachment; filename="+fileName)
-		ctx.Writer.Header().Set("Content-Type", "text/plain")
+		ctx.Writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		writeDebug(ctx.Writer)
 
-		writeHeader(ctx.Writer, "Torrent Client")
-		writeResponse(ctx.Writer, "/info")
-
-		writeHeader(ctx.Writer, "Debug Perf")
-		writeResponse(ctx.Writer, "/debug/perf")
-
-		writeHeader(ctx.Writer, "Debug LockTimes")
-		writeResponse(ctx.Writer, "/debug/lockTimes")
-
-		writeHeader(ctx.Writer, "Debug GoRoutines")
-		writeResponse(ctx.Writer, "/debug/pprof/goroutine?debug=1")
-
-		writeHeader(ctx.Writer, "Debug Vars")
-		writeResponse(ctx.Writer, "/debug/vars")
-
-		// Elementum's own log, when it does not write to Kodi's: a server or Docker, often without Kodi.
-		if config.Args.LogPath != "" {
-			writeHeader(ctx.Writer, "elementum.log")
-			if err := writeTail(ctx.Writer, config.Args.LogPath, maxOwnLog); err != nil {
+		writeLog := func(title string, r io.ReadSeeker, limit int64) {
+			writeHeader(ctx.Writer, title)
+			if ctx.Query("tail") == "" {
+				limit = math.MaxInt64
+			}
+			if err := writeTail(ctx.Writer, r, limit); err != nil {
 				fmt.Fprintln(ctx.Writer, err)
 			}
 		}
 
-		xbmcHost, err := xbmc.GetXBMCHostWithContext(ctx)
-		if err != nil || xbmcHost == nil {
-			log.Infof("Could not find attached Kodi: %v", err)
-			return
+		var kodi io.ReadSeeker
+		if !ownLog {
+			kodi = openKodiLog(ctx)
 		}
-		writeHeader(ctx.Writer, "kodi.log")
-		logFile, err := os.Open(xbmcHost.TranslatePath("special://logpath/kodi.log"))
-		if err != nil {
-			log.Debug("Could not open kodi.log locally, trying to get it from Kodi")
-			ctx.Writer.Write(xbmcHost.GetKodiLog())
-			return
+		if kodi == nil || config.Args.LogPath != "" {
+			if f, err := os.Open(config.LogFile.Path()); err != nil {
+				log.Warningf("Could not read the log: %s", err)
+			} else {
+				defer f.Close()
+				writeLog("elementum.log", f, maxOwnLog)
+			}
 		}
-		defer logFile.Close()
-		io.Copy(ctx.Writer, logFile)
+		if kodi != nil {
+			if f, ok := kodi.(io.Closer); ok {
+				defer f.Close()
+			}
+			writeLog("kodi.log", kodi, maxKodiLog)
+		}
 	}
 }
 
-// shortcut: only the end of the log, as it grows to 10 MB and paste services refuse that; upload in parts if it is too little.
-const maxOwnLog = 512 << 10
+// openKodiLog returns the log of the Kodi a request is for, nil without one.
+func openKodiLog(ctx *gin.Context) io.ReadSeeker {
+	h, err := xbmc.GetXBMCHostWithContext(ctx)
+	if err != nil || h == nil {
+		log.Infof("Could not find attached Kodi: %v", err)
+		return nil
+	}
+	// The path of another Kodi can be a file of the local one here
+	if local, _ := xbmc.GetLocalXBMCHost(); local != nil && local.Host == h.Host {
+		if f, err := os.Open(h.TranslatePath("special://logpath/kodi.log")); err == nil {
+			return f
+		}
+		log.Debug("Could not open kodi.log locally, trying to get it from Kodi")
+	}
+	if b := h.GetKodiLog(); len(b) > 0 {
+		return bytes.NewReader(b)
+	}
+	return nil
+}
 
-// writeTail writes the last limit bytes of a file.
-func writeTail(w io.Writer, path string, limit int64) error {
-	f, err := os.Open(path)
+// writeTail writes the last limit bytes.
+func writeTail(w io.Writer, r io.ReadSeeker, limit int64) error {
+	size, err := r.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if st, err := f.Stat(); err == nil && st.Size() > limit {
-		if _, err := f.Seek(-limit, io.SeekEnd); err != nil {
-			return err
-		}
+	if _, err := r.Seek(max(0, size-limit), io.SeekStart); err != nil {
+		return err
 	}
-	_, err = io.Copy(w, io.LimitReader(f, limit)) // the log grows meanwhile
+	_, err = io.Copy(w, io.LimitReader(r, limit)) // the log grows meanwhile
 	return err
 }
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -86,12 +87,16 @@ func Pastebin(ctx *gin.Context) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 
 	host := ui.For(xbmcHost)
+	if client := ctx.GetHeader(xbmc.UIClientHeader); xbmcHost == nil && client != "" {
+		host = ui.ForClient(client) // only who asked gets the link
+	}
 	dialog := host.Progress(ui.Progress{Title: "Elementum", Message: "LOCALIZE[30457]", Background: true})
 	dialog.Update(0, "Elementum", "LOCALIZE[30457]")
-	pasteURL, err := uploadDebug(ctx.Param("type"))
+	pasteURL, err := uploadDebug(ctx)
 	dialog.Close()
 	if err != nil {
 		log.Errorf("Could not upload to pastebin: %s", err)
+		ui.ToastOn(host, err.Error())
 		return
 	}
 
@@ -101,7 +106,7 @@ func Pastebin(ctx *gin.Context) {
 // PastebinLink uploads /debug/:type to pastebin and answers with the link, for the Web UI. It is not in the JSON API,
 // which any web site may call: one could upload the log and read it.
 func PastebinLink(ctx *gin.Context) {
-	pasteURL, err := uploadDebug(ctx.Param("type"))
+	pasteURL, err := uploadDebug(ctx)
 	if err != nil {
 		log.Errorf("Could not upload to pastebin: %s", err)
 		ctx.String(http.StatusBadGateway, err.Error())
@@ -110,12 +115,19 @@ func PastebinLink(ctx *gin.Context) {
 	ctx.String(http.StatusOK, pasteURL)
 }
 
-// uploadDebug uploads /debug/<kind> to the first paste service that takes it and returns the link.
-func uploadDebug(kind string) (string, error) {
-	rurl := fmt.Sprintf("http://%s:%d%s%s", ip.GetLocalHost(), config.Args.LocalPort, "/debug/", kind)
+// secretRe finds keys and passwords in addresses, headers and Go's maps ("api_key:[...]").
+var secretRe = regexp.MustCompile(`(?i)\b(api_?key|access_token|refresh_token|token|passkey|password|authorization)(["']?[=:]\s*\[?["']?(?:(?:basic|bearer)\s+)?)[^\s&"'\]]+`)
+
+// uploadDebug uploads /debug/:type to the first paste service that takes it and returns the link.
+func uploadDebug(ctx *gin.Context) (string, error) {
+	rurl := fmt.Sprintf("http://%s:%d%s%s", ip.GetLocalHost(), config.Args.LocalPort, "/debug/", ctx.Param("type"))
+	query := url.Values{"tail": {"1"}}
+	if h, _ := xbmc.GetXBMCHostWithContext(ctx); h != nil {
+		query.Set(xbmc.KodiCookie, h.Host) // the log of the Kodi that asks, or that the browser chose
+	}
 
 	log.Infof("Requesting %s before uploading to pastebin", rurl)
-	req, err := http.NewRequest(http.MethodGet, rurl, nil)
+	req, err := http.NewRequest(http.MethodGet, rurl+"?"+query.Encode(), nil)
 	if err != nil {
 		return "", err
 	}
@@ -132,6 +144,7 @@ func uploadDebug(kind string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	content = secretRe.ReplaceAll(content, []byte("$1$2***"))
 
 	for _, p := range pasteProjects {
 		log.Infof("Uploading %s to %s", humanize.Bytes(uint64(len(content))), p.URL)

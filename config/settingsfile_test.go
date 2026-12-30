@@ -206,6 +206,9 @@ func TestDefaultFile(t *testing.T) {
 	if b.Settings.ToString("download_path") == "" {
 		t.Fatal("download_path empty")
 	}
+	if got := b.Settings.ToString("logs_path"); got != filepath.Join(dir, "profile", "logs") {
+		t.Fatalf("logs in %s, want a folder that stays", got)
+	}
 }
 
 func TestReloadFromFileNoKodi(t *testing.T) {
@@ -227,6 +230,10 @@ func TestReloadFromFileNoKodi(t *testing.T) {
 	if c.BufferSize == 0 || c.Language != "en" {
 		t.Fatalf("defaults not applied: %+v", c.Language)
 	}
+	if got := LogFile.Path(); got != filepath.Join(dir, "logs", "elementum.log") {
+		t.Fatalf("logs to %s", got)
+	}
+	defer LogFile.Close()
 
 	// Only tokens changed: applied without a restart.
 	SetSetting("trakt_token", "T1")

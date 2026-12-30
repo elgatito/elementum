@@ -429,6 +429,7 @@ func defaultSettings(addonPath, profile, temp string) XbmcSettings {
 			s[k] = filepath.Join(filepath.Dir(temp), "elementum_"+strings.TrimSuffix(k, "_path"))
 		}
 	}
+	s["logs_path"] = filepath.Join(profile, "logs") // temp is gone when a container is recreated
 	if s.ToString("download_path") == "" {
 		s["download_path"] = filepath.Join(profile, "downloads")
 		os.MkdirAll(s.ToString("download_path"), 0777)

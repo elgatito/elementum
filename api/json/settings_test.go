@@ -102,7 +102,7 @@ func TestKodiButtonsNeedKodi(t *testing.T) {
 		}
 		return found
 	}
-	if got := actions(true); len(got) != 3 {
+	if got := actions(true); len(got) != 1+len(kodiActions) {
 		t.Errorf("with Kodi: %q", got)
 	}
 	if got := actions(false); len(got) != 1 {

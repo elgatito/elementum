@@ -71,7 +71,7 @@ func stubKodi(t *testing.T, h http.HandlerFunc) func(path string) []kodiItem {
 		*cfg, reqapi.TraktAPI.Endpoint, reqapi.TMDBAPI.Endpoint = oldConfig, oldTrakt, oldTMDB
 		xbmc.XBMCLocalHost, xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort = oldHost, oldPort, oldExPort
 	})
-	routes := Routes(nil, nil, nil)
+	routes := Routes(nil, nil)
 	return func(path string) []kodiItem {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, path, nil)

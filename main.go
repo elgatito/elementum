@@ -4,6 +4,7 @@ import (
 	"expvar"
 	"fmt"
 	"io"
+	stdlog "log"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -49,8 +50,9 @@ import (
 
 var (
 	log        = logging.MustGetLogger("main")
-	logPath    = ""
+	logPath    = "" // where the shared library's output goes, for the add-on to follow
 	fileLogger *lumberjack.Logger
+	console    io.Writer
 )
 
 func init() {
@@ -104,31 +106,44 @@ func stopLogging() {
 		fileLogger.Close()
 		fileLogger = nil
 	}
+	config.LogFile.Close()
 }
 
+// setupLogging writes the log to the console and to Elementum's own file, which opens once the settings are known.
+// With -logPath it goes only to that file.
 func setupLogging() {
-	var backend *logging.LogBackend
-
+	console = os.Stdout
+	var err error
 	if config.Args.LogPath != "" {
-		logPath = config.Args.LogPath
-	}
-	if logPath != "" && util.IsWritablePath(filepath.Dir(logPath)) == nil {
+		if err = config.LogFile.Open(config.Args.LogPath, 5); err == nil {
+			console = io.Discard
+		}
+	} else if logPath != "" && util.IsWritablePath(filepath.Dir(logPath)) == nil {
 		fileLogger = &lumberjack.Logger{
 			Filename:   logPath,
 			MaxSize:    10, // Size in Megabytes
 			MaxBackups: 5,
 		}
-		backend = logging.NewLogBackend(fileLogger, "", 0)
-	} else {
-		backend = logging.NewLogBackend(os.Stdout, "", 0)
+		console = fileLogger
 	}
+	// net/http reports the panics of its handlers there
+	stdlog.SetOutput(io.MultiWriter(config.LogFile, os.Stderr))
 
 	// Make sure we reset to initial state before configuring logger instance
 	logging.Reset()
 	logging.SetFormatter(logging.MustStringFormatter(
 		`%{color}%{level:.4s}  %{module:-12s} ▶ %{shortfunc:-15s}  %{color:reset}%{message}`,
 	))
-	logging.SetBackend(logging.NewLogBackend(io.Discard, "", 0), backend)
+	logging.SetBackend(
+		logging.NewBackendFormatter(logging.NewLogBackend(config.LogFile, "", 0), logging.MustStringFormatter(
+			`%{time:2006-01-02 15:04:05.000} %{level:.4s}  %{module:-12s} ▶ %{shortfunc:-15s}  %{message}`,
+		)),
+		logging.NewLogBackend(console, "", 0))
+
+	if err != nil {
+		log.Warningf("Could not write the log to %s, using the folder in the settings: %s", config.Args.LogPath, err)
+		config.Args.LogPath = ""
+	}
 }
 
 // debugVars is expvar.Handler without the command line: it has the login, and the debug bundle is uploaded to a public site.
@@ -297,7 +312,7 @@ func main() {
 	})
 	http.HandleFunc("/debug/vars", debugVars)
 
-	http.Handle("/", api.Routes(s, shutdown, fileLogger))
+	http.Handle("/", api.Routes(s, shutdown, console, config.LogFile))
 
 	http.Handle("/files/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Connection", "close")
