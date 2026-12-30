@@ -21,13 +21,12 @@ type Database struct {
 
 	quit chan struct{}
 
-	filePath string
-	fileName string
-
-	backupFilePath string
-	backupFileName string
-
+	fileName         string
+	filePath         string
+	backupFilePath   string
 	compressFilePath string
+
+	savedID int // of the last change that the backup has
 }
 
 // StormDatabase ...
@@ -41,13 +40,6 @@ type BoltDatabase struct {
 	Database
 	db *bolt.DB
 }
-
-// SqliteDatabase ...
-type SqliteDatabase struct {
-	Database
-}
-
-type callBackWithError func([]byte, []byte) error
 
 // BTItem ...
 type BTItem struct {
@@ -122,13 +114,8 @@ type TorrentHistory struct {
 }
 
 var (
-	stormFileName         = "storm.db"
-	backupStormFileName   = "storm-backup.db"
-	compressStormFileName = "storm-compress.db"
-
-	cacheFileName         = "cache.db"
-	backupCacheFileName   = "cache-backup.db"
-	compressCacheFileName = "cache-compress.db"
+	stormFileName = "storm.db"
+	cacheFileName = "cache.db"
 
 	log = logging.MustGetLogger("database")
 
@@ -146,9 +133,8 @@ const (
 const (
 	historyMaxSize = 50
 
-	backupPeriod   = 5 * time.Hour
-	cleanupPeriod  = 24 * time.Hour
-	compressPeriod = 7 * 24 * time.Hour
+	backupPeriod  = 5 * time.Hour // not more often: a Raspberry Pi writes it to a slow microSD card
+	cleanupPeriod = 24 * time.Hour
 )
 
 var (

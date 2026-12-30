@@ -885,16 +885,21 @@ func deleteDBItem(tmdbID int, mediaType int, removal bool, purge bool) error {
 	return nil
 }
 
-func wasRemoved(id int, mediaType int) (wasRemoved bool) {
+// hasState tells whether the database has the movie or show with that state.
+func hasState(id, mediaType, state int) bool {
 	defer perf.ScopeTimer()()
 
 	var li database.LibraryItem
-	if err := database.GetStormDB().Select(q.Eq("ID", id), q.Eq("MediaType", mediaType), q.Eq("State", StateDeleted)).First(&li); err == nil && li.ID != 0 {
-		log.Debugf("mediaType=%s id=%d marked as removed in database", ItemTypes[mediaType], id)
-		return true
-	}
+	err := database.GetStormDB().One("Key", database.LibraryItemKey(mediaType, id), &li)
+	return err == nil && li.ID != 0 && li.State == state
+}
 
-	return false
+func wasRemoved(id int, mediaType int) bool {
+	if !hasState(id, mediaType, StateDeleted) {
+		return false
+	}
+	log.Debugf("mediaType=%s id=%d marked as removed in database", ItemTypes[mediaType], id)
+	return true
 }
 
 // ActiveIDs returns the TMDB ids of the active movies (MovieType) or shows (ShowType) in the
@@ -919,15 +924,8 @@ func ActiveIDs(mediaType int) []int {
 }
 
 // IsInLibrary checks for LibraryItem in Elementum database
-func IsInLibrary(id int, mediaType int) (res bool) {
-	defer perf.ScopeTimer()()
-
-	var li database.LibraryItem
-	if err := database.GetStormDB().Select(q.Eq("ID", id), q.Eq("MediaType", mediaType), q.Eq("State", StateActive)).First(&li); err == nil && li.ID != 0 {
-		return true
-	}
-
-	return false
+func IsInLibrary(id int, mediaType int) bool {
+	return hasState(id, mediaType, StateActive)
 }
 
 //

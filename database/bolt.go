@@ -2,22 +2,14 @@ package database
 
 import (
 	"bytes"
-	"cmp"
 	"errors"
-	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"strconv"
-	"time"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/goccy/go-json"
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/elgatito/elementum/config"
-	"github.com/elgatito/elementum/exit"
-	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 )
 
@@ -28,149 +20,25 @@ func GetCache() *BoltDatabase {
 
 // InitCacheDB ...
 func InitCacheDB(conf *config.Configuration) (*BoltDatabase, error) {
-	databasePath := filepath.Join(conf.Info.Profile, cacheFileName)
-	backupPath := filepath.Join(conf.Info.Profile, backupCacheFileName)
-	compressPath := filepath.Join(conf.Info.Profile, compressCacheFileName)
-
-	db, err := CreateBoltDB(conf, databasePath, backupPath)
-	if err != nil || db == nil {
-		return nil, errors.New("database not created")
-	}
-
-	cacheDatabase = &BoltDatabase{
-		db:        db,
-		isCaching: true,
-
-		quit: make(chan struct{}, 5),
-
-		fileName: cacheFileName,
-		filePath: databasePath,
-
-		backupFileName: backupCacheFileName,
-		backupFilePath: backupPath,
-
-		compressFilePath: compressPath,
-	}
-
-	cacheDatabase.mu.Lock()
-	defer cacheDatabase.mu.Unlock()
-
-	for _, bucket := range CacheBuckets {
-		if err = CheckBucket(cacheDatabase.db, bucket); err != nil {
-			ui.Toast(err.Error())
-			log.Error(err)
-			return cacheDatabase, err
-		}
-	}
-
-	return cacheDatabase, nil
-}
-
-// CreateBoltDB ...
-func CreateBoltDB(conf *config.Configuration, databasePath, backupPath string) (*bolt.DB, error) {
-	defer func() {
-		if r := recover(); r != nil {
-			log.Errorf("Got critical error while creating Bolt: %v", r)
-			RestoreBackup(databasePath, backupPath)
-			exit.Exit(exit.ExitCodeError)
-		}
-	}()
-
-	db, err := bolt.Open(databasePath, 0600, &bolt.Options{
-		ReadOnly: false,
-		Timeout:  15 * time.Second,
-	})
+	d := &BoltDatabase{Database: newDatabase(conf.Info.Profile, cacheFileName, true)}
+	db, err := d.open()
 	if err != nil {
-		log.Warningf("Could not open database at %s: %#v", databasePath, err)
 		return nil, err
 	}
-	db.NoSync = true
-
-	return db, nil
+	d.db = db
+	cacheDatabase = d
+	return d, nil
 }
 
-// CompressBoltDB ...
-func CompressBoltDB(conf *config.Configuration, databasePath, compressPath string) (err error) {
-	if util.FileExists(compressPath) {
-		if err := os.Remove(compressPath); err != nil {
-			log.Errorf("Could not remove file %s: %s", compressPath, err)
-			return err
+func createBuckets(db *bolt.DB) error {
+	return db.Update(func(tx *bolt.Tx) error {
+		for _, bucket := range CacheBuckets {
+			if _, err := tx.CreateBucketIfNotExists(bucket); err != nil {
+				return err
+			}
 		}
-	}
-
-	// Ensure source file exists.
-	fi, err := os.Stat(databasePath)
-	if errors.Is(err, os.ErrNotExist) {
 		return nil
-	} else if err != nil {
-		return err
-	}
-	initialSize := fi.Size()
-
-	started := time.Now()
-	defer func() {
-		if err != nil {
-			os.Remove(compressPath) // it can have filled the disk
-		}
-		log.Infof("Database compress finished in %s", time.Since(started))
-	}()
-
-	// Open source database.
-	src, err := bolt.Open(databasePath, 0444, &bolt.Options{ReadOnly: true})
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if src != nil {
-			src.Close()
-		}
-	}()
-
-	// Open destination database.
-	dst, err := bolt.Open(compressPath, fi.Mode(), nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if dst != nil {
-			dst.Close()
-		}
-	}()
-
-	// Run compaction.
-	if err := bolt.Compact(dst, src, 65536); err != nil {
-		return err
-	}
-
-	// Report stats on new size.
-	fi, err = os.Stat(compressPath)
-	if err != nil {
-		return err
-	} else if fi.Size() == 0 {
-		return fmt.Errorf("zero db size")
-	}
-	log.Infof("Database %s compessed to %s with %d -> %d bytes (gain=%.2fx)\n",
-		databasePath, compressPath, initialSize, fi.Size(), float64(initialSize)/float64(fi.Size()))
-
-	src.Close()
-	dst.Close()
-
-	// Replace database with compact version, without a moment when there is none
-	if err := os.Rename(compressPath, databasePath); err != nil {
-		log.Errorf("Could not rename old database file '%s' into '%s': %s", compressPath, databasePath, err)
-		return err
-	}
-
-	return nil
-}
-
-// GetFilename returns bolt filename
-func (d *BoltDatabase) GetFilename() string {
-	if d == nil {
-		return ""
-	}
-
-	return d.fileName
+	})
 }
 
 // Close ...
@@ -180,258 +48,220 @@ func (d *BoltDatabase) Close() {
 	}
 
 	log.Info("Closing Bolt Database")
-
-	d.IsClosed = true
-	d.quit <- struct{}{}
-
-	// Let it sleep to keep up all the active tasks
-	time.Sleep(100 * time.Millisecond)
+	d.stop()
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-
 	d.db.Close()
 }
 
-// CheckBucket ...
-func CheckBucket(db *bolt.DB, bucket []byte) error {
-	return db.Update(func(tx *bolt.Tx) error {
-		_, err := tx.CreateBucketIfNotExists(bucket)
-		return err
-	})
-}
-
-// BucketExists checks if bucket already exists in the database
-func BucketExists(db *bolt.DB, bucket []byte) (res bool) {
-	db.View(func(tx *bolt.Tx) error {
-		res = tx.Bucket(bucket) != nil
-		return nil
-	})
-
-	return
-}
-
-// RecreateBucket ...
-func (d *BoltDatabase) RecreateBucket(bucket []byte) error {
+// use runs f with the database, which is not closed or replaced meanwhile. A damaged one must not take Elementum down
+// at each start: it is replaced.
+func (d *BoltDatabase) use(f func(db *bolt.DB) error) error {
 	if d == nil {
 		return nil
 	}
 
-	return d.db.Update(func(tx *bolt.Tx) error {
-		errDrop := tx.DeleteBucket(bucket)
-		if errDrop != nil {
-			return errDrop
-		}
+	d.mu.RLock()
+	db := d.db
+	err := guard(func() error { return f(db) })
+	d.mu.RUnlock()
 
-		_, errCreate := tx.CreateBucketIfNotExists(bucket)
-		return errCreate
+	if errors.Is(err, errDamaged) {
+		d.repair(db, err)
+	}
+	return err
+}
+
+func (d *BoltDatabase) repair(damaged *bolt.DB, reason error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.db != damaged {
+		return // somebody else was first
+	}
+
+	damaged.Close()
+	err := d.restore(reason)
+	if err == nil {
+		damaged, err = d.open()
+	}
+	if err != nil {
+		log.Errorf("There is no cache until the next start: %s", err)
+		return
+	}
+	d.db = damaged
+}
+
+func (d *BoltDatabase) view(bucket []byte, f func(b *bolt.Bucket) error) error {
+	return d.use(func(db *bolt.DB) error {
+		return db.View(func(tx *bolt.Tx) error { return f(tx.Bucket(bucket)) })
+	})
+}
+
+func (d *BoltDatabase) update(bucket []byte, f func(b *bolt.Bucket) error) error {
+	return d.use(func(db *bolt.DB) error {
+		return db.Update(func(tx *bolt.Tx) error { return f(tx.Bucket(bucket)) })
+	})
+}
+
+// Clear removes what is cached. Values without a date stay: they are kept here, but are no copy of anything.
+func (d *BoltDatabase) Clear(bucket []byte) error {
+	return d.use(func(db *bolt.DB) error {
+		return db.Update(func(tx *bolt.Tx) error {
+			keep := map[string][]byte{}
+			tx.Bucket(bucket).ForEach(func(key, value []byte) error {
+				if expire, _ := ParseCacheItem(value); expire == 0 {
+					keep[string(key)] = bytes.Clone(value)
+				}
+				return nil
+			})
+			if err := tx.DeleteBucket(bucket); err != nil {
+				return err
+			}
+			b, err := tx.CreateBucket(bucket)
+			if err != nil {
+				return err
+			}
+			for key, value := range keep {
+				if err := b.Put([]byte(key), value); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	})
 }
 
 // MaintenanceRefreshHandler ...
 func (d *BoltDatabase) MaintenanceRefreshHandler() {
-	CreateBackup(d.db, d.backupFilePath)
-	CacheCleanup(d.db)
-
-	tickerBackup := time.NewTicker(backupPeriod)
-	tickerCleanup := time.NewTicker(cleanupPeriod)
-
-	defer tickerBackup.Stop()
-	defer tickerCleanup.Stop()
-	defer close(d.quit)
-
-	for {
-		select {
-		case <-tickerBackup.C:
-			go CreateBackup(d.db, d.backupFilePath)
-		case <-tickerCleanup.C:
-			go CacheCleanup(d.db)
-		case <-d.quit:
-			return
-		}
-	}
+	d.maintain(d.cleanup, func() {
+		d.use(func(db *bolt.DB) error {
+			d.backup(db, copyWorthKeeping)
+			return nil
+		})
+	})
 }
 
-// CreateBackup ...
-func CreateBackup(db *bolt.DB, backupPath string) {
-	if config.Args.DisableBackup {
-		return
-	}
-	if stat, err := os.Stat(backupPath); err == nil && time.Since(stat.ModTime()) < backupPeriod {
-		log.Infof("Skipping backup due to newer modification date of %s", backupPath)
-		return
-	}
-
-	defer perf.ScopeTimer()()
-
-	// Replaced as a whole: an unfinished copy must not take the place of a good backup
-	tmp := backupPath + ".tmp"
-	err := db.View(func(tx *bolt.Tx) error { return tx.CopyFile(tmp, 0600) })
-	if err == nil {
-		err = os.Rename(tmp, backupPath)
-	}
+// copyWorthKeeping copies the cache without what is expired, and without the answers of servers: these are nearly all
+// of it, and can be requested again.
+func copyWorthKeeping(from *bolt.Tx, path string) error {
+	dst, err := openBolt(path)
 	if err != nil {
-		os.Remove(tmp)
-		log.Errorf("Could not save database backup at %s: %s", backupPath, err)
-		return
+		return err
 	}
-	log.Infof("Database backup saved at: %s", backupPath)
+	defer dst.Close()
+
+	now := util.NowInt64()
+	return dst.Update(func(to *bolt.Tx) error {
+		for _, bucket := range CacheBuckets {
+			b, err := to.CreateBucketIfNotExists(bucket)
+			if err != nil {
+				return err
+			}
+			if err := from.Bucket(bucket).ForEach(func(key, value []byte) error {
+				if isExpired(value, now) || bytes.Contains(key, []byte("reqapi.")) {
+					return nil
+				}
+				return b.Put(key, value)
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
-// RestoreBackup ...
-func RestoreBackup(databasePath string, backupPath string) {
-	log.Warningf("Restoring backup from '%s' to '%s'", backupPath, databasePath)
-
-	// Remove existing library.db if needed
-	if _, err := os.Stat(databasePath); err == nil {
-		if err := os.Remove(databasePath); err != nil {
-			log.Warningf("Could not delete existing library file (%s): %s", databasePath, err)
-			return
-		}
-	}
-
-	// Restore backup if exists
-	if _, err := os.Stat(backupPath); err == nil {
-		errorMsg := fmt.Sprintf("Could not restore backup from '%s' to '%s': ", backupPath, databasePath)
-
-		srcFile, err := os.Open(backupPath)
-		if err != nil {
-			log.Warning(errorMsg, err)
-			return
-		}
-		defer srcFile.Close()
-
-		destFile, err := os.Create(databasePath)
-		if err != nil {
-			log.Warning(errorMsg, err)
-			return
-		}
-		defer destFile.Close()
-
-		if _, err := io.Copy(destFile, srcFile); err != nil {
-			log.Warning(errorMsg, err)
-			return
-		}
-
-		if err := destFile.Sync(); err != nil {
-			log.Warning(errorMsg, err)
-			return
-		}
-
-		log.Warningf("Restored backup to %s", databasePath)
-	}
-}
-
-// CacheCleanup ...
-func CacheCleanup(db *bolt.DB) {
+// cleanup removes what is expired, and the space it took.
+func (d *BoltDatabase) cleanup() {
 	defer perf.ScopeTimer()()
 
 	now := util.NowInt64()
 	for _, bucket := range CacheBuckets {
-		if !BucketExists(db, bucket) {
-			continue
-		}
+		d.remove(bucket, func(_, value []byte) bool { return isExpired(value, now) })
+	}
 
-		expired := func(value []byte) bool {
-			expire, _ := ParseCacheItem(value)
-			return expire < now
-		}
-		toRemove := []string{}
-		ForEach(db, bucket, func(key []byte, value []byte) error {
-			if expired(value) {
-				toRemove = append(toRemove, string(key))
-			}
-
+	// bolt never makes the file smaller, and writes the list of its free pages with each change: with a gigabyte of them,
+	// for example when all has expired during a vacation, each write took 10 times longer.
+	// shortcut: a cache with more than 32 MB in use is not compacted, on a microSD card that would block all reads for too long.
+	var used, free int64
+	d.use(func(db *bolt.DB) error {
+		return db.View(func(tx *bolt.Tx) error {
+			free = int64(db.Stats().FreeAlloc)
+			used = tx.Size() - free
 			return nil
 		})
-
-		if len(toRemove) > 0 {
-			log.Debugf("Removing %d invalidated items from cache", len(toRemove))
-			db.Update(func(tx *bolt.Tx) error {
-				b := tx.Bucket(bucket)
-				for _, key := range toRemove {
-					// It can have got a new value meanwhile
-					if value := b.Get([]byte(key)); value != nil && expired(value) {
-						b.Delete([]byte(key))
-					}
-				}
-				return nil
-			})
+	})
+	if free > 64<<20 && used <= 32<<20 {
+		if err := d.Compress(); err != nil {
+			log.Errorf("Could not compact the cache: %s", err)
 		}
+	}
+}
+
+// remove deletes the items that match.
+func (d *BoltDatabase) remove(bucket []byte, match func(key, value []byte) bool) {
+	var keys [][]byte
+	d.view(bucket, func(b *bolt.Bucket) error {
+		return b.ForEach(func(key, value []byte) error {
+			if match(key, value) {
+				keys = append(keys, bytes.Clone(key))
+			}
+			return nil
+		})
+	})
+	if len(keys) == 0 {
+		return
+	}
+
+	log.Debugf("Removing %d items from cache", len(keys))
+	if err := d.update(bucket, func(b *bolt.Bucket) error {
+		for _, key := range keys {
+			// It can have got a new value meanwhile
+			if value := b.Get(key); value != nil && match(key, value) {
+				if err := b.Delete(key); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		log.Errorf("Could not remove items from cache: %s", err)
 	}
 }
 
 // DeleteWithPrefix ...
 func (d *BoltDatabase) DeleteWithPrefix(bucket []byte, prefix []byte) {
-	if d == nil {
-		return
-	}
-
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
-	toRemove := []string{}
-	ForEach(d.db, bucket, func(key []byte, v []byte) error {
-		if bytes.HasPrefix(key, prefix) {
-			toRemove = append(toRemove, string(key))
-		}
-
-		return nil
-	})
-
-	if len(toRemove) > 0 {
-		log.Debugf("Deleting %d items from cache", len(toRemove))
-		BatchDelete(d.db, bucket, toRemove)
-	}
-}
-
-//
-//	Callback operations
-//
-
-// ForEach ...
-func ForEach(db *bolt.DB, bucket []byte, callback callBackWithError) error {
-	return db.View(func(tx *bolt.Tx) error {
-		tx.Bucket(bucket).ForEach(callback)
-		return nil
-	})
+	d.remove(bucket, func(key, _ []byte) bool { return bytes.HasPrefix(key, prefix) })
 }
 
 //
 // Cache operations
 //
 
-// ParseCacheItem ...
+// ParseCacheItem returns when an item expires, 0 if it has no date, and its value.
 func ParseCacheItem(item []byte) (int64, []byte) {
-	if len(item) < 11 {
+	if len(item) < 10 {
 		return 0, nil
 	}
 
 	expire, _ := strconv.ParseInt(string(item[0:10]), 10, 64)
-	return expire, item[11:]
+	return expire, item[min(11, len(item)):]
+}
+
+// isExpired is false for a value without a date: that is no copy of anything, like the menus and the Jellyfin key.
+func isExpired(value []byte, now int64) bool {
+	expire, _ := ParseCacheItem(value)
+	return expire > 0 && expire < now
 }
 
 // GetCachedBytes ...
-func (d *BoltDatabase) GetCachedBytes(bucket []byte, key string) (cacheValue []byte, err error) {
-	if d == nil {
-		return nil, nil
-	}
-
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
-	var value []byte
-	err = d.db.View(func(tx *bolt.Tx) error {
-		// A copy, as bolt's value is only valid inside the transaction
-		value = bytes.Clone(tx.Bucket(bucket).Get([]byte(key)))
-		return nil
-	})
-
+func (d *BoltDatabase) GetCachedBytes(bucket []byte, key string) ([]byte, error) {
+	value, err := d.GetBytes(bucket, key)
 	if err != nil || len(value) == 0 {
-		return
+		return nil, err
 	}
 
-	// Expired and invalid keys are left to CacheCleanup: deleting here would need the write lock while this read lock is held
+	// Expired and invalid keys are left to cleanup, deleting here could delete the value that replaces them
 	expire, v := ParseCacheItem(value)
 	if expire > 0 && expire < util.NowInt64() {
 		return nil, errors.New("Key Expired")
@@ -481,19 +311,10 @@ func (d *BoltDatabase) GetCachedObject(bucket []byte, key string, item any) (err
 
 // GetBytes ...
 func (d *BoltDatabase) GetBytes(bucket []byte, key string) (value []byte, err error) {
-	if d == nil {
-		return
-	}
-
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
-	err = d.db.View(func(tx *bolt.Tx) error {
-		// A copy, as bolt's value is only valid inside the transaction
-		value = bytes.Clone(tx.Bucket(bucket).Get([]byte(key)))
+	err = d.view(bucket, func(b *bolt.Bucket) error {
+		value = bytes.Clone(b.Get([]byte(key))) // a copy, as bolt's value is only valid inside the transaction
 		return nil
 	})
-
 	return
 }
 
@@ -522,17 +343,7 @@ func (d *BoltDatabase) GetObject(bucket []byte, key string, item any) (err error
 
 // SetCachedBytes ...
 func (d *BoltDatabase) SetCachedBytes(bucket []byte, seconds int, key string, value []byte) error {
-	if d == nil {
-		return nil
-	}
-
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
-	return d.db.Update(func(tx *bolt.Tx) error {
-		value = append([]byte(strconv.Itoa(util.NowPlusSecondsInt(seconds))+"|"), value...)
-		return tx.Bucket(bucket).Put([]byte(key), value)
-	})
+	return d.SetBytes(bucket, key, append([]byte(strconv.Itoa(util.NowPlusSecondsInt(seconds))+"|"), value...))
 }
 
 // SetCachedBool ...
@@ -561,16 +372,7 @@ func (d *BoltDatabase) SetCachedObject(bucket []byte, seconds int, key string, i
 
 // SetBytes ...
 func (d *BoltDatabase) SetBytes(bucket []byte, key string, value []byte) error {
-	if d == nil {
-		return nil
-	}
-
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
-	return d.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucket).Put([]byte(key), value)
-	})
+	return d.update(bucket, func(b *bolt.Bucket) error { return b.Put([]byte(key), value) })
 }
 
 // SetObject ...
@@ -590,46 +392,21 @@ func (d *BoltDatabase) SetObject(bucket []byte, key string, item any) error {
 
 // Delete ...
 func (d *BoltDatabase) Delete(bucket []byte, key string) error {
-	if d == nil {
-		return nil
-	}
-
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
-	return d.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucket).Delete([]byte(key))
-	})
-}
-
-// BatchDelete ...
-func BatchDelete(db *bolt.DB, bucket []byte, keys []string) error {
-	return db.Batch(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucket)
-		for _, key := range keys {
-			b.Delete([]byte(key))
-		}
-		return nil
-	})
+	return d.update(bucket, func(b *bolt.Bucket) error { return b.Delete([]byte(key)) })
 }
 
 // Compress ...
-func (d *BoltDatabase) Compress() (err error) {
+func (d *BoltDatabase) Compress() error {
 	if d == nil {
-		return
+		return nil
 	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	d.db.Close()
-
-	err = CompressBoltDB(config.Get(), d.filePath, d.compressFilePath)
-
-	// Also after a failure, for example on a full disk: the old file is still there
-	db, errOpen := CreateBoltDB(config.Get(), d.filePath, d.backupFilePath)
-	if errOpen == nil {
+	db, err := d.compress(d.db)
+	if db != nil {
 		d.db = db
 	}
-	return cmp.Or(err, errOpen)
+	return err
 }

@@ -34,7 +34,7 @@ func ClearCache(ctx *gin.Context) {
 			return
 		}
 
-		database.GetCache().RecreateBucket(database.CommonBucket)
+		database.GetCache().Clear(database.CommonBucket)
 	}
 
 	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30200]")

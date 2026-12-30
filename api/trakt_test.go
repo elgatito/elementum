@@ -156,7 +156,7 @@ func TestMovieMenu(t *testing.T) {
 		traktList(w, 2, func(i int) string { return `{"movie": ` + movieJSON(i+10) + `}` })
 	})
 	const id = 712 // the second one: in the library, on both lists and watched
-	if err := database.GetStormDB().Save(&database.LibraryItem{Key: "m", ID: id, MediaType: library.MovieType, State: library.StateActive}); err != nil {
+	if err := database.GetStormDB().Save(&database.LibraryItem{Key: database.LibraryItemKey(library.MovieType, id), ID: id, MediaType: library.MovieType, State: library.StateActive}); err != nil {
 		t.Fatal(err)
 	}
 	uid.SetInContainer(uid.WatchlistedMoviesContainer, uid.MovieType, id, true)

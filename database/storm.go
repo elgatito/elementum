@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/elgatito/elementum/config"
-	"github.com/elgatito/elementum/exit"
 )
 
 // GetStorm returns common database
@@ -33,62 +31,22 @@ func GetStormDB() *storm.DB {
 
 // InitStormDB ...
 func InitStormDB(conf *config.Configuration) (*StormDatabase, error) {
-	databasePath := filepath.Join(conf.Info.Profile, stormFileName)
-	backupPath := filepath.Join(conf.Info.Profile, backupStormFileName)
-	compressPath := filepath.Join(conf.Info.Profile, compressStormFileName)
-
-	db, err := CreateStormDB(conf, databasePath, backupPath)
-	if err != nil || db == nil {
-		return nil, errors.New("database not created")
-	}
-
-	if err := migrateLibraryItems(db); err != nil {
-		log.Warningf("Could not migrate library items: %s", err)
-	}
-
-	stormDatabase = &StormDatabase{
-		db:        db,
-		isCaching: false,
-
-		quit: make(chan struct{}, 5),
-
-		fileName: stormFileName,
-		filePath: databasePath,
-
-		backupFileName: backupStormFileName,
-		backupFilePath: backupPath,
-
-		compressFilePath: compressPath,
-	}
-
-	stormDatabase.mu.Lock()
-	defer stormDatabase.mu.Unlock()
-
-	return stormDatabase, nil
-}
-
-// CreateStormDB ...
-func CreateStormDB(conf *config.Configuration, databasePath, backupPath string) (*storm.DB, error) {
-	defer func() {
-		if r := recover(); r != nil {
-			log.Errorf("Got critical error while creating Storm: %v", r)
-			RestoreBackup(databasePath, backupPath)
-			exit.Exit(exit.ExitCodeError)
-		}
-	}()
-
-	db, err := storm.Open(databasePath, storm.BoltOptions(0600, &bolt.Options{
-		ReadOnly: false,
-		Timeout:  15 * time.Second,
-		NoSync:   true,
-	}))
-
+	d := &StormDatabase{Database: newDatabase(conf.Info.Profile, stormFileName, false)}
+	db, err := d.open()
 	if err != nil {
-		log.Warningf("Could not open database at %s: %s", databasePath, err)
+		return nil, err
+	}
+	if d.db, err = storm.Open(d.filePath, storm.UseDB(db)); err != nil {
+		db.Close()
 		return nil, err
 	}
 
-	return db, nil
+	if err := migrateLibraryItems(d.db); err != nil {
+		log.Warningf("Could not migrate library items: %s", err)
+	}
+
+	stormDatabase = d
+	return d, nil
 }
 
 // migrateLibraryItems re-keys LibraryItem rows, stored by TMDB ID only, to LibraryItemKey.
@@ -129,25 +87,11 @@ func (d *StormDatabase) MaintenanceRefreshHandler() {
 		return
 	}
 
-	CreateBackup(d.db.Bolt, d.backupFilePath)
-
-	tickerBackup := time.NewTicker(backupPeriod)
-	tickerCleanup := time.NewTicker(cleanupPeriod)
-
-	defer tickerBackup.Stop()
-	defer tickerCleanup.Stop()
-	defer close(d.quit)
-
-	for {
-		select {
-		case <-tickerBackup.C:
-			go CreateBackup(d.db.Bolt, d.backupFilePath)
-		case <-tickerCleanup.C:
-			go CacheCleanup(d.db.Bolt)
-		case <-d.quit:
-			return
-		}
-	}
+	d.maintain(func() {}, func() {
+		d.mu.RLock()
+		defer d.mu.RUnlock()
+		d.backup(d.db.Bolt, func(tx *bolt.Tx, path string) error { return tx.CopyFile(path, 0600) })
+	})
 }
 
 // Close ...
@@ -157,25 +101,12 @@ func (d *StormDatabase) Close() {
 	}
 
 	log.Info("Closing Storm Database")
-
-	d.IsClosed = true
-	// Let it sleep to keep up all the active tasks
-	time.Sleep(100 * time.Millisecond)
+	d.stop()
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-
-	d.quit <- struct{}{}
+	d.markClosed(d.db.Bolt) // synced, as the power is often switched off right after
 	d.db.Close()
-}
-
-// GetFilename returns bolt filename
-func (d *Database) GetFilename() string {
-	if d == nil {
-		return ""
-	}
-
-	return d.fileName
 }
 
 // AddSearchHistory adds query to search history, according to media type
@@ -186,26 +117,16 @@ func (d *StormDatabase) AddSearchHistory(historyType, query string) {
 
 	defer perf.ScopeTimer()()
 
-	var qh QueryHistory
-
-	if err := d.db.One("ID", fmt.Sprintf("%s|%s", historyType, query), &qh); err == nil {
-		qh.Dt = time.Now()
-		d.db.Update(&qh)
-		return
-	}
-
-	qh = QueryHistory{
+	d.db.Save(&QueryHistory{
 		ID:    fmt.Sprintf("%s|%s", historyType, query),
 		Dt:    time.Now(),
 		Type:  historyType,
 		Query: query,
-	}
+	})
 
-	d.db.Save(&qh)
-
-	var qhs []QueryHistory
-	d.db.Select(q.Eq("Type", historyType)).Skip(historyMaxSize).Find(&qhs)
-	for _, qh := range qhs {
+	var old []QueryHistory
+	d.db.Select(q.Eq("Type", historyType)).OrderBy("Dt").Reverse().Skip(historyMaxSize).Find(&old)
+	for _, qh := range old {
 		d.db.DeleteStruct(&qh)
 	}
 }
@@ -223,7 +144,6 @@ func (d *StormDatabase) CleanSearchHistory(historyType string) {
 	for _, q := range qs {
 		d.db.DeleteStruct(&q)
 	}
-	d.db.ReIndex(&QueryHistory{})
 }
 
 // RemoveSearchHistory removes query from the history
@@ -239,7 +159,6 @@ func (d *StormDatabase) RemoveSearchHistory(historyType, query string) {
 	for _, q := range qs {
 		d.db.DeleteStruct(&q)
 	}
-	d.db.ReIndex(&QueryHistory{})
 }
 
 // CleanupTorrentLink ...
@@ -481,7 +400,7 @@ func (d *StormDatabase) AddTorrentHistory(infoHash, name string, b []byte) {
 }
 
 // Compress ...
-func (d *StormDatabase) Compress() (err error) {
+func (d *StormDatabase) Compress() error {
 	if d == nil || d.db == nil {
 		return errors.New("Database not initialized")
 	}
@@ -489,14 +408,13 @@ func (d *StormDatabase) Compress() (err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	d.db.Close()
-
-	err = CompressBoltDB(config.Get(), d.filePath, d.compressFilePath)
-
-	// Also after a failure, for example on a full disk: the old file is still there
-	db, errOpen := CreateStormDB(config.Get(), d.filePath, d.backupFilePath)
+	db, err := d.compress(d.db.Bolt)
+	if db == nil {
+		return err
+	}
+	opened, errOpen := storm.Open(d.filePath, storm.UseDB(db))
 	if errOpen == nil {
-		d.db = db
+		d.db = opened
 	}
 	return cmp.Or(err, errOpen)
 }
