@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata" // Windows and small systems have no time zones that Go can read
 
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
@@ -169,6 +171,25 @@ func WatchedShowsProgress(refresh bool) ([]*ProgressShow, error) {
 	}), nil
 }
 
+// InAirZone returns t in the time zone the show airs in. Trakt's times are in UTC, where an American evening is already the next day.
+func (show *Show) InAirZone(t time.Time) time.Time {
+	if show.Airs != nil {
+		if zone, err := time.LoadLocation(show.Airs.Timezone); err == nil {
+			return t.In(zone)
+		}
+	}
+	return t
+}
+
+// airDay returns the day of a first_aired of the show or its episodes, like TMDB's air dates. It is empty without a date.
+func (show *Show) airDay(firstAired string) string {
+	aired, err := time.Parse(time.RFC3339, firstAired)
+	if err != nil {
+		return ""
+	}
+	return show.InAirZone(aired).Format(time.DateOnly)
+}
+
 // ToListItem ...
 func (show *Show) ToListItem() (item *xbmc.ListItem) {
 	defer perf.ScopeTimer()()
@@ -182,10 +203,7 @@ func (show *Show) ToListItem() (item *xbmc.ListItem) {
 		}
 	}
 	if item == nil {
-		aired := "" // a show can have no date yet
-		if firstAired, err := time.Parse(time.RFC3339, show.FirstAired); err == nil {
-			aired = firstAired.Format(time.DateOnly)
-		}
+		aired := show.airDay(show.FirstAired)
 		item = &xbmc.ListItem{
 			Label: show.Title,
 			Info: &xbmc.ListItemInfo{
@@ -275,7 +293,8 @@ func (episode *Episode) ToListItem(show *Show) (item *xbmc.ListItem) {
 			runtime = show.Runtime * 60
 		}
 
-		firstAired, _ := time.Parse(time.RFC3339, episode.FirstAired)
+		aired := show.airDay(episode.FirstAired)
+		year, _ := strconv.Atoi(strings.Split(aired, "-")[0])
 		item = &xbmc.ListItem{
 			Label:  episodeLabel,
 			Label2: fmt.Sprintf("%f", episode.Rating),
@@ -289,8 +308,9 @@ func (episode *Episode) ToListItem(show *Show) (item *xbmc.ListItem) {
 				Plot:          episode.Overview,
 				PlotOutline:   episode.Overview,
 				Rating:        episode.Rating,
-				Year:          firstAired.Year(),
-				Aired:         firstAired.Format(time.DateOnly),
+				Year:          year,
+				Date:          aired,
+				Aired:         aired,
 				Duration:      runtime,
 				Genre:         show.Genres,
 				Code:          show.IDs.IMDB,

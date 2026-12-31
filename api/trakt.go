@@ -225,6 +225,7 @@ func renderCalendarMovies(isDVD bool) traktRender[trakt.CalendarMovie] {
 			item.Label = fmt.Sprintf(`%s | [B]%s[/B]`,
 				util.ApplyColor(aired.Format(dateFormat), conf.TraktCalendarsColorDate), util.ApplyColor(item.Label, conf.TraktCalendarsColorShow))
 			item.Info.Title = item.Label
+			item.Info.Date = aired.Format(time.DateOnly) // Kodi sorts by it
 			return setMovieItem(xbmcHost, item, m.Movie.IDs.TMDB, m.Movie.Year)
 		})
 	}
@@ -240,7 +241,6 @@ type listedEpisode struct {
 
 	showName, showOriginalName, name string
 	seasonNumber, number             int
-	airDate                          string
 	aired                            time.Time
 	isAired                          bool
 }
@@ -250,9 +250,8 @@ func newListedEpisode(show *trakt.Show, epi *trakt.Episode) *listedEpisode {
 		traktShow: show, traktEpisode: epi,
 		showName: show.Title, showOriginalName: show.Title, name: epi.Title,
 		seasonNumber: epi.Season, number: epi.Number,
-		airDate: epi.FirstAired,
 	}
-	airDateFormat := time.RFC3339
+	airDate, airDateFormat := epi.FirstAired, time.RFC3339
 	language := config.Get().Language
 
 	if !config.Get().ForceUseTrakt && show.IDs.TMDB != 0 {
@@ -261,7 +260,7 @@ func newListedEpisode(show *trakt.Show, epi *trakt.Episode) *listedEpisode {
 			e.showName, e.showOriginalName = e.show.GetName(), e.show.OriginalName
 		}
 		if e.episode != nil {
-			e.airDate, airDateFormat = e.episode.GetLowestAirDate(e.airDate, airDateFormat)
+			airDate, airDateFormat = e.episode.GetLowestAirDate(airDate, airDateFormat)
 			e.seasonNumber, e.number, e.name = e.episode.SeasonNumber, e.episode.EpisodeNumber, e.episode.Name
 			if e.show != nil {
 				e.name = e.episode.GetName(e.show)
@@ -269,15 +268,18 @@ func newListedEpisode(show *trakt.Show, epi *trakt.Episode) *listedEpisode {
 		}
 	}
 	// items from other trackers carry no Trakt id to look the air date up with
-	if e.airDate == "" && show.IDs.Trakt != 0 {
+	if airDate == "" && show.IDs.Trakt != 0 {
 		for _, other := range trakt.GetSeasonEpisodes(show.IDs.Trakt, e.seasonNumber) {
 			if other != nil && other.Number == epi.Number {
-				e.airDate, airDateFormat = other.FirstAired, time.RFC3339
+				airDate, airDateFormat = other.FirstAired, time.RFC3339
 				break
 			}
 		}
 	}
-	e.aired, e.isAired = util.AirDateWithAiredCheck(e.airDate, airDateFormat, config.Get().ShowEpisodesOnReleaseDay)
+	e.aired, e.isAired = util.AirDateWithAiredCheck(airDate, airDateFormat, config.Get().ShowEpisodesOnReleaseDay)
+	if airDateFormat == time.RFC3339 { // TMDB's dates are days already
+		e.aired = show.InAirZone(e.aired)
+	}
 	return e
 }
 
@@ -296,10 +298,14 @@ func (e *listedEpisode) listItem(dateFormat, colorDate, colorShow, colorEpisode,
 	if !e.isAired {
 		colorEpisode = colorUnaired
 	}
-	item.Info.Aired, item.Info.DateAdded, item.Info.Premiered = e.airDate, e.airDate, e.airDate
-	item.Label = fmt.Sprintf(`%s | [B]%s[/B] - [I]%s[/I]`,
-		util.ApplyColor(e.aired.Format(dateFormat), colorDate), util.ApplyColor(e.showName, colorShow),
+	item.Label = fmt.Sprintf(`[B]%s[/B] - [I]%s[/I]`, util.ApplyColor(e.showName, colorShow),
 		util.ApplyColor(fmt.Sprintf(`%dx%02d %s`, e.seasonNumber, e.number, e.name), colorEpisode))
+	day := ""
+	if !e.aired.IsZero() { // an episode can have no date yet
+		day = e.aired.Format(time.DateOnly)
+		item.Label = util.ApplyColor(e.aired.Format(dateFormat), colorDate) + " | " + item.Label
+	}
+	item.Info.Date, item.Info.Aired, item.Info.DateAdded, item.Info.Premiered = day, day, day, day
 	item.Info.Title = item.Label
 	return item
 }
@@ -366,17 +372,13 @@ func renderProgressShows(ctx *gin.Context, shows []*trakt.ProgressShow, _, _ int
 		return item
 	})
 
-	aired := func(i *xbmc.ListItem) time.Time {
-		t, _ := time.Parse(time.DateOnly, i.Info.Aired)
-		return t
-	}
 	switch conf.TraktProgressSort {
 	case trakt.ProgressSortShow:
 		slices.SortFunc(items, func(a, b *xbmc.ListItem) int { return cmp.Compare(a.Info.TVShowTitle, b.Info.TVShowTitle) })
 	case trakt.ProgressSortAiredNewer:
-		slices.SortFunc(items, func(a, b *xbmc.ListItem) int { return aired(b).Compare(aired(a)) })
+		slices.SortFunc(items, func(a, b *xbmc.ListItem) int { return cmp.Compare(b.Info.Aired, a.Info.Aired) })
 	case trakt.ProgressSortAiredOlder:
-		slices.SortFunc(items, func(a, b *xbmc.ListItem) int { return aired(a).Compare(aired(b)) })
+		slices.SortFunc(items, func(a, b *xbmc.ListItem) int { return cmp.Compare(a.Info.Aired, b.Info.Aired) })
 	}
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "episodes", items))
 }

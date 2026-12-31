@@ -140,6 +140,7 @@ func (episode *Episode) ToListItem(show *Show, season *Season) *xbmc.ListItem {
 		Label2: fmt.Sprintf("%f", episode.VoteAverage),
 		Info: &xbmc.ListItemInfo{
 			Year:          year,
+			Date:          episode.AirDate,
 			Aired:         episode.AirDate,
 			Count:         rand.Int(),
 			Title:         episodeLabel,

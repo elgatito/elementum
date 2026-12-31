@@ -179,6 +179,7 @@ func (season *Season) ToListItem(show *Show) *xbmc.ListItem {
 		Label: name,
 		Info: &xbmc.ListItemInfo{
 			Year:          year,
+			Date:          season.AirDate,
 			Aired:         season.AirDate,
 			Count:         rand.Int(),
 			Title:         name,

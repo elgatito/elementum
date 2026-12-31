@@ -27,6 +27,7 @@ type kodiItem struct {
 	Label      string                  `json:"label"`
 	Path       string                  `json:"path"`
 	Menu       [][]string              `json:"context_menu"`
+	Info       xbmc.ListItemInfo       `json:"info"`
 	Properties xbmc.ListItemProperties `json:"properties"`
 }
 
@@ -343,6 +344,9 @@ func TestCalendars(t *testing.T) {
 	}
 
 	config.Get().TraktCalendarsHideWatched = false
+	if got := open("/movies/trakt/calendars/releases")[0].Info; got.Date != "2999-02-02" || got.Premiered != "2999-01-25" {
+		t.Errorf("DVD calendar: date %s, premiered %s", got.Date, got.Premiered)
+	}
 	items := open("/shows/trakt/calendars/shows")
 	if items[0].Path != "plugin://test/search?q=S+S02E05" {
 		t.Errorf("path: %s", items[0].Path)
@@ -350,6 +354,22 @@ func TestCalendars(t *testing.T) {
 	want := []string{"/library/show/add/800", "/shows/", "/show/800/season/2/episode/5/unwatched", "/show/800/watchlist/add", "/show/800/collection/add", "/show/800/seasons", "/setviewmode/episodes"}
 	if got := items[0].menuPaths(); !slices.Equal(got, want) {
 		t.Errorf("menu:\n%v, want\n%v", got, want)
+	}
+}
+
+// The day is the one where the show airs, and an episode without a date has none in its label.
+func TestListedEpisodeDay(t *testing.T) {
+	stubKodi(t, func(http.ResponseWriter, *http.Request) {})
+	show := &trakt.Show{Object: trakt.Object{Title: "S", IDs: &trakt.IDs{}}, Airs: &trakt.Airs{Timezone: "America/New_York"}}
+	for firstAired, want := range map[string][2]string{
+		"2025-01-10T02:00:00.000Z": {"2025-01-09", "09.01.2025 | [B]S[/B] - [I]1x02 E[/I]"},
+		"":                         {"", "[B]S[/B] - [I]1x02 E[/I]"},
+	} {
+		epi := &trakt.Episode{Title: "E", Season: 1, Number: 2, FirstAired: firstAired, IDs: &trakt.IDs{}}
+		item := newListedEpisode(show, epi).listItem("02.01.2006", "none", "none", "none", "none")
+		if i := item.Info; item.Label != want[1] || i.Date != want[0] || i.Aired != want[0] || i.Premiered != want[0] {
+			t.Errorf("aired %q: %q, date %q, aired %q, premiered %q", firstAired, item.Label, i.Date, i.Aired, i.Premiered)
+		}
 	}
 }
 
@@ -378,6 +398,8 @@ func TestProgress(t *testing.T) {
 		{trakt.ProgressSortWatched, false, []string{"S3", "S2", "S1"}},
 		{trakt.ProgressSortWatched, true, []string{"S3", "S1"}},
 		{trakt.ProgressSortShow, false, []string{"S1", "S2", "S3"}},
+		{trakt.ProgressSortAiredNewer, false, []string{"S2", "S1", "S3"}},
+		{trakt.ProgressSortAiredOlder, false, []string{"S3", "S1", "S2"}},
 	} {
 		cfg := config.Get() // a request can replace it
 		cfg.TraktProgressSort, cfg.TraktProgressHideUnaired = c.sort, c.hide
