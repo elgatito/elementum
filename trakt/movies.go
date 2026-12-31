@@ -123,6 +123,8 @@ func (movie *Movie) ToListItem() (item *xbmc.ListItem) {
 				Title:         movie.Title,
 				OriginalTitle: movie.Title,
 				Year:          movie.Year,
+				Date:          movie.Released,
+				Premiered:     movie.Released,
 				Genre:         movie.Genres,
 				Plot:          movie.Overview,
 				PlotOutline:   movie.Overview,

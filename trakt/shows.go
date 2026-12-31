@@ -182,7 +182,10 @@ func (show *Show) ToListItem() (item *xbmc.ListItem) {
 		}
 	}
 	if item == nil {
-		firstAired, _ := time.Parse(time.RFC3339, show.FirstAired)
+		aired := "" // a show can have no date yet
+		if firstAired, err := time.Parse(time.RFC3339, show.FirstAired); err == nil {
+			aired = firstAired.Format(time.DateOnly)
+		}
 		item = &xbmc.ListItem{
 			Label: show.Title,
 			Info: &xbmc.ListItemInfo{
@@ -190,7 +193,9 @@ func (show *Show) ToListItem() (item *xbmc.ListItem) {
 				Title:         show.Title,
 				OriginalTitle: show.Title,
 				Year:          show.Year,
-				Aired:         firstAired.Format(time.DateOnly),
+				Date:          aired,
+				Aired:         aired,
+				Premiered:     aired,
 				Genre:         show.Genres,
 				Plot:          show.Overview,
 				PlotOutline:   show.Overview,
