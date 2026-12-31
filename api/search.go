@@ -60,7 +60,7 @@ func Search(s *bittorrent.Service) gin.HandlerFunc {
 
 		fakeTmdbID := searchID(query)
 		existingTorrent := s.HasTorrentByQuery(query)
-		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || (existingTorrent.IsNextFile.Load() && config.Get().SmartEpisodeChoose) || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
+		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying() || (existingTorrent.IsNextFile.Load() && config.Get().SmartEpisodeChoose) || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
 			xbmcHost.PlayURLWithTimeout(URLQuery(
 				URLForXBMC("%s", runAction),
 				"resume", existingTorrent.InfoHash(),

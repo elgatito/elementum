@@ -35,3 +35,25 @@ func TestWithPlayedBuffer(t *testing.T) {
 		}
 	}
 }
+
+// The buffer ends with the piece of its last byte. The one after it is not needed to start, and can belong to another file.
+func TestBufferPieces(t *testing.T) {
+	tor := &Torrent{pieceLength: 8, pieceCount: 10, totalSize: 77}
+	for _, c := range []struct {
+		fileOffset, off, length int64
+		first, last             int
+		size                    int64
+	}{
+		{0, 0, 16, 0, 1, 16},
+		{0, 0, 17, 0, 2, 24},
+		{4, 0, 8, 0, 1, 16},
+		{4, 12, 8, 2, 2, 8},
+		{60, 13, 4, 9, 9, 5}, // the last piece is shorter
+		{60, 0, 100, 7, 9, 21},
+	} {
+		first, last, _, size := tor.getBufferSize(c.fileOffset, c.off, c.length)
+		if first != c.first || last != c.last || size != c.size {
+			t.Errorf("%+v: pieces %d-%d, %d bytes", c, first, last, size)
+		}
+	}
+}

@@ -159,7 +159,7 @@ func testService(t *testing.T, cfg *config.Configuration) *Service {
 	}
 	cfg.ListenInterfaces = l.Addr().String()
 	l.Close()
-	s := &Service{config: cfg, Players: map[string]*Player{}, alertsBroadcaster: broadcast.New[*Alert]()}
+	s := &Service{config: cfg, alertsBroadcaster: broadcast.New[*Alert]()}
 	s.q = NewQueue(s)
 	settings := testSettings(0)
 	settings.SetStr("listen_interfaces", cfg.ListenInterfaces)

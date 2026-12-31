@@ -35,18 +35,18 @@ func TestListEntryIDs(t *testing.T) {
 
 func TestWatchedBody(t *testing.T) {
 	day := time.Date(2025, 10, 21, 12, 0, 0, 0, time.UTC)
-	body := watchedBody([]*tracker.WatchedItem{
+	body := tracker.HistoryBody([]*tracker.WatchedItem{
 		{Item: tracker.Item{Type: tracker.MovieType, IDs: tracker.IDs{TMDB: 272}}, LastWatchedAt: day},
 		{Item: tracker.Item{Type: tracker.EpisodeType, IDs: tracker.IDs{TMDB: 1396}, Season: 1, Episode: 3}},
 		{Item: tracker.Item{Type: tracker.EpisodeType, IDs: tracker.IDs{TMDB: 1396}, Season: 1, Episode: 4}},
 		{Item: tracker.Item{Type: tracker.SeasonType, IDs: tracker.IDs{TMDB: 1396}, Season: 2}},
-	})
+	}, toIDs)
 
 	b, _ := json.Marshal(body)
 	want := `{"movies":[{"ids":{"tmdb":272},"watched_at":"2025-10-21T12:00:00Z"}],` +
 		`"shows":[{"ids":{"tmdb":1396},"seasons":[{"number":1,"episodes":[{"number":3},{"number":4}]},{"number":2}]}]}`
 	if string(b) != want {
-		t.Errorf("watchedBody =\n%s\nwant\n%s", b, want)
+		t.Errorf("HistoryBody =\n%s\nwant\n%s", b, want)
 	}
 }
 

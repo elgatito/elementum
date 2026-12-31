@@ -478,7 +478,7 @@ func MovieLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 		}
 
 		existingTorrent := s.HasTorrentByID(movie.ID)
-		if existingTorrent != nil && !listMode && (config.Get().SilentStreamStart || existingTorrent.IsPlaying.Load() || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
+		if existingTorrent != nil && !listMode && (config.Get().SilentStreamStart || existingTorrent.IsPlaying() || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
 			rURL := URLQuery(URLForXBMC("%s", runAction),
 				"doresume", doresume,
 				"resume", existingTorrent.InfoHash(),

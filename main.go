@@ -127,10 +127,10 @@ func setupLogging() {
 		`%{color}%{level:.4s}  %{module:-12s} ▶ %{shortfunc:-15s}  %{color:reset}%{message}`,
 	))
 	logging.SetBackend(
-		logging.NewBackendFormatter(logging.NewLogBackend(config.LogFile, "", 0), logging.MustStringFormatter(
+		logging.NewBackendFormatter(logging.NewLogBackend(util.SecretsHider{Writer: config.LogFile}, "", 0), logging.MustStringFormatter(
 			`%{time:2006-01-02 15:04:05.000} %{level:.4s}  %{module:-12s} ▶ %{shortfunc:-15s}  %{message}`,
 		)),
-		logging.NewLogBackend(console, "", 0))
+		logging.NewLogBackend(util.SecretsHider{Writer: console}, "", 0))
 
 	if err != nil {
 		log.Warningf("Could not write the log to %s, using the folder in the settings: %s", config.Args.LogPath, err)
@@ -279,8 +279,7 @@ func main() {
 	http.Handle("/", api.Routes(s, shutdown, console, config.LogFile))
 
 	http.Handle("/files/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Connection", "close")
-		handler := http.StripPrefix("/files/", http.FileServer(bittorrent.NewTorrentFS(s, r)))
+		handler := http.StripPrefix("/files/", bittorrent.FileServer(bittorrent.NewTorrentFS(s, r)))
 		handler.ServeHTTP(w, r)
 	}))
 

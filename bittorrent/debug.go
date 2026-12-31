@@ -1,6 +1,7 @@
 package bittorrent
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/util/ip"
 	"github.com/elgatito/elementum/xbmc"
 )
@@ -123,8 +125,18 @@ func writeTail(w io.Writer, r io.ReadSeeker, limit int64) error {
 	if _, err := r.Seek(max(0, size-limit), io.SeekStart); err != nil {
 		return err
 	}
-	_, err = io.Copy(w, io.LimitReader(r, limit)) // the log grows meanwhile
-	return err
+	lines := bufio.NewReader(io.LimitReader(r, limit)) // the log grows meanwhile
+	for {
+		line, err := lines.ReadBytes('\n')
+		if _, err := w.Write(util.HideSecrets(line)); err != nil { // of Kodi's other add-ons as well
+			return err
+		}
+		if err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
 }
 
 func writeHeader(w http.ResponseWriter, title string) {

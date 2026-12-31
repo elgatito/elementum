@@ -69,18 +69,3 @@ func TestPastebinLink(t *testing.T) {
 		t.Errorf("no service works: got %d %q", code, link)
 	}
 }
-
-func TestSecretsAreNotUploaded(t *testing.T) {
-	for in, want := range map[string]string{
-		"for show with map[api_key:[abc123] language:[en]] on https": "for show with map[api_key:[***] language:[en]] on https",
-		"GET /3/movie?api_key=abc&language=en":                       "GET /3/movie?api_key=***&language=en",
-		"http://tracker/announce?passkey=0123abc&x=1":                "http://tracker/announce?passkey=***&x=1",
-		`{"access_token": "abc.def", "refresh_token":"ghi"}`:         `{"access_token": "***", "refresh_token":"***"}`,
-		"map[Authorization:[Bearer abc.def] Accept:[*/*]]":           "map[Authorization:[Bearer ***] Accept:[*/*]]",
-		"Simkl token refreshed, API key check passed":                "Simkl token refreshed, API key check passed",
-	} {
-		if got := string(secretRe.ReplaceAll([]byte(in), []byte("$1$2***"))); got != want {
-			t.Errorf("%s\n got %s\nwant %s", in, got, want)
-		}
-	}
-}

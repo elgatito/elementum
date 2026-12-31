@@ -16,26 +16,32 @@ func TestBufferWithoutKodiNeedsExternal(t *testing.T) {
 }
 
 func TestGetActivePlayerSkipsExternal(t *testing.T) {
-	s := &Service{Players: map[string]*Player{
-		"api": {t: &Torrent{}, p: &PlayerParams{Playing: true, External: true}},
-	}}
+	s := &Service{}
+	tor := &Torrent{}
+	s.AttachPlayer(&Player{t: tor, p: &PlayerParams{External: true}})
 	if p := s.GetActivePlayer(); p != nil {
 		t.Fatal("external player returned")
 	}
-	kodi := &Player{t: &Torrent{}, p: &PlayerParams{Playing: true}}
-	s.Players["kodi"] = kodi
-	if p := s.GetActivePlayer(); p != kodi {
+	// The next episode of the same torrent starts before the last one has ended
+	last, next := &Player{t: tor, p: &PlayerParams{}}, &Player{t: tor, p: &PlayerParams{}}
+	s.AttachPlayer(last)
+	if p := s.GetActivePlayer(); p != last {
 		t.Fatal("Kodi player not returned")
+	}
+	s.AttachPlayer(next)
+	s.DetachPlayer(last)
+	if p := s.GetActivePlayer(); p != next {
+		t.Fatal("the player of the next episode not returned")
 	}
 }
 
 // An API session stopped while its reused torrent still waits for metadata: Close releases the torrent
 // once, and Buffer must not release it again.
 func TestStopReusedTorrentBeforeBuffer(t *testing.T) {
-	s := &Service{Players: map[string]*Player{}}
+	s := &Service{}
 	tor := &Torrent{infoHash: "abc"}
-	kodi := &Player{s: s, t: tor, p: &PlayerParams{Playing: true}}
-	s.Players["abc"] = kodi
+	kodi := &Player{s: s, t: tor, p: &PlayerParams{}}
+	s.AttachPlayer(kodi)
 	tor.PlayerAttached.Store(1) // Kodi plays it too, so nobody removes it
 
 	p := NewPlayer(s, PlayerParams{External: true, ResumeHash: "abc"}, nil)
@@ -46,22 +52,17 @@ func TestStopReusedTorrentBeforeBuffer(t *testing.T) {
 	}
 	p.Close()
 
-	for i := 0; i < 100 && tor.PlayerAttached.Load() != 1; i++ {
-		time.Sleep(10 * time.Millisecond) // Close detaches in a goroutine
-	}
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // Close detaches in a goroutine
 	if n := tor.PlayerAttached.Load(); n != 1 {
 		t.Fatalf("PlayerAttached %d, want 1", n)
 	}
-	s.mu.Lock()
-	if s.Players["abc"] != kodi {
+	if s.GetActivePlayer() != kodi {
 		t.Fatal("API player detach dropped Kodi's player entry")
 	}
-	delete(s.Players, "abc")
-	s.mu.Unlock()
+	s.DetachPlayer(kodi)
 
 	s.AttachPlayer(p) // stopped during processMetadata, attached afterwards
-	if len(s.Players) != 0 {
+	if len(s.players) != 0 {
 		t.Fatal("closed player was registered")
 	}
 }

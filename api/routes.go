@@ -17,6 +17,7 @@ import (
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/trakt"
+	"github.com/elgatito/elementum/util"
 
 	"github.com/dustin/go-humanize"
 	"github.com/gin-gonic/gin"
@@ -37,7 +38,7 @@ var logFormatter = func(param gin.LogFormatterParams) string {
 	if param.Latency > time.Minute {
 		param.Latency = param.Latency.Truncate(time.Second)
 	}
-	return fmt.Sprintf("[GIN] %v |%s %3d %s| %13v | %8s | %15s |%s %-7s %s %#v\n%s",
+	return string(util.HideSecrets(fmt.Appendf(nil, "[GIN] %v |%s %3d %s| %13v | %8s | %15s |%s %-7s %s %#v\n%s",
 		param.TimeStamp.Format("2006/01/02 - 15:04:05"),
 		statusColor, param.StatusCode, resetColor,
 		param.Latency,
@@ -46,7 +47,7 @@ var logFormatter = func(param gin.LogFormatterParams) string {
 		methodColor, param.Method, resetColor,
 		param.Path,
 		param.ErrorMessage,
-	)
+	)))
 }
 
 // isAPI reports whether a path is the JSON API's, the interface meant for other apps.
@@ -135,7 +136,7 @@ func Auth() gin.HandlerFunc {
 // Routes ...
 func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *gin.Engine {
 	r := gin.New()
-	r.Use(gin.RecoveryWithWriter(io.MultiWriter(config.LogFile, gin.DefaultErrorWriter)))
+	r.Use(gin.RecoveryWithWriter(util.SecretsHider{Writer: io.MultiWriter(config.LogFile, gin.DefaultErrorWriter)}))
 
 	for _, out := range logs {
 		r.Use(gin.LoggerWithConfig(gin.LoggerConfig{

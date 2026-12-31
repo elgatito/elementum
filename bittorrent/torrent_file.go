@@ -534,7 +534,7 @@ func (t *TorrentFile) Download() ([]byte, error) {
 		// first "part" and only if there is no "=" in it (so it is not from Burst).
 		if !strings.Contains(parts[1], "=") {
 			uri += "|" + parts[1]
-			log.Debugf("Added private token %q back to URL", parts[1])
+			log.Debug("Added private token back to URL")
 		}
 	}
 	req, err := http.NewRequest("GET", uri, nil)

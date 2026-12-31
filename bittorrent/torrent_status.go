@@ -179,7 +179,7 @@ func (t *Torrent) FreshStatus() *TorrentStatus {
 func (t *Torrent) isIdle() bool {
 	st := t.GetStatus()
 	return (st.Paused || st.IsFinished) && st.NumPeers == 0 && st.DownloadRate == 0 && st.UploadRate == 0 &&
-		!st.MovingStorage && !t.IsBuffering.Load() && !t.IsPlaying.Load()
+		!st.MovingStorage && !t.IsBuffering.Load() && !t.IsPlaying()
 }
 
 // prioritizeLoop follows the readers of what is played. One loop for all: with a timer in each of hundreds of torrents
@@ -197,7 +197,7 @@ func (s *Service) prioritizeLoop() {
 			return
 		case <-ticker.C:
 			for _, t := range s.q.All() {
-				if t.IsPlaying.Load() || t.IsNextFile.Load() {
+				if t.followsReaders() {
 					go t.PrioritizePieces()
 				}
 			}

@@ -66,7 +66,7 @@ func TestIsIdle(t *testing.T) {
 	} {
 		tor := &Torrent{}
 		tor.status.Store(&tc.status)
-		tor.IsPlaying.Store(tc.playing)
+		setPlaying(tor, tc.playing)
 		if got := tor.isIdle(); got != tc.want {
 			t.Errorf("%s: idle = %v", name, got)
 		}

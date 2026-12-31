@@ -97,7 +97,7 @@ func TestCancelledUnpackingLeavesNoFile(t *testing.T) {
 	tor := &Torrent{BufferProgress: 100, muBuffer: &sync.RWMutex{}}
 	tor.status.Store(&TorrentStatus{})
 	tor.IsRarArchive.Store(true)
-	tor.IsBufferingFinished.Store(true)
+	tor.IsBufferingFinished.Set()
 	p := NewPlayer(&Service{config: &config.Configuration{DownloadPath: dir}}, PlayerParams{External: true}, nil)
 	p.t = tor
 	p.chosenFile = &File{Path: "show/movie.rar"}

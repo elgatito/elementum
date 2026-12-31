@@ -61,13 +61,20 @@ func newTestTorrent(t *testing.T) *Torrent {
 	return tor
 }
 
+func setPlaying(tor *Torrent, playing bool) {
+	tor.playing.Store(0)
+	if playing {
+		tor.playing.Store(1)
+	}
+}
+
 // A buffer that is almost full makes its missing pieces time critical, which raises them to the top priority.
 // The preload of the next file does not, it would outrank the file that is playing.
 func TestAlmostFullBufferIsUrged(t *testing.T) {
 	tor := newTestTorrent(t)
 	tick := func(playing bool, progress float64) int {
 		tor.withHandle(func(th lt.TorrentHandle) { th.PiecePriority(0, 3) })
-		tor.IsPlaying.Store(playing)
+		setPlaying(tor, playing)
 		tor.IsBuffering.Store(true)
 		tor.BufferPiecesProgress = map[int]float64{0: progress}
 		tor.bufferTickerEvent()
@@ -109,7 +116,7 @@ func TestStalledBufferIsUrged(t *testing.T) {
 		{"preload", true, []float64{0.5, 0.5, 0.5, 0.5, 0.5, 0.5}, 0},
 	} {
 		tor.ResetBuffering()
-		tor.IsPlaying.Store(c.playing)
+		setPlaying(tor, c.playing)
 		tor.IsBuffering.Store(true)
 		tor.withHandle(func(th lt.TorrentHandle) { th.PiecePriority(0, 3) })
 

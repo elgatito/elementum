@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -57,7 +56,6 @@ type Torrent struct {
 	title          string
 	infoHash       string
 	readers        map[int64]*TorrentFSEntry
-	reservedPieces []int
 	lastPriorities []int // piece priorities set last
 	trackers       sync.Map
 
@@ -82,10 +80,10 @@ type Torrent struct {
 
 	IsMarkedToMove           atomic.Bool
 	moveFailed               atomic.Bool
-	IsPlaying                atomic.Bool
+	playing                  atomic.Int32 // players whose file is playing, see IsPlaying
 	IsPaused                 atomic.Bool
 	IsBuffering              atomic.Bool
-	IsBufferingFinished      atomic.Bool
+	IsBufferingFinished      event.Event
 	IsSeeding                atomic.Bool
 	IsRarArchive             atomic.Bool
 	IsNextFile               atomic.Bool
@@ -135,8 +133,7 @@ func NewTorrent(service *Service, handle lt.TorrentHandle, info lt.TorrentInfo, 
 		torrentFile:     path,
 		DownloadStorage: downloadStorage,
 
-		readers:        map[int64]*TorrentFSEntry{},
-		reservedPieces: []int{},
+		readers: map[int64]*TorrentFSEntry{},
 
 		awaitingPieces: roaring.NewBitmap(),
 		demandPieces:   roaring.NewBitmap(),
@@ -205,6 +202,7 @@ func (t *Torrent) Watch() {
 		updateMetadataTicker.Stop()
 	}()
 
+	checks := 0
 	for {
 		select {
 		case <-tc:
@@ -216,18 +214,21 @@ func (t *Torrent) Watch() {
 			return
 
 		case <-t.bufferTicker.C:
-			go t.bufferTickerEvent()
+			// The player waits for the last piece, so that is noticed sooner than the next line of the log
+			if checks++; checks%bufferChecks == 0 || t.isBuffered() {
+				go t.bufferTickerEvent()
+			}
 
 		case <-t.bufferFinished:
 			go t.bufferFinishedEvent()
 
 		case <-t.nextTimer.C:
-			if t.IsNextFile.CompareAndSwap(true, false) {
+			if t.IsNextFile.CompareAndSwap(true, false) && t.PlayerAttached.Load() <= 0 {
 				go t.Service.RemoveTorrent(ui.For(nil), t, RemoveOptions{})
 			}
 
 		case <-updateMetadataTicker.C:
-			if t.IsPlaying.Load() && !t.IsSeeding.Load() {
+			if t.IsPlaying() && !t.IsSeeding.Load() {
 				go t.UpdateTorrentMetadata()
 			}
 		}
@@ -301,7 +302,7 @@ func (t *Torrent) bufferTickerEvent() {
 			default: // the last tick told it already
 			}
 		} else {
-			t.IsBufferingFinished.Store(false)
+			t.IsBufferingFinished.Clear()
 			if t.BufferProgressPrevious >= t.BufferProgress {
 				t.BufferProgress = t.BufferProgressPrevious
 				if t.GetState() != StatusChecking {
@@ -318,14 +319,15 @@ func (t *Torrent) bufferTickerEvent() {
 			stallLimit = bufferUrgeStart
 		}
 		// The preload of the next file must not outrank the pieces of the file that is playing
-		if (thisProgress >= bufferUrgeProgress || t.bufferStalled >= stallLimit) && !t.IsPlaying.Load() {
+		if (thisProgress >= bufferUrgeProgress || t.bufferStalled >= stallLimit) && !t.IsPlaying() {
 			t.urgeBuffer()
 		}
 	}
 }
 
 const (
-	bufferTickInterval = time.Second
+	bufferTickInterval = time.Second // of bufferTickerEvent
+	bufferChecks       = 4           // for each of them, see Watch
 	// How long a torrent waits for the playback of its next file
 	nextFileTimeout = 15 * time.Minute
 	// How much ahead of a reader is downloaded before anything else, see PrioritizePieces
@@ -382,13 +384,26 @@ func (t *Torrent) GetHumanizedSpeeds() (down, up string) {
 	return humanize.Bytes(uint64(downInt)), humanize.Bytes(uint64(upInt))
 }
 
+// isBuffered reports whether the whole buffer is downloaded
+func (t *Torrent) isBuffered() bool {
+	t.muBuffer.RLock()
+	defer t.muBuffer.RUnlock()
+
+	for piece := range t.BufferPiecesProgress {
+		if !t.hasPiece(piece) {
+			return false
+		}
+	}
+	return len(t.BufferPiecesProgress) > 0
+}
+
 func (t *Torrent) bufferFinishedEvent() {
 	t.muBuffer.Lock()
 	log.Infof("Buffer finished: %#v, %#v", t.IsBuffering.Load(), t.BufferPiecesProgress)
 
 	t.BufferPiecesProgress = map[int]float64{}
 	t.IsBuffering.Store(false)
-	t.IsBufferingFinished.Store(true)
+	t.IsBufferingFinished.Set()
 
 	t.muBuffer.Unlock()
 
@@ -408,11 +423,13 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 
 	defer perf.ScopeTimer()()
 
-	t.bufferTicker.Reset(bufferTickInterval)
+	t.bufferTicker.Reset(bufferTickInterval / bufferChecks)
 
-	startBufferSize := t.Service.GetBufferSize()
+	// Not more than the file, the pieces after it belong to other files
+	startBufferSize := min(t.Service.GetBufferSize(), file.Size)
+	endBufferSize := min(int64(config.Get().EndBufferSize), file.Size)
 	preBufferStart, preBufferEnd, preBufferOffset, preBufferSize := t.getBufferSize(file.Offset, 0, startBufferSize)
-	postBufferStart, postBufferEnd, postBufferOffset, postBufferSize := t.getBufferSize(file.Offset, file.Size-int64(config.Get().EndBufferSize), int64(config.Get().EndBufferSize))
+	postBufferStart, postBufferEnd, postBufferOffset, postBufferSize := t.getBufferSize(file.Offset, file.Size-endBufferSize, endBufferSize)
 
 	// TODO: Remove this piece of buffer adjustment?
 	// if config.Get().AutoAdjustBufferSize && preBufferEnd-preBufferStart < 10 {
@@ -481,12 +498,14 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 
 	t.muBuffer.Lock()
 	t.IsBuffering.Store(true)
-	t.IsBufferingFinished.Store(false)
+	t.IsBufferingFinished.Clear()
 	t.BufferProgress = 0
 	t.BufferProgressPrevious = 0
 	t.bufferStalled = 0
 	t.BufferLength = preBufferSize + postBufferSize
 
+	// Another file may have been buffered in advance
+	t.BufferPiecesProgress = map[int]float64{}
 	for i := preBufferStart; i <= preBufferEnd; i++ {
 		t.BufferPiecesProgress[i] = 0
 	}
@@ -521,6 +540,7 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 	curPiece := 0
 
 	t.muDemandPieces.Lock()
+	t.demandPieces.Clear()
 	t.withHandle(func(th lt.TorrentHandle) {
 		if isStartup {
 			piecesPriorities := th.GetPiecePriorities()
@@ -545,6 +565,7 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 		}
 	})
 	t.muDemandPieces.Unlock()
+	t.ResetReaders() // they leave memory for these pieces
 
 	// Using libtorrent hack to pause and resume the torrent
 	if config.Get().UseLibtorrentPauseResume && isStartup {
@@ -559,8 +580,9 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 			th.ForceDhtAnnounce()
 		}
 
-		// As long as file storage has many enabled pieces, we make sure buffer pieces are sent immediately
-		if !t.IsMemoryStorage() {
+		// As long as file storage has many enabled pieces, we make sure buffer pieces are sent immediately.
+		// The file that is playing goes before the next one.
+		if !t.IsMemoryStorage() && !t.IsPlaying() {
 			for curPiece = preBufferStart; curPiece <= preBufferEnd; curPiece++ { // get this part
 				th.SetPieceDeadline(curPiece, 0)
 			}
@@ -611,16 +633,7 @@ func (t *Torrent) getBufferSize(fileOffset int64, off, length int64) (startPiece
 	pieceOffset := offsetStart % t.pieceLength
 	offset = offsetStart - pieceOffset
 
-	offsetEnd := offsetStart + length
-	pieceOffsetEnd := offsetEnd % t.pieceLength
-	endPiece = int(math.Ceil(float64(offsetEnd) / float64(t.pieceLength)))
-
-	if pieceOffsetEnd == 0 {
-		endPiece--
-	}
-	if endPiece >= t.pieceCount {
-		endPiece = t.pieceCount - 1
-	}
+	endPiece = min(int((offsetStart+length-1)/t.pieceLength), t.pieceCount-1) // the one with the last byte
 
 	size = int64(endPiece-startPiece+1) * t.pieceLength
 
@@ -643,7 +656,8 @@ func (t *Torrent) PrioritizePiece(piece int, waited time.Duration) {
 	t.muAwaitingPieces.Lock()
 	defer t.muAwaitingPieces.Unlock()
 
-	if t.IsBuffering.Load() || t.th == nil || t.Closer.IsSet() {
+	// The next file is buffered while this one plays
+	if (t.IsBuffering.Load() && !t.IsPlaying()) || t.th == nil || t.Closer.IsSet() {
 		return
 	}
 
@@ -689,7 +703,7 @@ func (t *Torrent) PrioritizePieces() {
 	t.muDemandPieces.RLock()
 	defer t.muDemandPieces.RUnlock()
 
-	if (t.IsBuffering.Load() && t.demandPieces.IsEmpty()) || t.IsSeeding.Load() || (!t.IsPlaying.Load() && !t.IsNextFile.Load()) || t.th == nil || t.Closer.IsSet() {
+	if (t.IsBuffering.Load() && t.demandPieces.IsEmpty()) || t.IsSeeding.Load() || !t.followsReaders() || t.th == nil || t.Closer.IsSet() {
 		return
 	}
 
@@ -704,18 +718,18 @@ func (t *Torrent) PrioritizePieces() {
 	readerProgress := map[int]float64{}
 	readerPieces := make([]int, t.pieceCount)
 
+	// File storage downloads sequentially, where libtorrent looks only at the top priority: without it, everything missing
+	// before the reader's position, like what a seek skipped, is downloaded first.
+	topPieces, demandPriority := 0, 3
+	if !t.IsMemoryStorage() && t.pieceLength > 0 {
+		topPieces, demandPriority = max(int(readerWindow/t.pieceLength), 3), 7
+	}
+
 	i := t.demandPieces.Iterator()
 	for i.HasNext() {
 		idx := int(i.Next())
-		readerPieces[idx] = 3
+		readerPieces[idx] = demandPriority
 		readerProgress[idx] = 0
-	}
-
-	// File storage downloads sequentially, where libtorrent looks only at the top priority: without it, everything missing
-	// before the reader's position, like what a seek skipped, is downloaded first.
-	topPieces := 0
-	if !t.IsMemoryStorage() && t.pieceLength > 0 {
-		topPieces = max(int(readerWindow/t.pieceLength), 3)
 	}
 
 	t.muAwaitingPieces.RLock()
@@ -724,25 +738,21 @@ func (t *Torrent) PrioritizePieces() {
 		log.Debugf("Reader range: %+v", pr)
 
 		for curPiece := pr.Begin; curPiece <= pr.End; curPiece++ {
-			if t.awaitingPieces.ContainsInt(curPiece) {
-				readerPieces[curPiece] = 7
-			} else {
-				pos := curPiece - pr.Begin
-				switch {
-				case pos < topPieces:
-					readerPieces[curPiece] = 7
-				case pos <= 0:
-					readerPieces[curPiece] = 6
-				case pos <= 2:
-					readerPieces[curPiece] = 5
-				case pos <= 5:
-					readerPieces[curPiece] = 4
-				case pos <= 9:
-					readerPieces[curPiece] = 3
-				default:
-					readerPieces[curPiece] = 2
-				}
+			priority := 2
+			switch pos := curPiece - pr.Begin; {
+			case pos < topPieces, t.awaitingPieces.ContainsInt(curPiece):
+				priority = 7
+			case pos <= 0:
+				priority = 6
+			case pos <= 2:
+				priority = 5
+			case pos <= 5:
+				priority = 4
+			case pos <= 9:
+				priority = 3
 			}
+			// Another reader can need the same piece sooner
+			readerPieces[curPiece] = max(readerPieces[curPiece], priority)
 			readerProgress[curPiece] = 0
 		}
 	}
@@ -819,15 +829,8 @@ func (t *Torrent) PrioritizePieces() {
 		for _, piece := range piecesKeys {
 			readerVector.Add(piece)
 		}
-		reservedVector := lt.NewStdVectorInt()
-		defer lt.DeleteStdVectorInt(reservedVector)
-		for _, piece := range t.reservedPieces {
-			reservedVector.Add(piece)
-		}
-
 		t.withHandle(func(lt.TorrentHandle) {
 			t.ms.UpdateReaderPieces(readerVector)
-			t.ms.UpdateReservedPieces(reservedVector)
 		})
 	}
 
@@ -938,13 +941,17 @@ func (t *Torrent) piecesProgress(pieces map[int]float64) {
 	completed := 0
 	t.muAwaitingPieces.Lock()
 	for piece := range pieces {
-		if t.hasPiece(piece) {
-			completed++
-			pieces[piece] = 1.0
-
-			if t.awaitingPieces.ContainsInt(piece) {
-				t.awaitingPieces.Remove(uint32(piece))
+		if !t.hasPiece(piece) {
+			if pieces[piece] == 1 {
+				pieces[piece] = 0 // memory storage has dropped it
 			}
+			continue
+		}
+		completed++
+		pieces[piece] = 1.0
+
+		if t.awaitingPieces.ContainsInt(piece) {
+			t.awaitingPieces.Remove(uint32(piece))
 		}
 	}
 	t.muAwaitingPieces.Unlock()
@@ -1401,28 +1408,23 @@ func (t *Torrent) SaveMetainfo(path string) (string, error) {
 	return path, util.ReplaceFile(path, out, 0644, durable)
 }
 
-// GetReadaheadSize ...
-func (t *Torrent) GetReadaheadSize() (ret int64) {
-	defer perf.ScopeTimer()()
-
-	defaultRA := int64(50 * 1024 * 1024)
+// GetReadaheadSize returns how much all readers together can download ahead
+func (t *Torrent) GetReadaheadSize() int64 {
 	if !t.IsMemoryStorage() {
-		return defaultRA
+		return 50 * 1024 * 1024
 	}
 
-	size := defaultRA
-	if t.Storage() != nil && len(t.readers) > 0 {
-		size = lt.GetMemorySize()
-	}
-	if size < 0 {
-		return 0
-	}
+	t.muDemandPieces.RLock()
+	defer t.muDemandPieces.RUnlock()
 
-	return int64(t.MemorySize - (int64(len(t.reservedPieces)+2))*t.pieceLength)
+	// What does not fit in memory would push out something else that is needed
+	return t.MemorySize - (int64(t.demandPieces.GetCardinality())+2)*t.pieceLength
 }
 
 // ResetReaders ...
 func (t *Torrent) ResetReaders() {
+	perReaderSize := t.GetReadaheadSize() // before the lock: PrioritizePieces takes both locks in the other order
+
 	t.muReaders.Lock()
 	defer t.muReaders.Unlock()
 
@@ -1430,7 +1432,6 @@ func (t *Torrent) ResetReaders() {
 		return
 	}
 
-	perReaderSize := t.GetReadaheadSize()
 	countActive := float64(0)
 	countIdle := float64(0)
 	countHead := float64(0)
@@ -1483,6 +1484,18 @@ func (t *Torrent) ResetReaders() {
 			log.Infof("Setting readahead for reader %d as %s", r.id, humanize.Bytes(uint64(size)))
 		}
 	}
+}
+
+// IsPlaying reports whether a player plays a file of the torrent. When one episode follows another, the player of the next one can
+// start before the last one has noticed its end, so they are counted.
+func (t *Torrent) IsPlaying() bool {
+	return t.playing.Load() > 0
+}
+
+// followsReaders reports whether pieces are prioritized for the readers. An external player reads a file without
+// Kodi knowing that it plays.
+func (t *Torrent) followsReaders() bool {
+	return t.IsPlaying() || t.IsNextFile.Load() || (t.PlayerAttached.Load() > 0 && t.HasReaders())
 }
 
 // HasReaders reports whether any HTTP reader has the torrent's files open
@@ -1803,18 +1816,17 @@ func (t *Torrent) HasAvailableFiles() bool {
 }
 
 // GetFilePieces ...
-func (t *Torrent) GetFilePieces(files lt.FileStorage, idx int) (ret PieceRange) {
-	ret.Begin, ret.End = t.byteRegionPieces(files.FileOffset(idx), files.FileSize(idx))
-	return
+func (t *Torrent) GetFilePieces(files lt.FileStorage, idx int) PieceRange {
+	return t.byteRegionPieces(files.FileOffset(idx), files.FileSize(idx))
 }
 
-func (t *Torrent) byteRegionPieces(off, size int64) (begin, end int) {
+func (t *Torrent) byteRegionPieces(off, size int64) (pr PieceRange) {
 	if t.pieceLength <= 0 {
 		return
 	}
 
-	begin = max(0, int(off/t.pieceLength))
-	end = min(t.pieceCount-1, int((off+size-1)/t.pieceLength))
+	pr.Begin = min(int(off/t.pieceLength), t.pieceCount)
+	pr.End = min(int((off+size-1)/t.pieceLength), t.pieceCount-1)
 
 	return
 }
@@ -2537,8 +2549,9 @@ func (t *Torrent) ResetBuffering() {
 	t.muBuffer.Lock()
 	defer t.muBuffer.Unlock()
 
+	t.bufferTicker.Stop()
 	t.IsBuffering.Store(false)
-	t.IsBufferingFinished.Store(false)
+	t.IsBufferingFinished.Clear()
 	t.BufferLength = 0
 	t.BufferProgress = 0
 	t.BufferProgressPrevious = 0

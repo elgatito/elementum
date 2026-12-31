@@ -3,6 +3,12 @@ package bittorrent
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,5 +34,54 @@ func TestWaitForPieceStopsWhenClientLeaves(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("still waiting after the client left")
+	}
+}
+
+// noStart is a folder with files whose first 5 bytes are not downloaded yet.
+type noStart struct {
+	http.Dir
+	t *testing.T
+}
+
+type noStartFile struct {
+	http.File
+	t *testing.T
+}
+
+func (d noStart) Open(name string) (http.File, error) {
+	f, err := d.Dir.Open(name)
+	return noStartFile{f, d.t}, err
+}
+
+func (f noStartFile) Read(b []byte) (int, error) {
+	if pos, _ := f.Seek(0, io.SeekCurrent); pos < 5 {
+		f.t.Errorf("reads from %d, the player would wait for it", pos)
+	}
+	return f.File.Read(b)
+}
+
+// A seek needs only the part of the file that the player asks for, and a HEAD request nothing.
+func TestFileServerReadsOnlyWhatIsAsked(t *testing.T) {
+	dir := t.TempDir()
+	for name, want := range map[string]string{
+		"film.mkv": "video/x-matroska", "FILM.TS": "video/mp2t", "film.unknown": "application/octet-stream", "film.srt": "text/plain",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("0123456789"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var fs http.FileSystem = noStart{http.Dir(dir), t}
+		if name == "film.srt" {
+			fs = http.Dir(dir) // small, and players want to know that it is text
+		}
+		for method, body := range map[string]string{http.MethodGet: "5678", http.MethodHead: ""} {
+			r := httptest.NewRequest(method, "/"+name, nil)
+			r.Header.Set("Range", "bytes=5-8")
+			w := httptest.NewRecorder()
+			FileServer(fs).ServeHTTP(w, r)
+			ct := w.Header().Get("Content-Type")
+			if w.Code != http.StatusPartialContent || w.Body.String() != body || (!strings.HasPrefix(ct, want) && name != "film.srt") {
+				t.Errorf("%s %s: %d, %q, %s", method, name, w.Code, w.Body, ct)
+			}
+		}
 	}
 }

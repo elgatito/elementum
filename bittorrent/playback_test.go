@@ -75,7 +75,7 @@ func TestPlaybackFromMemoryReachesTheEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	neverReconnect(s)
-	tor.IsPlaying.Store(true)
+	tor.playing.Store(1)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()

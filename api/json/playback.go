@@ -166,7 +166,7 @@ func knownTorrent(ctx context.Context, b *PlaybackRequest) *bittorrent.TorrentFi
 	host := ui.ForClient(*b.ClientId)
 	if active != nil {
 		// As in Kodi, nothing to ask about a torrent that plays already or was prepared as the next episode.
-		yes := config.Get().SilentStreamStart || active.IsPlaying.Load() || (active.IsNextFile.Load() && config.Get().SmartEpisodeChoose)
+		yes := config.Get().SilentStreamStart || active.IsPlaying() || (active.IsNextFile.Load() && config.Get().SmartEpisodeChoose)
 		if !yes {
 			yes, _ = host.Confirm(ctx, ui.Question{Title: "Elementum", Message: fmt.Sprintf("LOCALIZE[30608];;[B]%s[/B]", active.Title()), Style: ui.ConfirmFocused, Default: true})
 		}
@@ -511,13 +511,6 @@ func keepAlive(ctx context.Context, sess *session) {
 // streamFS is the file system GetStream serves from: the torrents, as for /files/.
 var streamFS = func(r *http.Request) http.FileSystem { return bittorrent.NewTorrentFS(sessions.bts, r) }
 
-// videoTypes are set explicitly: Go's MIME table lacks most video types and sniffing calls Matroska "video/webm".
-var videoTypes = map[string]string{
-	".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/x-m4v", ".avi": "video/x-msvideo",
-	".webm": "video/webm", ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".mov": "video/quicktime",
-	".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg", ".flv": "video/x-flv",
-}
-
 // GetStream serves the session's chosen file to a valid signed link, with the same Range-capable handler as
 // /files/ (GET and HEAD). Every rejection is the same 403.
 func (Server) GetStream(c *gin.Context, id SessionIdParam, fileIndex int, p GetStreamParams) {
@@ -538,13 +531,9 @@ func (Server) GetStream(c *gin.Context, id SessionIdParam, fileIndex int, p GetS
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 	go keepAlive(ctx, seen)
-	if ct := videoTypes[strings.ToLower(filepath.Ext(path))]; ct != "" {
-		c.Header("Content-Type", ct) // else FileServer picks one by extension or content
-	}
-	c.Header("Connection", "close") // as /files/
 	r := c.Request.Clone(c.Request.Context())
 	r.URL.Path, r.URL.RawPath = "/"+filepath.ToSlash(path), ""
-	http.FileServer(streamFS(r)).ServeHTTP(c.Writer, r)
+	bittorrent.FileServer(streamFS(r)).ServeHTTP(c.Writer, r)
 }
 
 var torrentFileName = regexp.MustCompile(`^([0-9a-f]{40})(-[0-9a-f]{8})?\.torrent$`) // see TorrentFile.GenerateFileName

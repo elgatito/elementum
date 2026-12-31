@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -40,9 +43,7 @@ type TorrentFSEntry struct {
 	t   *Torrent
 	f   *File
 
-	totalLength int64
 	pieceLength int
-	numPieces   int
 
 	removed event.Event
 
@@ -66,6 +67,29 @@ func NewTorrentFS(service *Service, r *http.Request) *TorrentFS {
 		isHead: r.Method == "HEAD",
 		ctx:    r.Context(),
 	}
+}
+
+// videoTypes are set explicitly: Go's MIME table lacks most video types and sniffing calls Matroska "video/webm".
+var videoTypes = map[string]string{
+	".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/x-m4v", ".avi": "video/x-msvideo",
+	".webm": "video/webm", ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".mov": "video/quicktime",
+	".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg", ".flv": "video/x-flv",
+}
+
+// FileServer serves files to a player. It names the type of a file by its extension: http.FileServer reads the start of the
+// file for a type it does not know, so each seek and HEAD request waited until memory storage had the first piece again.
+func FileServer(fs http.FileSystem) http.Handler {
+	files := http.FileServer(fs)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ext := strings.ToLower(path.Ext(r.URL.Path))
+		if ct := videoTypes[ext]; ct != "" {
+			w.Header().Set("Content-Type", ct)
+		} else if !util.IsSubtitlesExt(ext) && mime.TypeByExtension(ext) == "" {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
+		w.Header().Set("Connection", "close")
+		files.ServeHTTP(w, r)
+	})
 }
 
 // Open ...
@@ -137,9 +161,7 @@ func NewTorrentFSEntry(file http.File, tfs *TorrentFS, t *Torrent, f *File, name
 		t:    t,
 		f:    f,
 
-		totalLength: t.totalSize,
 		pieceLength: int(t.pieceLength),
-		numPieces:   t.pieceCount,
 		storageType: t.DownloadStorage,
 		id:          lastReaderID.Add(1),
 
@@ -150,6 +172,14 @@ func NewTorrentFSEntry(file http.File, tfs *TorrentFS, t *Torrent, f *File, name
 	t.muReaders.Lock()
 	t.readers[tf.id] = tf
 	t.muReaders.Unlock()
+
+	// From now on the reader tells what is needed of a file that was buffered in advance. Else memory storage would
+	// download its first and last pieces again and again while it plays.
+	if !t.IsBuffering.Load() {
+		t.muDemandPieces.Lock()
+		t.demandPieces.RemoveRange(uint64(f.PieceStart), uint64(f.PieceEnd)+1)
+		t.muDemandPieces.Unlock()
+	}
 
 	t.ResetReaders()
 
@@ -341,12 +371,11 @@ func (tf *TorrentFSEntry) pieceFromOffset(offset int64) (int, int) {
 	return int(piece), int(pieceOffset)
 }
 
-// ReaderPiecesRange ...
-func (tf *TorrentFSEntry) ReaderPiecesRange() (ret PieceRange) {
+// ReaderPiecesRange returns the first and the last piece of the readahead. At the end of the file the last one can be before
+// the first one, as nothing more is needed.
+func (tf *TorrentFSEntry) ReaderPiecesRange() PieceRange {
 	pos, _ := tf.Pos()
-	ra := tf.Readahead()
-
-	return tf.byteRegionPieces(tf.torrentOffset(pos), ra)
+	return tf.t.byteRegionPieces(tf.f.Offset+pos, tf.Readahead())
 }
 
 // Readahead returns current reader readahead
@@ -365,30 +394,6 @@ func (tf *TorrentFSEntry) Readahead() int64 {
 // Pos returns current file position
 func (tf *TorrentFSEntry) Pos() (int64, error) {
 	return tf.File.Seek(0, io.SeekCurrent)
-}
-
-func (tf *TorrentFSEntry) torrentOffset(readerPos int64) int64 {
-	return tf.f.Offset + readerPos
-}
-
-// Returns the range of pieces [begin, end) that contains the extent of bytes.
-func (tf *TorrentFSEntry) byteRegionPieces(off, size int64) (pr PieceRange) {
-	if off >= tf.totalLength {
-		return
-	}
-	if off < 0 {
-		size += off
-		off = 0
-	}
-	if size <= 0 {
-		return
-	}
-
-	pl := int64(tf.pieceLength)
-	pr.Begin = max(0, int(off/pl))
-	pr.End = min(tf.numPieces-1, int((off+size-1)/pl))
-
-	return
 }
 
 // IsHead ...

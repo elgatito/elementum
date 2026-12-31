@@ -110,10 +110,8 @@ type Player struct {
 
 // PlayerParams ...
 type PlayerParams struct {
-	Playing           bool
 	Paused            bool
 	Seeked            bool
-	WasPlaying        bool
 	WasSeeked         bool
 	DoneAudio         bool
 	DoneSubtitles     bool
@@ -196,8 +194,6 @@ type CandidateFile struct {
 
 // NewPlayer ...
 func NewPlayer(bts *Service, params PlayerParams, xbmcHost *xbmc.XBMCHost) *Player {
-	params.Playing = true
-
 	btp := &Player{
 		s:        bts,
 		p:        &params,
@@ -266,7 +262,7 @@ func (btp *Player) SetTorrent(t *Torrent) {
 	btp.t = t
 
 	btp.t.IsBuffering.Store(false)
-	btp.t.IsBufferingFinished.Store(false)
+	btp.t.IsBufferingFinished.Clear()
 	btp.t.IsNextFile.Store(false)
 	btp.t.HasNextFile.Store(false)
 
@@ -368,7 +364,7 @@ func (btp *Player) Buffer() error {
 	if btp.p.Background {
 		log.Info("Skipping buffering for background download")
 		btp.t.IsBuffering.Store(false)
-		btp.t.IsBufferingFinished.Store(true)
+		btp.t.IsBufferingFinished.Set()
 		btp.t.IsNeedFinishNotification.Store(true)
 	} else {
 		btp.t.IsBuffering.Store(true)
@@ -389,7 +385,7 @@ func (btp *Player) Buffer() error {
 		log.Info("Chosen file is already downloaded, skipping buffer dialog")
 	}
 
-	if !btp.t.IsBufferingFinished.Load() && btp.xbmcHost != nil && !isDownloaded {
+	if !btp.t.IsBufferingFinished.IsSet() && btp.xbmcHost != nil && !isDownloaded {
 		btp.dialogProgress = ui.For(btp.xbmcHost).Progress(ui.Progress{Title: "Elementum"})
 		defer btp.dialogProgress.Close()
 
@@ -606,7 +602,7 @@ func (btp *Player) statusStrings(progress float64, status *TorrentStatus) (strin
 	}
 
 	// Bitrate
-	if btp.t.IsPlaying.Load() && btp.p.VideoDuration > 0 {
+	if btp.t.IsPlaying() && btp.p.VideoDuration > 0 {
 		bps := uint64(totalSize) / uint64(btp.p.VideoDuration)
 		line1 += fmt.Sprintf(" - LOCALIZE[30640] ~ %s (%.2f MBit)", humanize.Bytes(bps), float64(bps*8)/1000000)
 	}
@@ -731,10 +727,12 @@ func (btp *Player) Close() {
 		}
 	}
 
-	defer func() {
-		go btp.s.DetachPlayer(btp)
-		go btp.s.PlayerStop()
-	}()
+	go btp.s.DetachPlayer(btp)
+
+	// Others use the torrent as well, like the player of the next episode when it started before this one closes
+	if btp.t.PlayerAttached.Add(-1) > 0 {
+		return
+	}
 
 	if btp.t.HasNextFile.Load() && btp.IsWatched() {
 		log.Infof("Leaving torrent '%s' awaiting for next file playback", btp.t.Name())
@@ -742,8 +740,8 @@ func (btp *Player) Close() {
 		return
 	}
 
-	// Remove torrent only if this torrent is not needed for background download or other players are using it.
-	if !btp.p.Background && btp.t.PlayerAttached.Load() <= 1 {
+	// Remove torrent only if this torrent is not needed for background download.
+	if !btp.p.Background {
 		// If there is no chosen file - we stop the torrent and remove everything
 		btp.s.RemoveTorrent(btp.host(), btp.t, RemoveOptions{ForceDelete: btp.notEnoughSpace, IsWatched: btp.IsWatched()})
 	}
@@ -786,6 +784,7 @@ func watchCanceled(dialog ui.ProgressHandle, stop <-chan struct{}, cancel func()
 func (btp *Player) bufferDialog() {
 	oneSecond := time.NewTicker(1 * time.Second)
 	defer oneSecond.Stop()
+	buffered := btp.t.IsBufferingFinished.C()
 
 	for {
 		if finished, err := btp.updateBufferDialog(); finished {
@@ -803,6 +802,8 @@ func (btp *Player) bufferDialog() {
 			btp.Cancel()
 			btp.t.ResetBuffering()
 			return
+		case <-buffered:
+			buffered = nil // an archive is unpacked now
 		case <-oneSecond.C:
 			if btp.notEnoughSpace {
 				btp.bufferEvents.Broadcast(errNotEnoughSpace)
@@ -819,7 +820,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 		return false, nil
 	}
 
-	if (btp.dialogProgress == nil || btp.cancelled.IsSet()) && !btp.t.IsBufferingFinished.Load() {
+	if (btp.dialogProgress == nil || btp.cancelled.IsSet()) && !btp.t.IsBufferingFinished.IsSet() {
 		log.Debugf("Dialog not yet available")
 		return false, nil
 	}
@@ -944,15 +945,21 @@ func (btp *Player) findExtracted(destPath string) {
 	}
 }
 
-func (btp *Player) updateWatchTimes() {
+// updateWatchTimes takes the position from Kodi and reports whether it still plays this player's file.
+func (btp *Player) updateWatchTimes() bool {
 	watched, duration, ok := btp.xbmcHost.GetWatchTimes()
+	// Asked after the times, which can be of the next file: this one would not count as watched, and lose its resume point
+	if !btp.isPlayingOwnFile() {
+		return false
+	}
 	if !ok || (duration == 0 && btp.p.VideoDuration > 0) { // the playback ended between Kodi's two answers
-		return
+		return true
 	}
 	btp.p.WatchedTime, btp.p.VideoDuration = watched, duration
 	if btp.p.VideoDuration > 0 {
 		btp.p.WatchedProgress = btp.p.WatchedTime / btp.p.VideoDuration * 100
 	}
+	return true
 }
 
 // isPlayingOwnFile reports whether Kodi plays this player's file, not just anything:
@@ -1020,10 +1027,9 @@ func (btp *Player) playerLoop() {
 
 	if btp.p.External {
 		// Playback is driven by the API: UpdateExternal reports progress, Close ends it.
-		btp.p.Playing = true
-		btp.t.IsPlaying.Store(true)
+		btp.t.playing.Add(1)
 		<-btp.closer.C()
-		btp.t.IsPlaying.Store(false)
+		btp.t.playing.Add(-1)
 	} else if !btp.kodiPlayback() {
 		return
 	}
@@ -1069,16 +1075,14 @@ func (btp *Player) kodiPlayback() bool {
 		btp.p.TraktScrobbled = true
 	}
 
-	btp.t.IsPlaying.Store(true)
+	btp.t.playing.Add(1)
+	defer btp.t.playing.Add(-1)
 
-playbackLoop:
-	for {
-		if btp.p.Background || btp.xbmcHost == nil || !btp.isPlayingOwnFile() {
-			btp.t.IsPlaying.Store(false)
-			break playbackLoop
-		}
+	for !btp.p.Background && btp.xbmcHost != nil {
 		<-oneSecond.C
-		btp.updateWatchTimes()
+		if !btp.updateWatchTimes() {
+			break
+		}
 
 		// Trigger UpNext notification if Player is done with initialization
 		if btp.p.VideoDuration > 0 && !btp.p.UpNextSent {
@@ -1095,7 +1099,7 @@ playbackLoop:
 			state := btp.xbmcHost.InfoBooleans("Player.Paused", "Player.ShowInfo", "Window.IsVisible(videoosd)")
 			paused := state["Player.Paused"]
 
-			if btp.overlayStatusEnabled && btp.p.Playing && (paused || state["Player.ShowInfo"] || state["Window.IsVisible(videoosd)"]) {
+			if btp.overlayStatusEnabled && (paused || state["Player.ShowInfo"] || state["Window.IsVisible(videoosd)"]) {
 				progress := btp.t.GetProgress()
 				line1, line2, line3 := btp.statusStrings(progress, btp.t.GetStatus())
 				btp.overlayStatus.Update(int(progress), line1, line2, line3)
@@ -1147,14 +1151,6 @@ func (btp *Player) playbackEnded() {
 				btp.scrobbleTracker(tracker.ScrobblePause)
 			}
 		}
-
-		btp.p.Playing = false
-		btp.p.Paused = false
-		btp.p.Seeked = false
-		btp.p.WasPlaying = true
-		btp.p.WatchedTime = 0
-		btp.p.VideoDuration = 0
-		btp.p.WatchedProgress = 0
 	}()
 
 	if btp.overlayStatus != nil {

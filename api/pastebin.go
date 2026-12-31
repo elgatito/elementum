@@ -8,13 +8,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
 	humanize "github.com/dustin/go-humanize"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/ui"
+	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/util/ip"
 	"github.com/elgatito/elementum/xbmc"
 
@@ -115,9 +115,6 @@ func PastebinLink(ctx *gin.Context) {
 	ctx.String(http.StatusOK, pasteURL)
 }
 
-// secretRe finds keys and passwords in addresses, headers and Go's maps ("api_key:[...]").
-var secretRe = regexp.MustCompile(`(?i)\b(api_?key|access_token|refresh_token|token|passkey|password|authorization)(["']?[=:]\s*\[?["']?(?:(?:basic|bearer)\s+)?)[^\s&"'\]]+`)
-
 // uploadDebug uploads /debug/:type to the first paste service that takes it and returns the link.
 func uploadDebug(ctx *gin.Context) (string, error) {
 	rurl := fmt.Sprintf("http://%s:%d%s%s", ip.GetLocalHost(), config.Args.LocalPort, "/debug/", ctx.Param("type"))
@@ -144,7 +141,7 @@ func uploadDebug(ctx *gin.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	content = secretRe.ReplaceAll(content, []byte("$1$2***"))
+	content = util.HideSecrets(content)
 
 	for _, p := range pasteProjects {
 		log.Infof("Uploading %s to %s", humanize.Bytes(uint64(len(content))), p.URL)

@@ -544,19 +544,6 @@ func (p *Provider) ListItems(listID string, t tracker.MediaType, refresh bool) (
 	}
 }
 
-// byType splits items into the movies and shows arrays of Simkl write bodies.
-func byType(items []*tracker.Item, conv func(*tracker.Item) any) map[string][]any {
-	ret := map[string][]any{}
-	for _, i := range items {
-		key := "shows"
-		if i.Type == tracker.MovieType {
-			key = "movies"
-		}
-		ret[key] = append(ret[key], conv(i))
-	}
-	return ret
-}
-
 // Collection is the whole library in every status, like simkl.com "My Movies" and "My TV Shows".
 func (p *Provider) Collection(t tracker.MediaType, refresh bool) ([]*tracker.Item, error) {
 	// always refresh: Simkl has no collected bucket, and the library only refetches when activities moved
@@ -574,7 +561,7 @@ func (p *Provider) Add(loc tracker.Location, listID string, items []*tracker.Ite
 		return tracker.ErrUnsupported
 	}
 
-	body := byType(items, func(i *tracker.Item) any {
+	body := tracker.ByType(items, func(i *tracker.Item) any {
 		return map[string]any{"to": statusPlanToWatch, "ids": toWriteIDs(i.IDs)}
 	})
 	_, err := p.request("POST", "/sync/add-to-list", nil, body, nil, false, false)
@@ -612,72 +599,9 @@ func (p *Provider) Remove(loc tracker.Location, listID string, items []*tracker.
 		return nil
 	}
 
-	body := byType(remove, func(i *tracker.Item) any { return map[string]any{"ids": toWriteIDs(i.IDs)} })
+	body := tracker.ByType(remove, func(i *tracker.Item) any { return map[string]any{"ids": toWriteIDs(i.IDs)} })
 	_, err = p.request("POST", "/sync/history/remove", nil, body, nil, false, false)
 	return err
-}
-
-type historyEpisode struct {
-	Number    int    `json:"number"`
-	WatchedAt string `json:"watched_at,omitempty"`
-}
-
-type historySeason struct {
-	Number   int              `json:"number"`
-	Episodes []historyEpisode `json:"episodes,omitempty"`
-}
-
-type historyEntry struct {
-	IDs       writeIDs        `json:"ids"`
-	WatchedAt string          `json:"watched_at,omitempty"`
-	Seasons   []historySeason `json:"seasons,omitempty"`
-}
-
-// historyBody groups episodes under their show and season.
-func historyBody(items []*tracker.WatchedItem) map[string][]*historyEntry {
-	date := func(t time.Time) string {
-		if t.IsZero() {
-			return ""
-		}
-		return t.UTC().Format(time.RFC3339)
-	}
-
-	body := map[string][]*historyEntry{}
-	shows := map[string]*historyEntry{}
-	for _, i := range items {
-		if i.Type == tracker.MovieType {
-			body["movies"] = append(body["movies"], &historyEntry{IDs: toWriteIDs(i.IDs), WatchedAt: date(i.LastWatchedAt)})
-			continue
-		}
-
-		key := (&tracker.Item{Type: tracker.ShowType, IDs: i.IDs}).Key()
-		show, ok := shows[key]
-		if !ok {
-			show = &historyEntry{IDs: toWriteIDs(i.IDs)}
-			shows[key] = show
-			body["shows"] = append(body["shows"], show)
-		}
-		switch i.Type {
-		case tracker.ShowType:
-			show.WatchedAt = date(i.LastWatchedAt)
-		case tracker.SeasonType:
-			show.Seasons = append(show.Seasons, historySeason{Number: i.Season})
-		case tracker.EpisodeType:
-			ep := historyEpisode{Number: i.Episode, WatchedAt: date(i.LastWatchedAt)}
-			found := false
-			for n := range show.Seasons {
-				if show.Seasons[n].Number == i.Season && len(show.Seasons[n].Episodes) > 0 {
-					show.Seasons[n].Episodes = append(show.Seasons[n].Episodes, ep)
-					found = true
-					break
-				}
-			}
-			if !found {
-				show.Seasons = append(show.Seasons, historySeason{Number: i.Season, Episodes: []historyEpisode{ep}})
-			}
-		}
-	}
-	return body
 }
 
 // SetWatched adds or removes watch history. Unwatching a whole movie or show removes it from the Simkl library,
@@ -690,7 +614,7 @@ func (p *Provider) SetWatched(items []*tracker.WatchedItem, watched bool) error 
 	if !watched {
 		path = "/sync/history/remove"
 	}
-	_, err := p.request("POST", path, nil, historyBody(items), nil, false, false)
+	_, err := p.request("POST", path, nil, tracker.HistoryBody(items, toWriteIDs), nil, false, false)
 	return err
 }
 

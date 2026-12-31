@@ -87,7 +87,7 @@ type Service struct {
 	// mappedPorts holds NAT-PMP mappings by local IP
 	mappedPorts sync.Map
 
-	Players map[string]*Player
+	players []*Player // the newest one is the last
 	// dropping holds the torrents that are being removed from the session, by info hash
 	dropping stdsync.Map
 	// moving is set while a finished torrent is moved
@@ -130,8 +130,6 @@ func NewService() *Service {
 
 	s := &Service{
 		config: config.Get(),
-
-		Players: map[string]*Player{},
 
 		alertsBroadcaster: broadcast.New[*Alert](),
 	}
@@ -1815,16 +1813,6 @@ func (s *Service) GetStorageType() int {
 	return s.config.DownloadStorage
 }
 
-// PlayerStop ...
-func (s *Service) PlayerStop() {
-	log.Debugf("PlayerStop")
-}
-
-// PlayerSeek ...
-func (s *Service) PlayerSeek() {
-	log.Debugf("PlayerSeek")
-}
-
 // ClientInfo ...
 func (s *Service) ClientInfo(ctx *gin.Context) {
 	torrentID := ctx.Query("torrentid")
@@ -1858,11 +1846,11 @@ func (s *Service) AttachPlayer(p *Player) {
 	defer s.mu.Unlock()
 
 	// A player closed while buffering (API session stopped) would stay registered, Close already detached it
-	if _, ok := s.Players[p.t.InfoHash()]; ok || p.closer.IsSet() {
+	if p.closer.IsSet() {
 		return
 	}
 
-	s.Players[p.t.InfoHash()] = p
+	s.players = append(s.players, p)
 }
 
 // DetachPlayer removes Player instance
@@ -1871,68 +1859,28 @@ func (s *Service) DetachPlayer(p *Player) {
 		return
 	}
 
-	p.t.PlayerAttached.Add(-1)
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if p == nil || p.t == nil {
-		return
-	}
-
-	// Another player (e.g. Kodi's next to an API session) may own the entry for the same torrent
-	if s.Players[p.t.InfoHash()] == p {
-		delete(s.Players, p.t.InfoHash())
-	}
-}
-
-// GetPlayer searches for player with desired TMDB id
-func (s *Service) GetPlayer(kodiID int, tmdbID int) *Player {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, p := range s.Players {
-		if p == nil || p.t == nil {
-			continue
-		}
-
-		if (tmdbID != 0 && p.p.TMDBId == tmdbID) || (kodiID != 0 && p.p.KodiID == kodiID) {
-			return p
-		}
-	}
-
-	return nil
+	s.players = slices.DeleteFunc(s.players, func(o *Player) bool { return o == p })
 }
 
 func (s *Service) anyPlayerIsPlaying() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, p := range s.Players {
-		if p == nil || p.t == nil {
-			continue
-		}
-
-		if p.p.Playing {
-			return true
-		}
-	}
-
-	return false
+	return len(s.players) > 0
 }
 
-// GetActivePlayer searches for player that is Playing anything.
+// GetActivePlayer returns the player of what Kodi plays or buffers. When one episode follows another both have a player for a
+// moment, and it is the new one that gets the events, so its subtitles are loaded and it continues where it was left.
 // API (External) players are skipped, so Kodi player events never reach them.
 func (s *Service) GetActivePlayer() *Player {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, p := range s.Players {
-		if p == nil || p.t == nil || p.p.External {
-			continue
-		}
-
-		if p.p.Playing {
+	for _, p := range slices.Backward(s.players) {
+		if !p.p.External {
 			return p
 		}
 	}

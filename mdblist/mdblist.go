@@ -476,19 +476,6 @@ func (p *Provider) ListItems(listID string, t tracker.MediaType, refresh bool) (
 	return p.listItems(fmt.Sprintf("/lists/%s/items", url.PathEscape(listID)), t, refresh)
 }
 
-// byType splits items into the movies and shows arrays MDBList write endpoints take.
-func byType[T any](items []*tracker.Item, conv func(*tracker.Item) T) map[string][]T {
-	ret := map[string][]T{}
-	for _, i := range items {
-		key := "shows"
-		if i.Type == tracker.MovieType {
-			key = "movies"
-		}
-		ret[key] = append(ret[key], conv(i))
-	}
-	return ret
-}
-
 func (p *Provider) Add(loc tracker.Location, listID string, items []*tracker.Item) error {
 	return p.write(loc, listID, items, "add")
 }
@@ -508,86 +495,22 @@ func (p *Provider) write(loc tracker.Location, listID string, items []*tracker.I
 	var body any
 	switch loc {
 	case tracker.LocationWatchlist:
-		path, body = "/watchlist/items/"+action, byType(items, withIDs)
+		path, body = "/watchlist/items/"+action, tracker.ByType(items, withIDs)
 	case tracker.LocationCollection:
-		path, body = "/sync/collection", byType(items, withIDs)
+		path, body = "/sync/collection", tracker.ByType(items, withIDs)
 		if action == "remove" {
 			path = "/sync/collection/remove"
 		}
 	case tracker.LocationList:
 		// list endpoints take flat id objects
 		path = fmt.Sprintf("/lists/%s/items/%s", url.PathEscape(listID), action)
-		body = byType(items, func(i *tracker.Item) ids { return toIDs(i.IDs) })
+		body = tracker.ByType(items, func(i *tracker.Item) ids { return toIDs(i.IDs) })
 	default:
 		return tracker.ErrUnsupported
 	}
 
 	_, err := p.request("POST", path, nil, body, nil, false, false)
 	return err
-}
-
-type watchedEpisode struct {
-	Number    int    `json:"number"`
-	WatchedAt string `json:"watched_at,omitempty"`
-}
-
-type watchedSeason struct {
-	Number   int              `json:"number"`
-	Episodes []watchedEpisode `json:"episodes,omitempty"`
-}
-
-type watchedEntry struct {
-	IDs       ids             `json:"ids"`
-	WatchedAt string          `json:"watched_at,omitempty"`
-	Seasons   []watchedSeason `json:"seasons,omitempty"`
-}
-
-// watchedBody builds a Trakt-style history payload. Episodes are grouped under their show and season.
-// Items keep their date only when known, so re-sending a library never creates duplicate plays.
-func watchedBody(items []*tracker.WatchedItem) map[string][]*watchedEntry {
-	date := func(t time.Time) string {
-		if t.IsZero() {
-			return ""
-		}
-		return t.UTC().Format(time.RFC3339)
-	}
-
-	body := map[string][]*watchedEntry{}
-	shows := map[string]*watchedEntry{}
-	for _, i := range items {
-		if i.Type == tracker.MovieType {
-			body["movies"] = append(body["movies"], &watchedEntry{IDs: toIDs(i.IDs), WatchedAt: date(i.LastWatchedAt)})
-			continue
-		}
-
-		key := (&tracker.Item{Type: tracker.ShowType, IDs: i.IDs}).Key()
-		show, ok := shows[key]
-		if !ok {
-			show = &watchedEntry{IDs: toIDs(i.IDs)}
-			shows[key] = show
-			body["shows"] = append(body["shows"], show)
-		}
-		switch i.Type {
-		case tracker.ShowType:
-			show.WatchedAt = date(i.LastWatchedAt)
-		case tracker.SeasonType:
-			show.Seasons = append(show.Seasons, watchedSeason{Number: i.Season})
-		case tracker.EpisodeType:
-			ep := watchedEpisode{Number: i.Episode, WatchedAt: date(i.LastWatchedAt)}
-			found := false
-			for n := range show.Seasons {
-				if show.Seasons[n].Number == i.Season && len(show.Seasons[n].Episodes) > 0 {
-					show.Seasons[n].Episodes = append(show.Seasons[n].Episodes, ep)
-					found = true
-					break
-				}
-			}
-			if !found {
-				show.Seasons = append(show.Seasons, watchedSeason{Number: i.Season, Episodes: []watchedEpisode{ep}})
-			}
-		}
-	}
-	return body
 }
 
 func (p *Provider) SetWatched(items []*tracker.WatchedItem, watched bool) error {
@@ -598,7 +521,7 @@ func (p *Provider) SetWatched(items []*tracker.WatchedItem, watched bool) error 
 	if !watched {
 		path = "/sync/watched/remove"
 	}
-	_, err := p.request("POST", path, nil, watchedBody(items), nil, false, false)
+	_, err := p.request("POST", path, nil, tracker.HistoryBody(items, toIDs), nil, false, false)
 	return err
 }
 
