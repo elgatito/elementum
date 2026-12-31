@@ -162,6 +162,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 	r.GET("/status", Status(s))
 	r.GET("/kodis", KodiHosts)
 	r.GET("/providericon/:id", ProviderIcon)
+	r.HEAD("/providericon/:id", ProviderIcon) // Kodi shows an image only after a HEAD request for it
 
 	r.Any("/info", s.ClientInfo)
 	r.Any("/info/*ident", s.ClientInfo)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/goccy/go-json"
 
 	"github.com/elgatito/elementum/bittorrent"
+	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -68,19 +70,52 @@ func TestProviderIcon(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest("GET", "/search", nil)
 	ctx.Request.Header.Set("User-Agent", "plugin.video.elementum")
+	ctx.Request.RemoteAddr = "127.0.0.1:1234"
 	// Kodi reads icon by path
 	if got := providerIcon(ctx, path); got != path {
 		t.Errorf("Kodi got %q, want %q", got, path)
 	}
 
 	ctx.Request.Header.Set("User-Agent", "Mozilla/5.0")
-	url := providerIcon(ctx, path)
-	if w := get(url); w.Code != 200 || w.Body.String() != string(png) {
-		t.Errorf("%s: got %d %q", url, w.Code, w.Body.String())
+	webURL := providerIcon(ctx, path)
+	if w := get(webURL); w.Code != 200 || w.Body.String() != string(png) {
+		t.Errorf("%s: got %d %q", webURL, w.Code, w.Body.String())
 	}
 	// Only icons, given by providers, are served
 	if w := get("/providericon/123"); w.Code != 404 {
 		t.Errorf("unknown icon: got %d", w.Code)
+	}
+	// Kodi on this machine reads the file, Kodi on another one gets URL with the login
+	oldLogin, oldPassword := config.Args.LocalLogin, config.Args.LocalPassword
+	config.Args.LocalLogin, config.Args.LocalPassword = "me", "secret"
+	defer func() { config.Args.LocalLogin, config.Args.LocalPassword = oldLogin, oldPassword }()
+	if got := kodiIcon(&xbmc.XBMCHost{Host: "127.0.0.1"}, path); got != path {
+		t.Errorf("local Kodi got %q, want %q", got, path)
+	}
+	remote := &xbmc.XBMCHost{Host: "192.0.2.1"}
+	ctx.Request.RemoteAddr = "192.0.2.1:1234"
+	if got := providerIcon(ctx, path); got != webURL { // the login is for Kodi only
+		t.Errorf("browser got %q, want %q", got, webURL)
+	}
+	ctx.Request.Header.Set("User-Agent", "plugin.video.elementum")
+	if got := providerIcon(ctx, path); got != kodiIcon(remote, path) {
+		t.Errorf("list of the remote Kodi got %q", got)
+	}
+	ctx.Request.Header.Set("User-Agent", "Mozilla/5.0")
+	u, err := url.Parse(kodiIcon(remote, path))
+	if err != nil || u.Scheme != "http" || u.User.String() != "me:secret" {
+		t.Fatalf("remote Kodi got %v, %v", u, err)
+	}
+	w := httptest.NewRecorder()
+	head := httptest.NewRequest("HEAD", u.Path, nil)
+	head.SetBasicAuth("me", "secret")
+	Routes(nil, nil).ServeHTTP(w, head)
+	if w.Code != 200 {
+		t.Errorf("HEAD %s: got %d", u.Path, w.Code)
+	}
+	// Icon of an add-on is on the disk of that Kodi
+	if got := kodiIcon(remote, "/no/such/icon.png"); got != "/no/such/icon.png" {
+		t.Errorf("icon of the remote Kodi: got %q", got)
 	}
 	// File is on another machine
 	if w := get(providerIcon(ctx, "/no/such/icon.png")); w.Code != 404 {

@@ -21,6 +21,7 @@ import (
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
+	"github.com/elgatito/elementum/util/ip"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -138,7 +139,7 @@ func Search(s *bittorrent.Service) gin.HandlerFunc {
 				torrent.Peers,
 				strings.Join(info, " "),
 				torrent.Name,
-				torrent.Icon,
+				kodiIcon(xbmcHost, torrent.Icon),
 				multi,
 			)
 			choices = append(choices, label)
@@ -202,22 +203,42 @@ func renderLinks(ctx *gin.Context, torrents []*bittorrent.TorrentFile, route str
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "", items))
 }
 
-// providerIcons keeps icon paths, that were sent to Web UI, by their IDs
+// providerIcons keeps icon paths, that were sent as URLs, by their IDs
 var providerIcons sync.Map
 
 // providerIcon returns provider's icon for the caller. Icon is a file path on Kodi side:
-// Kodi can read it itself, but browser can't, so it gets URL of ProviderIcon instead.
+// Kodi can read it itself (see kodiIcon), but browser can't, so it gets URL of ProviderIcon instead.
 func providerIcon(ctx *gin.Context, path string) string {
-	if path == "" || ctx.GetHeader("User-Agent") == "plugin.video.elementum" {
+	if path == "" {
 		return path
 	}
+	if ctx.GetHeader("User-Agent") == "plugin.video.elementum" {
+		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
+		return kodiIcon(xbmcHost, path)
+	}
 
-	id := strconv.FormatUint(xxhash.Sum64String(path), 16)
-	providerIcons.Store(id, path)
-	return "/providericon/" + id
+	return "/providericon/" + providerIconID(path)
 }
 
-// ProviderIcon serves provider icon to Web UI. Only paths, given by providers, can be served.
+func providerIconID(path string) string {
+	id := strconv.FormatUint(xxhash.Sum64String(path), 16)
+	providerIcons.Store(id, path)
+	return id
+}
+
+// kodiIcon returns provider's icon for a dialog of Kodi: icons of the built-in search are files of this machine,
+// so Kodi on another one gets URL of ProviderIcon. A file that is not here is an icon of that Kodi's own add-on.
+func kodiIcon(xbmcHost *xbmc.XBMCHost, path string) string {
+	if path == "" || xbmcHost == nil || ip.IsThisMachine(xbmcHost.Host) {
+		return path
+	}
+	if _, err := os.Stat(config.WindowsToWSLPath(path)); err != nil {
+		return path
+	}
+	return kodiFileURL(xbmcHost, "providericon", providerIconID(path))
+}
+
+// ProviderIcon serves provider icon to Web UI and to Kodi on another machine. Only paths, given by providers, can be served.
 func ProviderIcon(ctx *gin.Context) {
 	path, ok := providerIcons.Load(ctx.Param("id"))
 	if !ok {

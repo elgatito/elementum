@@ -216,12 +216,17 @@ func LeftoversFile(ctx *gin.Context) {
 }
 
 func leftoverFileURL(xbmcHost *xbmc.XBMCHost, rel string) string {
+	return kodiFileURL(xbmcHost, "cmd/leftovers/files", rel)
+}
+
+// kodiFileURL is the address of a file on our HTTP server, that Kodi itself opens.
+func kodiFileURL(xbmcHost *xbmc.XBMCHost, elem ...string) string {
 	u, err := url.Parse(ip.GetHTTPHost(xbmcHost))
 	if err != nil {
 		return ""
 	}
-	u = u.JoinPath("cmd/leftovers/files", rel)
-	// Player requests go through Auth middleware too, Kodi redacts credentials in its log
+	u = u.JoinPath(elem...)
+	// Requests of Kodi go through Auth middleware too, Kodi redacts credentials in its log
 	if config.Args.LocalLogin != "" || config.Args.LocalPassword != "" {
 		u.User = url.UserPassword(config.Args.LocalLogin, config.Args.LocalPassword)
 	}

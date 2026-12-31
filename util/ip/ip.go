@@ -145,6 +145,12 @@ func LocalIPFor(host string) (net.IP, error) {
 	return conn.LocalAddr().(*net.UDPAddr).IP, nil
 }
 
+// IsThisMachine tells whether host is an address of this machine: the route to it starts at the address itself.
+func IsThisMachine(host string) bool {
+	local, err := LocalIPFor(host)
+	return err == nil && local.Equal(net.ParseIP(host))
+}
+
 // HostPort makes "host:port", also of an IPv6 address.
 func HostPort(host string, port int) string {
 	return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))

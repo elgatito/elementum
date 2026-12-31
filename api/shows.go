@@ -670,7 +670,7 @@ func ShowSeasonLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 				torrent.Peers,
 				strings.Join(info, " "),
 				torrent.Name,
-				torrent.Icon,
+				kodiIcon(xbmcHost, torrent.Icon),
 				multi,
 			)
 			choices = append(choices, label)
@@ -867,7 +867,7 @@ func ShowEpisodeLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 				torrent.Peers,
 				strings.Join(info, " "),
 				torrent.Name,
-				torrent.Icon,
+				kodiIcon(xbmcHost, torrent.Icon),
 				multi,
 			)
 			choices = append(choices, label)

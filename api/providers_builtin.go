@@ -237,7 +237,9 @@ func (d builtinDialog) cookieSync() error {
 }
 
 // icon is a provider's icon as Kodi can open it.
-func (d builtinDialog) icon(id string) string { return config.KodiPath(burst.Icon(d.dir, id)) }
+func (d builtinDialog) icon(id string) string {
+	return kodiIcon(d.h, config.KodiPath(burst.Icon(d.dir, id)))
+}
 
 // importBurst takes over the Burst add-on's settings, after asking.
 func (d builtinDialog) importBurst() error {
