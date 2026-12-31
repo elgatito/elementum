@@ -116,7 +116,10 @@ func (m *fileMove) part() string { return m.dst + ".part" }
 // moveIfFinished starts moving the files of a downloaded torrent to the completed folder. The torrent stays and seeds from there.
 // One torrent is moved at a time: copies to another disk would only slow each other down. The others wait for a later call.
 func (s *Service) moveIfFinished(t *Torrent) {
-	if ts := t.GetStatus(); !s.config.CompletedMove || t.IsMemoryStorage() || !ts.IsFinished || ts.State == int(lt.TorrentStatusCheckingFiles) ||
+	if !s.config.CompletedMove || t.IsMemoryStorage() {
+		return
+	}
+	if ts := t.FreshStatus(); !ts.IsFinished || ts.State == int(lt.TorrentStatusCheckingFiles) ||
 		(t.moveFailed.Load() && !t.IsMarkedToMove.Load()) || t.moveBlocked() != nil {
 		return
 	}
@@ -160,7 +163,7 @@ func (t *Torrent) moveBlocked() error {
 
 // isMovedAndIdle reports whether all files are in the completed folder and nobody uses the torrent
 func (t *Torrent) isMovedAndIdle() bool {
-	return t.GetStatus().IsFinished && t.hasMovedFiles() && len(t.filesToMove()) == 0 && t.moveBlocked() == nil
+	return t.FreshStatus().IsFinished && t.hasMovedFiles() && len(t.filesToMove()) == 0 && t.moveBlocked() == nil
 }
 
 // moveCompleted moves the downloaded files of a torrent. Copies to another disk are made while it seeds, it is paused only to

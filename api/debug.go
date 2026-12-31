@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/pprof"
+	"os"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/anacrolix/sync"
@@ -31,7 +32,13 @@ func debugRoutes(r *gin.Engine) {
 		ctx.Header("Content-Type", "text/plain; charset=UTF-8")
 		perf.WriteEventsTable(ctx.Writer)
 	})
-	r.GET("/debug/lockTimes", func(ctx *gin.Context) { sync.PrintLockTimes(ctx.Writer) })
+	r.GET("/debug/lockTimes", func(ctx *gin.Context) {
+		if os.Getenv("PPROF_SYNC") == "" { // read by anacrolix/sync. Not always on: it makes each lock 200 times slower
+			fmt.Fprintln(ctx.Writer, "Not measured, start Elementum with the environment variable PPROF_SYNC=times")
+			return
+		}
+		sync.PrintLockTimes(ctx.Writer)
+	})
 	r.GET("/debug/vars", gin.WrapF(debugVars))
 }
 

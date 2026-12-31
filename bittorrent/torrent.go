@@ -1,6 +1,7 @@
 package bittorrent
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -143,7 +144,7 @@ func NewTorrent(service *Service, handle lt.TorrentHandle, info lt.TorrentInfo, 
 		BufferPiecesProgress: map[int]float64{},
 		BufferProgress:       -1,
 		bufferFinished:       make(chan struct{}, 1),
-		bufferTicker:         time.NewTicker(bufferTickInterval),
+		bufferTicker:         time.NewTicker(bufferTickInterval), // Buffer starts it
 		nextTimer:            time.NewTimer(nextFileTimeout),
 
 		mu:               &sync.Mutex{},
@@ -154,6 +155,7 @@ func NewTorrent(service *Service, handle lt.TorrentHandle, info lt.TorrentInfo, 
 		muStatus:         &sync.Mutex{},
 		muHandle:         &sync.RWMutex{},
 	}
+	t.bufferTicker.Stop()
 	t.status.Store(status)
 
 	return t
@@ -190,7 +192,6 @@ func (t *Torrent) Storage() (storage lt.StorageInterface) {
 func (t *Torrent) Watch() {
 	log.Debug("Starting watch events")
 
-	prioritizeTicker := time.NewTicker(1 * time.Second)
 	updateMetadataTicker := time.NewTicker(5 * time.Minute)
 
 	sc := t.Service.Closer.C()
@@ -200,7 +201,6 @@ func (t *Torrent) Watch() {
 		log.Debugf("Closing torrent tickers")
 
 		t.bufferTicker.Stop()
-		prioritizeTicker.Stop()
 		t.nextTimer.Stop()
 		updateMetadataTicker.Stop()
 	}()
@@ -220,9 +220,6 @@ func (t *Torrent) Watch() {
 
 		case <-t.bufferFinished:
 			go t.bufferFinishedEvent()
-
-		case <-prioritizeTicker.C:
-			go t.PrioritizePieces()
 
 		case <-t.nextTimer.C:
 			if t.IsNextFile.CompareAndSwap(true, false) {
@@ -971,7 +968,8 @@ func (t *Torrent) piecesProgress(pieces map[int]float64) {
 		if v, exists := pieces[pieceIndex]; exists && v != 1.0 {
 			// We don't count parts of Blocks, since they are 16Kb usually,
 			// 	just to avoid having memory leaks
-			totalBlockDownloaded := ppi.GetFinished() * blockSize
+			// Those being written are in libtorrent's cache
+			totalBlockDownloaded := (ppi.GetFinished() + ppi.GetWriting()) * blockSize
 			totalBlockSize := ppi.GetBlocksInPiece() * blockSize
 			pieces[pieceIndex] = float64(totalBlockDownloaded) / float64(totalBlockSize)
 
@@ -1101,19 +1099,22 @@ func (t *Torrent) DownloadFileWithPriority(addFile *File, priority int) {
 		return
 	}
 
-	for _, f := range t.files {
-		if f != addFile {
-			continue
+	log.Debugf("Choosing file for download with priority %d: %s", priority, addFile.Path)
+	t.prioritizeFile(addFile, priority)
+}
+
+// prioritizeFile sets the priority of a file and waits until it is in effect. libtorrent does that in the background, and
+// then replaces the priorities of all pieces: those of the buffer would be lost if they were set before.
+func (t *Torrent) prioritizeFile(f *File, priority int) {
+	t.withHandle(func(th lt.TorrentHandle) { th.FilePriority(f.Index, priority) })
+
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		isSet := false
+		if !t.withHandle(func(th lt.TorrentHandle) { isSet = th.FilePriority(f.Index).(int) == priority }) || isSet {
+			return
 		}
-
-		log.Debugf("Choosing file for download with priority %d: %s", priority, f.Path)
-		t.withHandle(func(th lt.TorrentHandle) {
-			th.FilePriority(f.Index, priority)
-		})
-
-		// Need to sleep because file_priority is executed async
-		time.Sleep(50 * time.Millisecond)
 	}
+	log.Warningf("Priority of %s is still not set", f.Path)
 }
 
 // DownloadFile ...
@@ -1135,12 +1136,7 @@ func (t *Torrent) UnDownloadFile(addFile *File) {
 		return
 	}
 
-	t.withHandle(func(th lt.TorrentHandle) {
-		th.FilePriority(addFile.Index, 0)
-	})
-
-	// Need to sleep because file_priority is executed async
-	time.Sleep(50 * time.Millisecond)
+	t.prioritizeFile(addFile, 0)
 }
 
 // DownloadingFiles returns files libtorrent is set to download. These can be more than ChosenFiles,
@@ -1183,7 +1179,7 @@ func (t *Torrent) Title() string {
 		return t.title
 	}
 
-	if oldTorrent, err := t.GetOldTorrent(); err == nil && oldTorrent != nil && oldTorrent.Title != "" {
+	if oldTorrent, _, err := t.savedTorrent(); err == nil && oldTorrent.Title != "" {
 		t.title = oldTorrent.Title
 		return t.title
 	}
@@ -1666,19 +1662,22 @@ func (t *Torrent) onMetadataReceived() {
 	t.fileStorageFile = filepath.Join(t.Service.config.TorrentsPath, fmt.Sprintf(".%s.file", infoHash))
 
 	go func() {
+		marker := t.fileStorageFile
 		if t.IsMemoryStorage() {
-			os.WriteFile(t.memoryStorageFile, nil, 0644)
-		} else {
-			os.WriteFile(t.fileStorageFile, nil, 0644)
+			marker = t.memoryStorageFile
+		}
+		if !util.FileExists(marker) {
+			os.WriteFile(marker, nil, 0644)
 		}
 
 		// After metadata is fetched for a torrent, we should
 		// save it to torrent file for re-adding after program restart.
 		t.UpdateTorrentMetadata()
 
-		if p, err := t.SaveMetainfo(t.Service.config.TorrentsPath); err == nil {
+		old := t.TorrentFile()
+		p, err := t.SaveMetainfo(t.Service.config.TorrentsPath)
+		if err == nil {
 			// Removing .torrent file
-			old := t.TorrentFile()
 			if i, err := os.Stat(old); err == nil && !i.IsDir() && old != p && strings.Contains(old, t.Service.config.TorrentsPath) {
 				log.Infof("Deleting old torrent file at %s", old)
 				os.Remove(old)
@@ -1689,7 +1688,9 @@ func (t *Torrent) onMetadataReceived() {
 			t.mu.Unlock()
 		}
 
-		t.SaveMetainfo(config.Get().Info.TempPath)
+		if old != p { // else it is a saved one that is loaded at the start
+			t.SaveMetainfo(config.Get().Info.TempPath)
+		}
 	}()
 }
 
@@ -2461,14 +2462,26 @@ func (t *Torrent) AlertFinished() {
 func (t *Torrent) UpdateTorrentMetadata() error {
 	defer perf.ScopeTimer()()
 
-	b := t.GetMetadata()
-	out, err := t.UpdateDatabaseMetadata(b)
+	old, saved, err := t.savedTorrent()
 	if err != nil {
 		return err
 	}
-
-	database.GetStorm().UpdateTorrentMetadata(t.InfoHash(), out)
+	if out := t.UpdateMetadataTitle(old.Title, t.GetMetadata()); len(out) > 0 && !sameTorrentFile(saved, out) {
+		database.GetStorm().UpdateTorrentMetadata(t.InfoHash(), out)
+	}
 	return nil
+}
+
+// sameTorrentFile compares two torrent files without their dates: libtorrent sets the current one if there is none.
+func sameTorrentFile(a, b []byte) bool {
+	var files [2]map[string]bencode.RawMessage
+	for i, in := range [][]byte{a, b} {
+		if err := bencode.DecodeBytes(in, &files[i]); err != nil {
+			return false
+		}
+		delete(files[i], "creation date")
+	}
+	return maps.EqualFunc(files[0], files[1], func(x, y bencode.RawMessage) bool { return bytes.Equal(x, y) })
 }
 
 // UpdateMetadataTitle ...
@@ -2493,7 +2506,7 @@ func (t *Torrent) UpdateDatabaseMetadata(in []byte) ([]byte, error) {
 
 	log.Debugf("Updating torrent metadata in the database for InfoHash=%s", t.InfoHash())
 
-	oldTorrent, err := t.GetOldTorrent()
+	oldTorrent, _, err := t.savedTorrent()
 	if err != nil {
 		return in, err
 	}
@@ -2502,21 +2515,21 @@ func (t *Torrent) UpdateDatabaseMetadata(in []byte) ([]byte, error) {
 	return out, nil
 }
 
-// GetOldTorrent gets old torrent from the database
-func (t *Torrent) GetOldTorrent() (*TorrentFile, error) {
+// savedTorrent reads the torrent from the database, and gives its file too
+func (t *Torrent) savedTorrent() (*TorrentFile, []byte, error) {
 	defer perf.ScopeTimer()()
 
 	var tm database.TorrentAssignMetadata
 	if err := database.GetStormDB().One("InfoHash", t.InfoHash(), &tm); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	oldTorrent := TorrentFromMetadata(tm.Metadata)
 	if oldTorrent == nil {
-		return nil, errors.New("no torrent in the database")
+		return nil, nil, errors.New("no torrent in the database")
 	}
 
-	return oldTorrent, nil
+	return oldTorrent, tm.Metadata, nil
 }
 
 // ResetBuffering resets all fields related to buffering

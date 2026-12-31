@@ -184,6 +184,7 @@ func ListTorrents(s *bittorrent.Service) gin.HandlerFunc {
 				continue
 			}
 
+			t.FreshStatus()
 			torrentName := t.Name()
 			progress := t.GetProgress()
 			statusCode := t.GetSmartState()
@@ -287,7 +288,7 @@ func ListTorrentsWeb(s *bittorrent.Service) gin.HandlerFunc {
 				continue
 			}
 
-			torrentStatus := t.GetStatus()
+			torrentStatus := t.FreshStatus()
 
 			torrentName := torrentStatus.Name
 			addedTime := t.GetAddedTime().Unix()

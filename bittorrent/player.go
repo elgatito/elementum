@@ -552,19 +552,11 @@ func (btp *Player) processMetadata() error {
 
 	// For non-memory storage prioritize current files
 	if !btp.t.IsMemoryStorage() {
-		btp.t.withHandle(func(th lt.TorrentHandle) {
-			filePriorities := th.GetFilePriorities()
-			defer lt.DeleteStdVectorDownloadPriority(filePriorities)
-
-			if btp.chosenFile != nil {
-				filePriorities.Set(btp.chosenFile.Index, 4)
+		for _, f := range []*File{btp.chosenFile, btp.subtitlesFile} {
+			if f != nil {
+				btp.t.prioritizeFile(f, 4)
 			}
-			if btp.subtitlesFile != nil {
-				filePriorities.Set(btp.subtitlesFile.Index, 4)
-			}
-
-			th.PrioritizeFiles(filePriorities)
-		})
+		}
 		btp.t.SaveDBFiles()
 	}
 

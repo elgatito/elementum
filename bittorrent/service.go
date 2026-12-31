@@ -92,6 +92,10 @@ type Service struct {
 	dropping stdsync.Map
 	// moving is set while a finished torrent is moved
 	moving atomic.Bool
+	// keepSeedsUntil is a Unix time, 0 when connections to seeds are closed as usual. Set with muSettings held
+	keepSeedsUntil atomic.Int64
+	// paused is set by Pause: asking libtorrent waits for its thread, and lists need it for each torrent
+	paused atomic.Bool
 
 	UserAgent   string
 	PeerID      string
@@ -161,8 +165,9 @@ func NewService() *Service {
 	}()
 	go s.onDownloadProgress()
 
-	s.wg.Add(1)
+	s.wg.Add(2)
 	go s.updateStatusLoop()
+	go s.prioritizeLoop()
 
 	return s
 }
@@ -281,17 +286,13 @@ func (s *Service) GetSettingStr(name string) (ret string) {
 }
 
 // IsPaused returns whether the whole session is paused
-func (s *Service) IsPaused() (paused bool) {
-	s.withSession(func(session lt.SessionHandle) {
-		paused = session.IsPaused()
-	})
-	return
-}
+func (s *Service) IsPaused() bool { return s.paused.Load() }
 
 // Pause pauses the whole session
 func (s *Service) Pause() {
 	s.withSession(func(session lt.SessionHandle) {
 		session.Pause()
+		s.paused.Store(true)
 	})
 }
 
@@ -299,6 +300,7 @@ func (s *Service) Pause() {
 func (s *Service) Resume() {
 	s.withSession(func(session lt.SessionHandle) {
 		session.Resume()
+		s.paused.Store(false)
 	})
 }
 
@@ -570,8 +572,6 @@ func (s *Service) configure() {
 		}
 
 		// Set Memory storage specific settings
-		settings.SetBool("close_redundant_connections", false)
-
 		settings.SetInt("share_ratio_limit", 0)
 		settings.SetInt("seed_time_ratio_limit", 0)
 		settings.SetInt("seed_time_limit", 0)
@@ -601,7 +601,6 @@ func (s *Service) configure() {
 
 		// settings.SetInt("disk_io_write_mode", 2)
 		// settings.SetInt("disk_io_read_mode", 2)
-		settings.SetInt("cache_size", 0)
 
 		// Adjust timeouts to avoid disconnect due to idling connections
 		settings.SetInt("inactivity_timeout", 60*30)
@@ -632,6 +631,11 @@ func (s *Service) configure() {
 		lt.DeleteSettingsPack(profile)
 	}
 
+	// After the profile, which has other values for some
+	if s.IsMemoryStorage() {
+		setMemoryStorageSettings(settings)
+	}
+
 	if !s.setSessionSettings(settings) {
 		return
 	}
@@ -641,6 +645,42 @@ func (s *Service) configure() {
 	}
 
 	s.applyCustomSettings()
+}
+
+// setMemoryStorageSettings sets what a playback from memory hangs without, as memory drops pieces that are needed again.
+func setMemoryStorageSettings(settings lt.SettingsPack) {
+	settings.SetBool("close_redundant_connections", false)
+	// Seeds close the connection once they were told of each piece. Pieces that memory had no more room for are still
+	// needed then: the end of a video, which is loaded first, or what a seek goes back to.
+	settings.SetBool("send_redundant_have", false)
+	// In blocks of 16 KB. With 0 libtorrent stops reading from a peer after almost each block until all are written, and
+	// over uTP the peer often sends nothing for 10-20 seconds after such a stop.
+	settings.SetInt("cache_size", 256)
+}
+
+// keepSeedsDuration is the time a new torrent may need to get its metadata and for the user to choose a file
+const keepSeedsDuration = 3 * time.Minute
+
+// keepSeeds stops libtorrent from closing connections to seeds for a while. No file of a new torrent is selected at first, so
+// it counts as finished and does not need them. The one a magnet got its metadata from would be connected again after a minute.
+func (s *Service) keepSeeds() {
+	s.applySettings(func(settings lt.SettingsPack) {
+		s.keepSeedsUntil.Store(time.Now().Add(keepSeedsDuration).Unix())
+		settings.SetBool("close_redundant_connections", false)
+	})
+}
+
+// stopKeepingSeeds ends keepSeeds when its time is up. Seeds of finished torrents would only take up connections.
+func (s *Service) stopKeepingSeeds(now time.Time) {
+	until := s.keepSeedsUntil.Load()
+	if until == 0 || now.Unix() < until {
+		return
+	}
+	s.applySettings(func(settings lt.SettingsPack) {
+		if s.keepSeedsUntil.CompareAndSwap(until, 0) {
+			settings.SetBool("close_redundant_connections", !s.IsMemoryStorage())
+		}
+	})
 }
 
 // setSessionSettings replaces settings pack and creates the session on first call.
@@ -873,6 +913,10 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 		return nil, fmt.Errorf("Download path empty")
 	}
 
+	if options.FirstTime {
+		s.keepSeeds()
+	}
+
 	torrentParams := lt.NewAddTorrentParams()
 	defer lt.DeleteAddTorrentParams(torrentParams)
 
@@ -888,6 +932,9 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	var originalTrackers []string
 	var originalTrackersSize int
 	var private bool
+	// shortcut: a magnet does not tell how many files there are, and one above this number is downloaded without being
+	// selected. libtorrent-go would need to offer default_dont_download.
+	numFiles := 20000
 
 	// Dummy check if torrent file is a file containing a magnet link
 	if _, err := os.Stat(options.URI); err == nil {
@@ -942,6 +989,7 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 		}
 
 		private = info.Priv()
+		numFiles = info.NumFiles()
 		defer lt.DeleteTorrentInfo(info)
 		torrentParams.SetTorrentInfo(info)
 
@@ -1003,9 +1051,7 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 		// Setting default priorities to 0 to avoid downloading non-wanted files
 		filesPriorities := lt.NewStdVectorDownloadPriority()
 		defer lt.DeleteStdVectorDownloadPriority(filesPriorities)
-		// shortcut: a file above this number is downloaded without being selected, libtorrent-go would need to offer
-		// default_dont_download. A magnet does not tell how many files there are.
-		for range 20000 {
+		for range numFiles {
 			filesPriorities.Add(0)
 		}
 		torrentParams.SetFilePriorities(filesPriorities)
@@ -1092,6 +1138,8 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	t.addedTime = options.AddedTime
 	s.q.Add(t)
 
+	// The alert for metadata that came before this finds no torrent
+	t.UpdateStatus(0)
 	if !t.HasMetadata() {
 		if err := t.waitForMetadata(ui.For(xbmcHost), infoHash, options.Cancel, options.Cancelable); err != nil {
 			// A torrent added twice is queued once: do not take it from the one that added it first

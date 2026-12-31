@@ -93,7 +93,7 @@ func (Server) ListTorrents(c *gin.Context) {
 		if t == nil || t.Closer.IsSet() || sessions.bts.Closer.IsSet() {
 			continue
 		}
-		st, state := t.GetStatus(), t.GetSmartState()
+		st, state := t.FreshStatus(), t.GetSmartState()
 		_, seedsTotal, _, peersTotal := t.GetConnections()
 		out = append(out, toTorrent(torrentInfo{
 			hash: t.InfoHash(), name: t.Name(), size: t.Length(), percent: t.GetProgress(), state: state,

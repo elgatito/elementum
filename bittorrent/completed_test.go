@@ -165,6 +165,9 @@ func testService(t *testing.T, cfg *config.Configuration) *Service {
 	settings.SetStr("listen_interfaces", cfg.ListenInterfaces)
 	settings.SetInt("alert_mask", int(lt.AlertStatusNotification|lt.AlertStorageNotification|lt.AlertErrorNotification))
 	settings.SetInt("min_reconnect_time", 1)
+	if cfg.DownloadStorage == config.StorageMemory {
+		setMemoryStorageSettings(settings)
+	}
 	if !s.setSessionSettings(settings) {
 		t.Fatal("session was not created")
 	}
@@ -219,10 +222,7 @@ func seedingTorrent(t *testing.T, cfg *config.Configuration, names ...string) *T
 			tor.DownloadFile(f)
 		}
 	}
-	// The last file that is written in the background, so nothing is written to the folders of a test that is over
-	for i := 0; i < 250 && !util.FileExists(filepath.Join(config.Get().Info.TempPath, tor.InfoHash()+".torrent")); i++ {
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitSaved(t, tor)
 	for i := 0; ; i++ {
 		tor.UpdateStatus(0)
 		if ts := tor.GetStatus(); ts.IsFinished && ts.State != int(lt.TorrentStatusCheckingFiles) && ts.TotalDone > 0 {
@@ -237,6 +237,15 @@ func seedingTorrent(t *testing.T, cfg *config.Configuration, names ...string) *T
 }
 
 // waitFor polls a condition that something in the background fulfils.
+// waitSaved waits for the last file of a new torrent that is written in the background, so nothing is written to the folders
+// of a test that is over.
+func waitSaved(t *testing.T, tor *Torrent) {
+	t.Helper()
+	path := filepath.Join(config.Get().Info.TempPath, tor.InfoHash()+".torrent")
+	waitFor(t, "saved", func() bool { return util.FileExists(path) })
+	os.Remove(path) // the same torrent can be added again
+}
+
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for i := 0; !ok(); i++ {

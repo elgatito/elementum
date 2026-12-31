@@ -43,7 +43,7 @@ func TestSessionListens(t *testing.T) {
 	defer s.Closer.Set()
 
 	for range 100 {
-		if s.IsPaused() {
+		if s.Session.IsPaused() { // not s.IsPaused, which tells what was asked for
 			t.Fatal("session started paused")
 		}
 		if s.Session.IsListening() {

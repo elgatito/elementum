@@ -3,7 +3,7 @@ module github.com/elgatito/elementum
 go 1.27.4
 
 require (
-	github.com/ElementumOrg/libtorrent-go v0.0.0-20261229120435-18882edcd081
+	github.com/ElementumOrg/libtorrent-go v0.0.0-20261231082506-f89929b339d9
 	github.com/RoaringBitmap/roaring/v2 v2.32.1
 	github.com/anacrolix/missinggo/perf v1.0.0
 	github.com/anacrolix/sync v0.6.0

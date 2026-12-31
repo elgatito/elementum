@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/anacrolix/sync"
 	"github.com/anacrolix/tagflag"
 	"github.com/op/go-logging"
 	"gopkg.in/natefinch/lumberjack.v2"
@@ -51,10 +50,6 @@ var (
 	fileLogger *lumberjack.Logger
 	console    io.Writer
 )
-
-func init() {
-	sync.Enable()
-}
 
 func ensureSingleInstance(conf *config.Configuration) (lock *lockfile.LockFile, err error) {
 	// Avoid killing any process when running as a shared library

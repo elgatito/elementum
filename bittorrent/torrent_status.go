@@ -9,7 +9,11 @@ import (
 	lt "github.com/ElementumOrg/libtorrent-go"
 )
 
-const statusRefreshDuration = 1 * time.Second
+const (
+	statusRefreshDuration = 1 * time.Second
+	// The same for a torrent that does nothing: each request waits for libtorrent's thread, and there can be hundreds
+	idleRefreshDuration = 5 * time.Second
+)
 
 // TorrentStatus is a Go copy of libtorrent's torrent_status.
 // It holds no libtorrent memory, so it is safe to read at any time, even after the torrent is removed.
@@ -165,6 +169,42 @@ func (t *Torrent) GetStatus() *TorrentStatus {
 	return t.status.Load()
 }
 
+// FreshStatus returns a status that is good enough to show, also for an idle torrent.
+func (t *Torrent) FreshStatus() *TorrentStatus {
+	t.UpdateStatus(statusRefreshDuration)
+	return t.GetStatus()
+}
+
+// isIdle reports whether the torrent transfers nothing and has nothing left to do.
+func (t *Torrent) isIdle() bool {
+	st := t.GetStatus()
+	return (st.Paused || st.IsFinished) && st.NumPeers == 0 && st.DownloadRate == 0 && st.UploadRate == 0 &&
+		!st.MovingStorage && !t.IsBuffering.Load() && !t.IsPlaying.Load()
+}
+
+// prioritizeLoop follows the readers of what is played. One loop for all: with a timer in each of hundreds of torrents
+// the processor never gets to sleep.
+func (s *Service) prioritizeLoop() {
+	defer s.wg.Done()
+
+	closing := s.Closer.C()
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-closing:
+			return
+		case <-ticker.C:
+			for _, t := range s.q.All() {
+				if t.IsPlaying.Load() || t.IsNextFile.Load() {
+					go t.PrioritizePieces()
+				}
+			}
+		}
+	}
+}
+
 func (s *Service) updateStatusLoop() {
 	defer s.wg.Done()
 
@@ -177,9 +217,14 @@ func (s *Service) updateStatusLoop() {
 		case <-closing:
 			return
 		case <-ticker.C:
+			s.stopKeepingSeeds(time.Now())
 			for _, t := range s.q.All() {
 				// Skip torrents refreshed recently on demand
-				t.UpdateStatus(statusRefreshDuration / 2)
+				age := statusRefreshDuration / 2
+				if t.isIdle() {
+					age = idleRefreshDuration - age
+				}
+				t.UpdateStatus(age)
 			}
 		}
 	}
