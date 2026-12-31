@@ -81,4 +81,5 @@ var textIDs = map[string]int{
 	"Login failed: %s":                      30917,
 	"Request failed: %s":                    30918,
 	"No answer in time: %s":                 30919,
+	"Maximum magnets per provider":          30928,
 }

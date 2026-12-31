@@ -223,14 +223,23 @@ func (f *filter) ranked(results []Result) []Result {
 	return out
 }
 
-// best keeps a provider's results up to the max_results option, ordered by sort_by.
+// best keeps a provider's results up to the limits, ordered by sort_by. Ready magnets have a limit of their own, as they
+// cost no request. Each tracker that Torrentio names is a provider here, else a few well seeded ones take all places.
 func (f *filter) best(results []Result) []Result {
-	results = f.ranked(results)
-	if limit := f.limit(); limit > 0 && len(results) > limit {
-		results = results[:limit]
+	type kind struct {
+		provider string
+		magnet   bool
 	}
-	return results
+	kept := map[kind]int{}
+	return slices.DeleteFunc(f.ranked(results), func(r Result) bool {
+		k, limit := kind{r.Provider, strings.HasPrefix(r.URI, "magnet")}, f.limit()
+		if k.magnet {
+			limit = max(int(f.opts.num("max_results_magnet")), 0)
+		}
+		kept[k]++
+		return limit > 0 && kept[k] > limit
+	})
 }
 
-// limit is how many results of a provider are kept, 0 for all.
+// limit is how many results of a provider that need a request (a torrent file, a page) are kept, 0 for all.
 func (f *filter) limit() int { return max(int(f.opts.num("max_results")), 0) }

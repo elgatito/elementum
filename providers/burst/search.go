@@ -502,6 +502,9 @@ func (s *session) linked(ctx context.Context, f *filter, results []Result) (out 
 		out = cleanup(append(out, rest[:n]...), f.opts.on("allow_noseeds"))
 		rest = rest[n:]
 	}
+	if f.limit() > 0 && len(out) > f.limit() { // they are magnets now, which have another limit
+		out = f.ranked(out)[:f.limit()]
+	}
 	return out
 }
 

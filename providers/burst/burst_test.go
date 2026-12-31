@@ -615,6 +615,19 @@ func TestFilters(t *testing.T) {
 	if len(got) != 2 || got[0].Name != "c 1080p" || got[1].Name != "b 720p" {
 		t.Errorf("best: %+v", got)
 	}
+	// ready magnets have a limit of their own, and the trackers of Torrentio do not take each other's places
+	f = newFilter(General{"max_results": 1.0, "max_results_magnet": 2.0}, movie)
+	yts, rutracker := "Torrentio (YTS)", "Torrentio (Rutracker)"
+	got = f.best([]Result{{Name: "a 1080p", Seeds: 900, Provider: yts, URI: "magnet:?a"}, {Name: "b 1080p", Seeds: 800, Provider: yts, URI: "magnet:?b"},
+		{Name: "c 1080p", Seeds: 700, Provider: yts, URI: "magnet:?c"}, {Name: "d 1080p", Seeds: 600, Provider: yts, URI: "http://x/d.torrent"},
+		{Name: "e 1080p", Seeds: 500, Provider: yts, URI: "http://x/e.torrent"}, {Name: "f 2160p", Seeds: 9, Provider: rutracker, URI: "magnet:?f"}})
+	names := ""
+	for _, r := range got {
+		names += r.Name[:1]
+	}
+	if names != "abdf" {
+		t.Errorf("best of each kind and tracker: %s", names)
+	}
 
 	dir := t.TempDir()
 	if err := SaveOption(dir, "filter_cam", true); err != nil {

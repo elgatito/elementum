@@ -15,6 +15,7 @@ type Option struct {
 // Options are Burst's own settings that the built-in search keeps.
 var Options = []Option{
 	{ID: "max_results", Group: "General", Label: "Maximum results per provider", Default: 10.0},
+	{ID: "max_results_magnet", Group: "General", Label: "Maximum magnets per provider", Default: 20.0}, // not in Burst
 	{ID: "sort_by", Group: "General", Label: "Sort returned results by", Default: 3.0, Choices: []string{"Resolution", "Seeds", "Size", "Balanced"}},
 	{ID: "min_size", Group: "General", Label: "Minimum size (GB)", Default: 0.0},
 	{ID: "max_size", Group: "General", Label: "Maximum size (GB)", Default: 100.0},
