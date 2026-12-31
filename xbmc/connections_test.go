@@ -255,7 +255,7 @@ func TestNoKodi(t *testing.T) {
 	if addons := h.GetAddons(); addons == nil || len(addons.Addons) != 0 {
 		t.Errorf("add-ons: %v", addons)
 	}
-	if h.IsLocal() || h.InfoLabel("ListItem.Label") != "" || h.PlayerIsPlaying() || h.ListDialog("title", "a", "b") != -1 || h.DialogConfirmNonTimed("title", "sure?") {
+	if h.InfoLabel("ListItem.Label") != "" || h.PlayerIsPlaying() || h.ListDialog("title", "a", "b") != -1 || h.DialogConfirmNonTimed("title", "sure?") {
 		t.Error("an answer of no Kodi")
 	}
 }

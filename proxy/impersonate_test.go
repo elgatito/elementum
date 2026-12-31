@@ -92,17 +92,13 @@ func TestImpersonateUserAgent(t *testing.T) {
 }
 
 func TestImpersonateTransportsFull(t *testing.T) {
-	impersonateLock.Lock()
 	resetTransports()
+	impersonateLock.Lock()
 	for i := 0; i < maxImpersonationTransports; i++ {
 		impersonateTransports[transportKey{browser: string(rune('a' + i))}] = nil
 	}
 	impersonateLock.Unlock()
-	defer func() {
-		impersonateLock.Lock()
-		resetTransports()
-		impersonateLock.Unlock()
-	}()
+	defer resetTransports()
 
 	transport, matched := impersonateTransport("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36", false)
 	if transport == nil || matched {

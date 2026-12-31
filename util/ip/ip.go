@@ -3,15 +3,14 @@ package ip
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/elgatito/elementum/config"
-	"github.com/elgatito/elementum/proxy"
 	"github.com/elgatito/elementum/xbmc"
 
 	"github.com/c-robinson/iplib/v2"
@@ -23,94 +22,59 @@ import (
 
 var log = logging.MustGetLogger("ip")
 
-var VPNFilteredNetworks = []net.IPNet{
-	filtertransport.MustParseCIDR("10.0.0.0/8"),     // RFC1918
-	filtertransport.MustParseCIDR("172.16.0.0/12"),  // private
-	filtertransport.MustParseCIDR("192.168.0.0/16"), // private
-}
-
+// IsAddrLocal tells an address of a private network, or another one that is not used in the internet.
 func IsAddrLocal(ip net.IP) bool {
 	return filtertransport.FindIPNet(filtertransport.DefaultFilteredNetworks, ip)
 }
 
-func IsAddrVPN(ip net.IP) bool {
-	return filtertransport.FindIPNet(VPNFilteredNetworks, ip)
-}
-
-// GetInterfaceAddrs returns IPv4 and IPv6 for an interface string.
-func GetInterfaceAddrs(input string) (v4 net.IP, v6 net.IP, err error) {
-	addrs := []net.Addr{}
-
-	// Try to parse input as IP
-	if ip := net.ParseIP(input); ip != nil {
-		addrs = append(addrs, &net.IPAddr{IP: ip, Zone: ""})
-	} else {
-		iface, err := net.InterfaceByName(input)
-		if err != nil {
-			log.Warningf("Could not resolve interface '%s': %s", input, err)
-			return nil, nil, err
-		}
-
-		addrs, err = iface.Addrs()
-		if err != nil {
-			log.Warningf("Cannot get address for interface '%s': %s", iface.Name, err)
-			return nil, nil, err
-		}
+// InterfaceIPs returns the IPv4 and the IPv6 address to use of a network interface, or the IP address given instead of it.
+func InterfaceIPs(name string) ([]net.IP, error) {
+	if ip := net.ParseIP(name); ip != nil {
+		return []net.IP{ip}, nil
 	}
 
-	for _, addr := range addrs {
-		var ip net.IP
-		switch v := addr.(type) {
-		case *net.IPNet:
-			ip = v.IP
-		case *net.IPAddr:
-			ip = v.IP
-		default:
-			continue
-		}
-
-		if resp := ip.To4(); resp != nil {
-			v4 = resp
-		} else if resp := ip.To16(); resp != nil {
-			v6 = resp
-		}
-	}
-
-	if v4 == nil && v6 == nil {
-		err = fmt.Errorf("Could not detect IP addresses for %s", input)
-	}
-	return
-}
-
-func VPNIPs() ([]net.IP, error) {
-	addrs, err := LocalIPs()
+	iface, err := net.InterfaceByName(name)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("could not find interface '%s': %w", name, err)
+	}
+	ips, err := addrs(iface)
+	if err != nil {
+		return nil, fmt.Errorf("could not get addresses of interface '%s': %w", name, err)
 	}
 
-	// Make sure 10.x.x.x addresses are prioritized
-	slices.SortStableFunc(addrs, func(a, b net.IP) int {
-		pa, pb := strings.HasPrefix(a.String(), "10."), strings.HasPrefix(b.String(), "10.")
-		switch {
-		case pa == pb:
-			return 0
-		case pa:
-			return -1
-		}
-		return 1
-	})
-
-	// Filter out only VPN IPs
-	ret := []net.IP{}
-	for _, addr := range addrs {
-		if IsAddrVPN(addr) {
-			ret = append(ret, addr)
+	var ret []net.IP
+	for _, usable := range []func(net.IP) bool{
+		func(i net.IP) bool { return i.To4() != nil },
+		// Each interface has a link-local IPv6 address: it can't be used without naming the interface, and not for the internet
+		func(i net.IP) bool { return i.To4() == nil && !i.IsLinkLocalUnicast() },
+	} {
+		if i := slices.IndexFunc(ips, usable); i >= 0 {
+			ret = append(ret, ips[i])
 		}
 	}
 	if len(ret) == 0 {
-		return nil, errors.New("no VPN IP found")
+		return nil, fmt.Errorf("interface '%s' has no IP address", name)
 	}
 	return ret, nil
+}
+
+// IsTunnel tells whether a network interface is a tunnel, like the one of a VPN.
+func IsTunnel(name string) bool {
+	iface, err := net.InterfaceByName(name)
+	return err == nil && iface.Flags&net.FlagPointToPoint != 0
+}
+
+func addrs(iface *net.Interface) (ret []net.IP, err error) {
+	addrs, err := iface.Addrs()
+	for _, addr := range addrs {
+		switch v := addr.(type) {
+		case *net.IPNet:
+			ret = append(ret, v.IP)
+		case *net.IPAddr:
+			ret = append(ret, v.IP)
+		}
+	}
+	return ret, err
 }
 
 // InterfacesDenied tells that the system does not let us list network interfaces (netlink), like Android 11+
@@ -119,6 +83,7 @@ func InterfacesDenied() bool {
 	return errors.Is(err, os.ErrPermission)
 }
 
+// LocalIPs returns the IPv4 addresses this machine has in local networks and VPNs.
 func LocalIPs() ([]net.IP, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -127,33 +92,18 @@ func LocalIPs() ([]net.IP, error) {
 	}
 
 	ret := []net.IP{}
-
-IFACES:
 	for _, i := range ifaces {
-		addrs, err := i.Addrs()
+		// Windows keeps the address of an adapter that is not connected
+		if i.Flags&net.FlagLoopback != 0 || i.Flags&net.FlagUp == 0 {
+			continue
+		}
+		ips, err := addrs(&i)
 		if err != nil {
 			log.Warningf("Cannot get address for interface %s: %s", i.Name, err)
-			return nil, err
+			continue
 		}
-
-		for _, addr := range addrs {
-			if strings.HasPrefix(addr.String(), "127.") {
-				continue IFACES
-			}
-		}
-
-		for _, addr := range addrs {
-			var ip net.IP
-			switch v := addr.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			default:
-				continue
-			}
-			v4 := ip.To4()
-			if v4 != nil && IsAddrLocal(v4) {
+		for _, ip := range ips {
+			if v4 := ip.To4(); v4 != nil && IsAddrLocal(v4) {
 				ret = append(ret, v4)
 			}
 		}
@@ -176,15 +126,11 @@ func LocalIP(xbmcHost *xbmc.XBMCHost) (net.IP, error) {
 		}
 	}
 
-	// Get list of local IPs and return the first one
-	if localIPs, err := LocalIPs(); err != nil {
+	localIPs, err := LocalIPs()
+	if err != nil {
 		return nil, err
-	} else if len(localIPs) > 0 {
-		return localIPs[0], nil
 	}
-
-	// Return 127.0.0.1 as the fallback
-	return net.IPv4(127, 0, 0, 1), errors.New("cannot find local IP address")
+	return localIPs[0], nil
 }
 
 // LocalIPFor returns local IP, that is used to reach given host
@@ -199,17 +145,26 @@ func LocalIPFor(host string) (net.IP, error) {
 	return conn.LocalAddr().(*net.UDPAddr).IP, nil
 }
 
-func GetLocalHost() string {
-	if config.Args.LocalHost != "" {
-		return config.Args.LocalHost
-	} else {
-		return "127.0.0.1"
-	}
+// HostPort makes "host:port", also of an IPv6 address.
+func HostPort(host string, port int) string {
+	return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
 }
 
-// GetHTTPHost ...
-func GetHTTPHost(xbmcHost *xbmc.XBMCHost) string {
-	return fmt.Sprintf("http://%s:%d", serverHost(xbmcHost), config.Args.LocalPort)
+// LocalURL is the address of our HTTP server for ourselves.
+func LocalURL() string {
+	host := config.Args.LocalHost
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return "http://" + HostPort(host, config.Args.LocalPort)
+}
+
+// GetHTTPHost is the address of our HTTP server for Kodi.
+func GetHTTPHost(xbmcHost *xbmc.XBMCHost) string { return URL(xbmcHost, config.Args.LocalPort) }
+
+// URL is the address of a port of this machine for Kodi.
+func URL(xbmcHost *xbmc.XBMCHost, port int) string {
+	return "http://" + HostPort(serverHost(xbmcHost), port)
 }
 
 // serverHost returns the address Kodi should use to reach this server
@@ -226,45 +181,25 @@ func serverHost(xbmcHost *xbmc.XBMCHost) string {
 	return localIP.String()
 }
 
-// GetContextHTTPHost ...
+// GetContextHTTPHost is the address of our HTTP server for the one who sent the request.
 func GetContextHTTPHost(ctx *gin.Context) string {
-	// We should always use local IP, instead of external one, if possible
-	// to avoid situations when ip has changed and Kodi expects it anyway.
-	host := "127.0.0.1"
-	if (config.Args.RemoteHost != "" && config.Args.RemoteHost != "127.0.0.1") || !strings.HasPrefix(ctx.Request.RemoteAddr, "127.0.0.1") {
-		// If behind NAT - use external server IP to create URL for client.
-		if config.Args.ServerExternalIP != "" {
-			host = config.Args.ServerExternalIP
-		} else if localIP, err := LocalIP(nil); err == nil {
-			host = localIP.String()
-		} else {
-			log.Debugf("Error getting local IP: %s", err)
+	// The address the request came to works for sure: an IP we look up can be of another network, or have changed meanwhile
+	used, _ := ctx.Request.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	remoteKodi := config.Args.RemoteHost != "" && config.Args.RemoteHost != "127.0.0.1"
+
+	var host string
+	switch from, _, _ := net.SplitHostPort(ctx.Request.RemoteAddr); {
+	case !remoteKodi && net.ParseIP(from).IsLoopback():
+		host = "127.0.0.1"
+		if used != nil {
+			host = used.IP.String()
 		}
+	case config.Args.ServerExternalIP == "" && used != nil && used.IP.IsGlobalUnicast():
+		host = used.IP.String()
+	default:
+		host = serverHost(nil)
 	}
-
-	return fmt.Sprintf("http://%s:%d", host, config.Args.LocalPort)
-}
-
-// ElementumURL returns elementum url for external calls
-func ElementumURL(xbmcHost *xbmc.XBMCHost) string {
-	return GetHTTPHost(xbmcHost)
-}
-
-// InternalProxyURL returns internal proxy url
-func InternalProxyURL(xbmcHost *xbmc.XBMCHost) string {
-	return fmt.Sprintf("http://%s:%d", serverHost(xbmcHost), proxy.ProxyPort)
-}
-
-func TestRepositoryURL() error {
-	port := 65223
-	resp, err := http.Get(fmt.Sprintf("http://%s:%d/addons.xml", GetLocalHost(), port))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-
-	return nil
+	return "http://" + HostPort(host, config.Args.LocalPort)
 }
 
 // GetPossibleGateways calculates possible gateways for interface IP

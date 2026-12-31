@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
-	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/proxy"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/util/ip"
 	"github.com/elgatito/elementum/xbmc"
@@ -80,7 +80,7 @@ func CallbackHost(ctx *gin.Context, xbmcHost *xbmc.XBMCHost) string {
 		}
 		host = localIP.String()
 	}
-	return net.JoinHostPort(host, strconv.Itoa(config.Args.LocalPort))
+	return ip.HostPort(host, config.Args.LocalPort)
 }
 
 func getSearchers(xbmcHost *xbmc.XBMCHost, callbackHost string) []any {
@@ -137,14 +137,6 @@ func GetSearchers(xbmcHost *xbmc.XBMCHost, callbackHost string) []Searcher {
 
 // NewAddonSearcher ...
 func NewAddonSearcher(xbmcHost *xbmc.XBMCHost, callbackHost string, addonID string) *AddonSearcher {
-	if callbackHost == "" {
-		if config.Args.LocalHost != "" {
-			callbackHost = fmt.Sprintf("%s:%d", config.Args.LocalHost, config.Args.LocalPort)
-		} else {
-			callbackHost = fmt.Sprintf("%s:%d", "127.0.0.1", config.Args.LocalPort)
-		}
-	}
-
 	return &AddonSearcher{
 		xbmcHost:     xbmcHost,
 		addonID:      addonID,
@@ -156,8 +148,8 @@ func NewAddonSearcher(xbmcHost *xbmc.XBMCHost, callbackHost string, addonID stri
 func (as *AddonSearcher) general() GeneralSearchObject {
 	return GeneralSearchObject{
 		ProxyURL:         config.Get().ProxyURL,
-		ElementumURL:     ip.ElementumURL(as.xbmcHost),
-		InternalProxyURL: ip.InternalProxyURL(as.xbmcHost),
+		ElementumURL:     ip.GetHTTPHost(as.xbmcHost),
+		InternalProxyURL: ip.URL(as.xbmcHost, proxy.ProxyPort),
 	}
 }
 

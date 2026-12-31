@@ -607,14 +607,11 @@ func (s *Service) configure() {
 	}
 
 	// Known ports and mappings, without NAT-PMP requests: the same values as before do not reopen the sockets
-	listenInterfaces, outgoingInterfaces, errInterface := s.interfaceSettings(false, false)
-	if errInterface != nil {
-		log.Errorf("Could not create configure libtorrent session due to wrong interfaces configuration: %s", errInterface)
-		lt.DeleteSettingsPack(settings)
-		return
+	var errInterface error
+	if s.listenSettings, s.outgoingSettings, errInterface = s.availableInterfaces(false, false); errInterface != nil {
+		log.Errorf(noInterface, errInterface)
 	}
-	s.listenSettings, s.outgoingSettings = listenInterfaces, outgoingInterfaces
-	setInterfaceSettings(settings, listenInterfaces, outgoingInterfaces)
+	setInterfaceSettings(settings, s.listenSettings, s.outgoingSettings)
 
 	// Profile settings go on top of the ones above
 	if config.Get().LibtorrentProfile == profileMinMemory {
@@ -854,29 +851,31 @@ func (s *Service) getSpaceStatus(t *Torrent) (sizeLeft, availableSpace int64, er
 	return sizeLeft, availableSpace, nil
 }
 
+const noInterface = "Torrents have no connection until the chosen network interface is there: %s"
+
 // updateInterfaces renews the NAT-PMP mappings (scanAll: also searches gateways for local IPs without one)
-// and gives libtorrent the listen and outgoing interfaces when they changed
-func (s *Service) updateInterfaces(scanAll bool) {
+// and gives libtorrent the listen and outgoing interfaces when they changed. False means that a chosen one is missing.
+func (s *Service) updateInterfaces(scanAll bool) bool {
 	s.updatingInterfaces.Lock()
 	defer s.updatingInterfaces.Unlock()
 	// A refresh racing Close() would map ports again after Close() deleted them
 	if s.Closer.IsSet() {
-		return
+		return true
 	}
 
-	listenInterfaces, outgoingInterfaces, errInterface := s.interfaceSettings(true, scanAll)
-	if errInterface != nil {
-		log.Errorf("Could not create configure libtorrent session due to wrong interfaces configuration: %s", errInterface)
-		return
-	}
+	listenInterfaces, outgoingInterfaces, err := s.availableInterfaces(true, scanAll)
 	if slices.Equal(listenInterfaces, s.listenSettings) && slices.Equal(outgoingInterfaces, s.outgoingSettings) {
-		return
+		return err == nil
 	}
 
+	if err != nil {
+		log.Errorf(noInterface, err)
+	}
 	s.listenSettings, s.outgoingSettings = listenInterfaces, outgoingInterfaces
 	s.applySettings(func(settings lt.SettingsPack) {
 		setInterfaceSettings(settings, listenInterfaces, outgoingInterfaces)
 	})
+	return err == nil
 }
 
 func (s *Service) torrentSavePath(storage int) string {
@@ -1439,30 +1438,40 @@ func (s *Service) onAlertsConsumer() {
 	}
 }
 
+const (
+	portsRefresh   = 45 * time.Second // NAT-PMP mappings live 60s, so they are renewed before
+	missingRefresh = 5 * time.Second  // looks for a chosen interface that is not there
+)
+
 func (s *Service) networkRefresh() {
 	defer s.wg.Done()
 
-	// Map ports with NAT-PMP, the session started with the plain port
-	go s.updateInterfaces(true)
-
-	// Mappings live 60s, so renew them before. Every 5 minutes also pick up new local IPs and gateways.
+	// Every 5 minutes also pick up new local IPs and gateways.
 	netTicker := time.NewTicker(5 * time.Minute)
-	portTicker := time.NewTicker(45 * time.Second)
+	portTicker := time.NewTicker(portsRefresh)
 	closing := s.Closer.C()
 	defer func() {
 		netTicker.Stop()
 		portTicker.Stop()
 	}()
 
-	for {
+	// Map ports with NAT-PMP, the session started with the plain port
+	for scanAll := true; ; {
+		found := s.updateInterfaces(scanAll)
+		if found {
+			portTicker.Reset(portsRefresh)
+		} else {
+			portTicker.Reset(missingRefresh)
+		}
+
 		select {
 		case <-closing:
 			log.Info("Closing port refresh loop...")
 			return
 		case <-netTicker.C:
-			s.updateInterfaces(true)
+			scanAll = true
 		case <-portTicker.C:
-			s.updateInterfaces(false)
+			scanAll = !found // no port is mapped yet for one that was missing
 		}
 	}
 }
@@ -2116,6 +2125,18 @@ func listenKey(c *config.Configuration) string {
 		c.ListenPortMin, "|", c.ListenPortMax, "|", c.DisableNATPMP)
 }
 
+// availableInterfaces is interfaceSettings that goes on without a chosen interface, as a VPN can come up after Elementum or go
+// away. Until it is there nothing listens, and connections are only made through what was chosen: not around the VPN.
+func (s *Service) availableInterfaces(natPMP, scanAll bool) (listen, outgoing []string, err error) {
+	if listen, outgoing, err = s.interfaceSettings(natPMP, scanAll); err == nil {
+		return listen, outgoing, nil
+	}
+	if outgoing = splitInterfaces(s.config.OutgoingInterfaces); len(outgoing) == 0 {
+		outgoing = splitInterfaces(s.config.ListenInterfaces)
+	}
+	return nil, outgoing, err
+}
+
 // interfaceSettings gives the listen_interfaces and outgoing_interfaces values. With natPMP it renews the NAT-PMP
 // mappings (scanAll: also searches gateways for local IPs without one), otherwise it uses the mappings there are.
 // Must be called with updatingInterfaces locked.
@@ -2128,9 +2149,19 @@ func (s *Service) interfaceSettings(natPMP, scanAll bool) ([]string, []string, e
 	if err != nil {
 		return nil, nil, err
 	}
-	outgoingIPs, err := parseInterfaces(s.config.OutgoingInterfaces)
-	if err != nil {
-		return nil, nil, err
+	outgoing := []string{}
+	for _, name := range splitInterfaces(s.config.OutgoingInterfaces) {
+		ips, err := ip.InterfaceIPs(name)
+		if err != nil {
+			return nil, nil, err
+		}
+		// With an address the routes of the system decide where a connection goes, which can be around a VPN. With the name it
+		// stays in the interface, but only a tunnel needs no route for that, and only in Linux libtorrent has the same names.
+		if runtime.GOOS != "linux" || !ip.IsTunnel(name) {
+			// Not the IPv6 one too: libtorrent takes turns with them, and half of the connections to IPv4 peers would fail
+			name = ips[0].String()
+		}
+		outgoing = append(outgoing, name)
 	}
 
 	if key := listenKey(s.config); key != s.listenKey {
@@ -2162,10 +2193,6 @@ func (s *Service) interfaceSettings(natPMP, scanAll bool) ([]string, []string, e
 		return true
 	})
 
-	outgoing := []string{}
-	for _, i := range outgoingIPs {
-		outgoing = append(outgoing, i.String())
-	}
 	return listenAddrs(listenIPs, mapped, s.listenPort), outgoing, nil
 }
 
@@ -2360,7 +2387,8 @@ func localListenIPs(listenIPs []net.IP) map[string]net.IP {
 	for _, listenIP := range listenIPs {
 		localIPs := []net.IP{listenIP}
 		if listenIP.Equal(net.IPv4zero) {
-			if ips, err := ip.VPNIPs(); err == nil && len(ips) > 0 {
+			ips, _ := ip.LocalIPs()
+			if ips = slices.DeleteFunc(ips, func(i net.IP) bool { return !i.IsPrivate() }); len(ips) > 0 {
 				localIPs = ips
 			}
 		}
@@ -2404,29 +2432,24 @@ func disableDeniedNotifier(settings lt.SettingsPack) {
 	}
 }
 
-func parseInterfaces(input string) ([]net.IP, error) {
-	interfaces := strings.Split(strings.ReplaceAll(strings.TrimSpace(input), " ", ""), ",")
-	ret := []net.IP{}
-
-	// Prepare listen_interfaces
-	for _, ifName := range interfaces {
-		if ifName == "" {
-			continue
+// splitInterfaces splits a setting with names of interfaces or IP addresses. Names in Windows have spaces, like "Ethernet 2".
+func splitInterfaces(input string) (names []string) {
+	for name := range strings.SplitSeq(input, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
 		}
+	}
+	return names
+}
 
-		// Get IPs for interface
-		v4, v6, err := ip.GetInterfaceAddrs(ifName)
+func parseInterfaces(input string) ([]net.IP, error) {
+	ret := []net.IP{}
+	for _, name := range splitInterfaces(input) {
+		ips, err := ip.InterfaceIPs(name)
 		if err != nil {
 			return nil, err
 		}
-
-		if v4 != nil {
-			ret = append(ret, v4)
-		}
-		if v6 != nil {
-			ret = append(ret, v6)
-		}
+		ret = append(ret, ips...)
 	}
-
 	return ret, nil
 }

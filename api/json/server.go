@@ -85,17 +85,21 @@ func isLink(c *gin.Context) bool {
 // basicAuth checks the same credentials as the Kodi routes, but answers with a JSON 401 and
 // no WWW-Authenticate header, so browsers show no login popup. /stream and /play are authorized by their signed links.
 func basicAuth(c *gin.Context) {
-	login, password := config.Args.LocalLogin, config.Args.LocalPassword
-	if (login == "" && password == "") || isLink(c) {
-		c.Next()
-		return
-	}
-	u, p, ok := c.Request.BasicAuth()
-	if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(login))&subtle.ConstantTimeCompare([]byte(p), []byte(password)) != 1 {
+	if !isLink(c) && !LoggedIn(c.Request) {
 		abort(c, http.StatusUnauthorized, ErrorCodeUnauthorized, "invalid credentials")
 		return
 	}
 	c.Next()
+}
+
+// LoggedIn tells whether a request has the login and password of Elementum, or none are set. Either of them can be empty.
+func LoggedIn(r *http.Request) bool {
+	login, password := config.Args.LocalLogin, config.Args.LocalPassword
+	if login == "" && password == "" {
+		return true
+	}
+	u, p, ok := r.BasicAuth()
+	return ok && subtle.ConstantTimeCompare([]byte(u), []byte(login))&subtle.ConstantTimeCompare([]byte(p), []byte(password)) == 1
 }
 
 func abort(c *gin.Context, status int, code ErrorCode, message string) {

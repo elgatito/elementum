@@ -1462,27 +1462,35 @@ func (btp *Player) InitAudio() {
 		return
 	}
 
-	filePath := btp.chosenFile.Path
-	extension := filepath.Ext(filePath)
+	btp.addFilesOfVideo(util.HasAudioExt)
+	btp.p.DoneAudio = true
+}
 
-	if !util.IsAudioExt(extension) {
-		_, f := filepath.Split(filePath)
-		currentPath := f[0 : len(f)-len(extension)]
-		collected := []string{}
-
-		for _, f := range btp.t.files {
-			if strings.Contains(f.Path, currentPath) && util.HasAudioExt(f.Path) {
-				collected = append(collected, ip.GetHTTPHost(btp.xbmcHost)+"/files/"+util.EncodeFileURL(f.Path))
-			}
-		}
-
-		if len(collected) > 0 && btp.xbmcHost != nil {
-			log.Debugf("Adding player audio tracks: %#v", collected)
-			btp.xbmcHost.PlayerSetSubtitles(collected)
-		}
+// addFilesOfVideo gives Kodi the subtitles or audio tracks of the torrent that have the name of the video in theirs, like
+// 'movie.french.srt'.
+func (btp *Player) addFilesOfVideo(isTrack func(path string) bool) {
+	video := btp.chosenFile.Path
+	if isTrack(video) || btp.xbmcHost == nil {
+		return
 	}
 
-	btp.p.DoneAudio = true
+	name := strings.TrimSuffix(filepath.Base(video), filepath.Ext(video))
+	collected := []string{}
+	for _, f := range btp.t.files {
+		if strings.Contains(f.Path, name) && isTrack(f.Path) {
+			collected = append(collected, "/files/"+util.EncodeFileURL(f.Path))
+		}
+	}
+	if len(collected) == 0 {
+		return
+	}
+
+	address := ip.GetHTTPHost(btp.xbmcHost)
+	for i := range collected {
+		collected[i] = address + collected[i]
+	}
+	log.Debugf("Adding files of the video to the player: %#v", collected)
+	btp.xbmcHost.PlayerSetSubtitles(collected)
 }
 
 // InitSubtitles ...
@@ -1540,30 +1548,8 @@ func (btp *Player) DownloadSubtitles() {
 
 // SetSubtitles ...
 func (btp *Player) SetSubtitles() {
-	if btp.chosenFile == nil {
-		return
-	}
-
-	filePath := btp.chosenFile.Path
-	extension := filepath.Ext(filePath)
-
-	if !util.IsSubtitlesExt(extension) {
-		// Let's search for all files that have same beginning and .srt extension
-		// It is possible to have items like 'movie.french.srt'
-		_, f := filepath.Split(filePath)
-		currentPath := f[0 : len(f)-len(extension)]
-		collected := []string{}
-
-		for _, f := range btp.t.files {
-			if strings.Contains(f.Path, currentPath) && util.HasSubtitlesExt(f.Path) {
-				collected = append(collected, ip.GetHTTPHost(btp.xbmcHost)+"/files/"+util.EncodeFileURL(f.Path))
-			}
-		}
-
-		if len(collected) > 0 && btp.xbmcHost != nil {
-			log.Debugf("Adding player subtitles: %#v", collected)
-			btp.xbmcHost.PlayerSetSubtitles(collected)
-		}
+	if btp.chosenFile != nil {
+		btp.addFilesOfVideo(util.HasSubtitlesExt)
 	}
 }
 

@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"crypto/tls"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/util/ip"
 )
 
 var (
@@ -20,8 +20,7 @@ var (
 		KeepAlive: 15 * time.Second,
 	}
 
-	// InternalProxyURL holds parsed internal proxy url
-	internalProxyURL, _ = url.Parse(fmt.Sprintf("http://%s:%d", "127.0.0.1", ProxyPort))
+	internalProxyURL = &url.URL{Scheme: "http", Host: ip.HostPort("127.0.0.1", ProxyPort)}
 
 	directTransport = newClientTransport(CustomDialContext, chosenProxy)
 	// directProxy is changed by Reload while requests are running
@@ -86,10 +85,8 @@ func chosenProxy(r *http.Request) (*url.URL, error) {
 	return nil, nil
 }
 
-// Reload applies proxy configuration: DNS resolvers, the direct client
-// upstream proxy and the internal proxy server lifecycle.
+// Reload applies the settings: the internal DNS, the proxy to use, and whether the internal proxy runs.
 func Reload() {
-	// Building DoH resolvers can block on system DNS lookups, so skip it when they are not used.
 	if config.Get().InternalDNSEnabled {
 		reloadDNS()
 	}
@@ -97,18 +94,18 @@ func Reload() {
 	var proxy proxyFunc
 	if config.Get().ProxyUseHTTP {
 		if config.Get().ProxyURL != "" {
-			proxyURL, _ := url.Parse(config.Get().ProxyURL)
-			proxy = http.ProxyURL(proxyURL)
-
-			log.Debugf("Setting up proxy for direct client: %s", config.Get().ProxyURL)
+			// With an error each request fails: none may go around the proxy
+			proxyURL, err := url.Parse(config.Get().ProxyURL)
+			proxy = func(*http.Request) (*url.URL, error) { return proxyURL, err }
+			log.Debugf("Sending requests through the proxy %s:%d", config.Get().ProxyHost, config.Get().ProxyPort)
 		} else if config.Get().AntizapretEnabled {
 			go antizapretProxy.Update()
 			proxy = antizapretProxy.ProxyURL
-
-			log.Debugf("Setting up proxy for direct client to use Antizapret proxy dynamically.")
+			log.Debugf("Sending requests to blocked sites through the proxy of Antizapret")
 		}
 	}
 	directProxy.Store(&proxy)
+	resetTransports()
 
 	if config.Get().InternalProxyEnabled {
 		StartProxy()
@@ -120,11 +117,10 @@ func Reload() {
 // GetClient returns the client for addresses the user gave. It does not check certificates, they often have none that is
 // valid. For services we choose there is GetAPIClient.
 func GetClient() *http.Client {
-	if !config.Get().InternalProxyEnabled || !config.Get().InternalProxyAppRequests {
+	if !config.Get().InternalProxyAppRequests {
 		return directClient
 	}
-
-	return proxyClient
+	return GetProxyClient()
 }
 
 // GetAPIClient is the client for services like TMDB, the trackers and GitHub: it connects only to a server with a valid
@@ -140,7 +136,7 @@ func GetAPIClient() *http.Client {
 // GetProxyClient returns the client sending requests through the internal proxy
 // whenever it is enabled, like Burst requests, so they get the same browser fingerprint.
 func GetProxyClient() *http.Client {
-	if !config.Get().InternalProxyEnabled {
+	if activeProxy.Load() == nil { // off, or another program has its port
 		return directClient
 	}
 
@@ -159,11 +155,11 @@ func CustomDialContext(ctx context.Context, network, addr string) (net.Conn, err
 		log.Errorf("Failed to resolve %s: %s", host, err)
 	}
 	var v4, v6 []string
-	for _, ip := range ips {
-		if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() != nil {
-			v4 = append(v4, net.JoinHostPort(ip, port))
+	for _, i := range ips {
+		if i.To4() != nil {
+			v4 = append(v4, net.JoinHostPort(i.String(), port))
 		} else if !config.Get().InternalDNSSkipIPv6 {
-			v6 = append(v6, net.JoinHostPort(ip, port))
+			v6 = append(v6, net.JoinHostPort(i.String(), port))
 		}
 	}
 	if c := dialAny(ctx, dialer.DialContext, network, append(v4, v6...)); c != nil {

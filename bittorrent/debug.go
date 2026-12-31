@@ -148,7 +148,7 @@ func writeHeader(w http.ResponseWriter, title string) {
 func writeResponse(w http.ResponseWriter, url string) {
 	w.Write([]byte("Response for url: " + url + "\n\n"))
 
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d%s", ip.GetLocalHost(), config.Args.LocalPort, url), nil)
+	req, err := http.NewRequest(http.MethodGet, ip.LocalURL()+url, nil)
 	if err != nil {
 		return
 	}

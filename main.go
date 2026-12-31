@@ -273,15 +273,11 @@ func main() {
 		go watchParentProcess()
 	}
 
-	// Make sure HTTP mux is empty
-	http.DefaultServeMux = new(http.ServeMux)
-
-	http.Handle("/", api.Routes(s, shutdown, console, config.LogFile))
-
-	http.Handle("/files/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler := http.StripPrefix("/files/", bittorrent.FileServer(bittorrent.NewTorrentFS(s, r)))
-		handler.ServeHTTP(w, r)
-	}))
+	mux := http.NewServeMux()
+	mux.Handle("/", api.Routes(s, shutdown, console, config.LogFile))
+	mux.Handle("/files/", http.StripPrefix("/files/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bittorrent.FileServer(bittorrent.NewTorrentFS(s, r)).ServeHTTP(w, r)
+	})))
 
 	if config.Args.ConfigPath != "" {
 		go config.WatchSettingsFile(config.Args.ConfigPath, config.SettingsPollInterval, s.Closer.C(), func() {
@@ -328,7 +324,7 @@ func main() {
 		if repository.CheckRepository(xbmcHost, conf.SkipRepositorySearch, config.Get().Info.Path) {
 			// Wait until repository is available before using it
 			for i := 0; i <= 30; i++ {
-				if ip.TestRepositoryURL() == nil {
+				if repository.IsServed(xbmcHost) {
 					break
 				}
 
@@ -380,13 +376,16 @@ func main() {
 	go cacheDB.MaintenanceRefreshHandler()
 	go util.FreeMemoryGC()
 
-	localAddress := fmt.Sprintf("%s:%d", config.Args.LocalHost, config.Args.LocalPort)
+	localAddress := ip.HostPort(config.Args.LocalHost, config.Args.LocalPort)
 	log.Infof("Prepared in %s", time.Since(now))
 	log.Infof("Starting HTTP server at %s", localAddress)
 
 	exit.Server = &http.Server{
 		Addr:    localAddress,
-		Handler: nil,
+		Handler: mux,
+		// Connections that send nothing would stay for good. There is no limit for the answer: a video takes hours
+		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	if config.Get().LocalDiscovery {

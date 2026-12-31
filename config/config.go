@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -949,9 +951,6 @@ func Reload() (ret *Configuration, err error) {
 	// Internal DNS setup
 	newConfig.InternalDNSServer = settings.ToString("internal_dns_server")
 	newConfig.InternalDNSServerCustom = settings.ToString("internal_dns_server_custom")
-	if strings.EqualFold(newConfig.InternalDNSServer, "custom") {
-		newConfig.InternalDNSServer = newConfig.InternalDNSServerCustom
-	}
 
 	updateLoggingLevel(newConfig.LogLevel)
 
@@ -1008,12 +1007,7 @@ func Reload() (ret *Configuration, err error) {
 
 	// Collect proxy settings
 	if newConfig.ProxyEnabled && newConfig.ProxyHost != "" {
-		newConfig.ProxyURL = proxyTypes[newConfig.ProxyType] + "://"
-		if newConfig.ProxyLogin != "" || newConfig.ProxyPassword != "" {
-			newConfig.ProxyURL += newConfig.ProxyLogin + ":" + newConfig.ProxyPassword + "@"
-		}
-
-		newConfig.ProxyURL += newConfig.ProxyHost + ":" + strconv.Itoa(newConfig.ProxyPort)
+		newConfig.ProxyURL = proxyURL(&newConfig)
 	}
 	// Do not download torrent's data through Antizapret proxy
 	if newConfig.AntizapretEnabled {
@@ -1212,6 +1206,16 @@ func getKodiBufferSize(xbmcHost *xbmc.XBMCHost) int {
 	}
 
 	return 0
+}
+
+// proxyURL is the address of the user's proxy. Its login and password can have any characters.
+func proxyURL(c *Configuration) string {
+	host := strings.Trim(c.ProxyHost, "[]") // of an IPv6 address
+	u := url.URL{Scheme: proxyTypes[min(max(c.ProxyType, 0), len(proxyTypes)-1)], Host: net.JoinHostPort(host, strconv.Itoa(c.ProxyPort))}
+	if c.ProxyLogin != "" || c.ProxyPassword != "" {
+		u.User = url.UserPassword(c.ProxyLogin, c.ProxyPassword)
+	}
+	return u.String()
 }
 
 // openLogFile puts the log in the chosen folder, or in the profile without one: there it stays when a container is recreated.

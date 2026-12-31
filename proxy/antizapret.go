@@ -36,7 +36,7 @@ const CONFIG_FILE_NAME = "antizapret_config.gob" // Using gob for caching
 const CACHE_TTL = 24 * time.Hour // 24 hour caching
 
 var _config *AntizapretConfig
-var configMutex sync.RWMutex // Mutex for accessing _config in memory
+var configMutex sync.Mutex // Mutex for accessing _config in memory
 
 var CACHE_DIR = ""
 
@@ -127,20 +127,25 @@ func isInNet(ip net.IP, netaddr string, netmask int) bool {
 }
 
 // Simulate PAC standard function dnsResolve
-func dnsResolve(hostname string) net.IP {
-	// Standard PAC dnsResolve returns only the first A record.
-	// And our PAC file has only IPv4 networks.
-	resolver := net.Resolver{}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func dnsResolve(ctx context.Context, hostname string) net.IP {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	ips, err := resolver.LookupIP(ctx, "ip4", hostname)
+	var ips []net.IP
+	var err error
+	if config.Get().InternalDNSEnabled {
+		ips, err = resolveAddr(ctx, hostname)
+	} else {
+		ips, err = net.DefaultResolver.LookupIP(ctx, "ip4", hostname)
+	}
 	if err != nil {
 		log.Errorf("Error resolving %s: %s\n", hostname, err)
 		return nil
 	}
-	if len(ips) > 0 {
-		return ips[0]
+	// Standard PAC dnsResolve returns only the first A record.
+	// And our PAC file has only IPv4 networks.
+	if i := slices.IndexFunc(ips, func(ip net.IP) bool { return ip.To4() != nil }); i >= 0 {
+		return ips[i]
 	}
 	return nil
 }
@@ -190,6 +195,8 @@ type AntizapretConfig struct {
 	PatternsMaskLzp          []PatternEntry // Use slice to preserve order
 	ThreePartSuffixesPattern string
 	ProxyURL                 string
+
+	hosts sync.Map // proxyChoice by host, gone with the list; not saved
 }
 
 // Cache file path
@@ -234,11 +241,6 @@ func loadConfigFromFile(filePath string) (*AntizapretConfig, error) {
 		return nil, fmt.Errorf("failed to decode cache file: %w", err)
 	}
 
-	// Check TTL
-	if time.Since(cfg.CreatedAt) > CACHE_TTL {
-		return nil, errors.New("cache expired")
-	}
-
 	return &cfg, nil
 }
 
@@ -259,43 +261,48 @@ func saveConfigToFile(filePath string, cfg *AntizapretConfig) error {
 	return util.ReplaceFile(filePath, b.Bytes(), 0644, false)
 }
 
-// Build Antizapret config and store it in cache
+// loadConfig returns the list from the memory or the file, and gets a new one when it is old. The old one is used when
+// the server can't be reached.
 func loadConfig() (*AntizapretConfig, error) {
-	configMutex.RLock() // Acquire read lock
-	if _config != nil && time.Since(_config.CreatedAt) <= CACHE_TTL {
-		// Config is already loaded in memory and not expired
-		configMutex.RUnlock()
-		log.Infof("Using cached Antizapret config (in memory)")
-		return _config, nil
-	}
-	configMutex.RUnlock()
-
-	// Need to load or fetch
-	configMutex.Lock() // Acquire write lock
+	configMutex.Lock()
 	defer configMutex.Unlock()
 
-	// Double-check if another goroutine loaded it while we waited for the lock
-	if _config != nil && time.Since(_config.CreatedAt) <= CACHE_TTL {
-		log.Infof("Using cached Antizapret config (in memory, double-checked)")
+	fresh := func() bool { return _config != nil && time.Since(_config.CreatedAt) <= CACHE_TTL }
+	if fresh() {
 		return _config, nil
 	}
 
 	cacheFilePath := getCacheFilePath()
-
-	// Attempt to load from file cache if enabled
-	if cacheFilePath != "" {
-		cfg, err := loadConfigFromFile(cacheFilePath)
-		if err == nil {
-			_config = cfg // Store in memory
-			log.Infof("Using cached Antizapret config (from file)")
-			return _config, nil
-		}
-		// Cache file load failed or expired, proceed to fetch
-		log.Warningf("Cache file '%s' load failed or expired: %v. Fetching new config.\n", cacheFilePath, err)
-	} else {
+	if cacheFilePath == "" {
 		return nil, errors.New("File caching is disabled.")
 	}
+	if saved, err := loadConfigFromFile(cacheFilePath); err == nil {
+		_config = saved
+	} else if !errors.Is(err, os.ErrNotExist) {
+		log.Warningf("Could not read the saved Antizapret list: %s", err)
+	}
+	if fresh() {
+		log.Infof("Using the saved Antizapret list")
+		return _config, nil
+	}
 
+	fetched, err := fetchConfig()
+	if err != nil {
+		if _config != nil {
+			log.Warningf("Using the Antizapret list from %s, could not get a new one: %s", _config.CreatedAt.Format(time.DateTime), err)
+			return _config, nil
+		}
+		return nil, err
+	}
+	_config = fetched
+	if err := saveConfigToFile(cacheFilePath, _config); err != nil {
+		log.Warningf("Could not save the Antizapret list: %s", err)
+	}
+	return _config, nil
+}
+
+// fetchConfig gets the PAC file and reads the list from it.
+func fetchConfig() (*AntizapretConfig, error) {
 	// Fetch Antizapret PAC file
 	log.Infof("Fetching Antizapret PAC file")
 	PAC_URL := config.Get().AntizapretPacUrl
@@ -320,7 +327,6 @@ func loadConfig() (*AntizapretConfig, error) {
 	if err != nil {
 		error_message := fmt.Sprintf("Fetching Antizapret PAC file failed: %v", err)
 		log.Error(error_message)
-		// TODO: probably we can re-use stale cache if antizapret pac file is unavailable or blocked.
 		return nil, errors.New(error_message)
 	}
 	defer resp.Body.Close()
@@ -614,7 +620,7 @@ UNZLP_START:
 	}
 	log.Infof("Number of blocked domains in Antizapret PAC file: %d\n", len_domains)
 
-	_config = &AntizapretConfig{
+	return &AntizapretConfig{
 		CreatedAt:                time.Now(),
 		Domains:                  domains,
 		Special:                  special,
@@ -623,18 +629,7 @@ UNZLP_START:
 		PatternsDomainsLzp:       patternsDomainsLZP,
 		PatternsMaskLzp:          patternsMaskLZP,
 		ThreePartSuffixesPattern: threePartSuffixesPattern,
-	}
-	// Save to cache file if enabled
-	if cacheFilePath != "" {
-		if err := saveConfigToFile(cacheFilePath, _config); err != nil {
-			log.Warningf("Warning: Failed to save config to cache file '%s': %v\n", cacheFilePath, err)
-			// Continue without saving, config is in memory
-		} else {
-			log.Info("Saved config to cache file")
-		}
-	}
-
-	return _config, nil
+	}, nil
 }
 
 var antizapretProxy = &AntizapretProxy{}
@@ -644,20 +639,27 @@ type AntizapretProxy struct {
 	config atomic.Pointer[AntizapretConfig] // replaced while requests use it
 }
 
+// proxyChoice is what Detect found out: that takes a DNS lookup, and a list has 50 requests to the same host.
+type proxyChoice struct {
+	proxy string
+	until time.Time
+}
+
+// hostTTL is how long a proxyChoice counts, as the address of a host can change.
+const hostTTL = 10 * time.Minute
+
 func (ap *AntizapretProxy) Update() {
 	cfg, err := loadConfig()
 	if err != nil {
-		error_message := fmt.Sprintf("Got an error during config generation: %v", err)
-		log.Error(error_message)
-		ap.config.Store(nil) // Set config to nil on error
-	} else {
-		ap.config.Store(cfg)
+		log.Errorf("Could not get the Antizapret list: %s", err)
+		return
 	}
+	ap.config.Store(cfg)
 }
 
 // ProxyURL is used for Transport.Proxy
 func (ap *AntizapretProxy) ProxyURL(r *http.Request) (*url.URL, error) {
-	if proxy := ap.Detect(r.URL.Host); proxy != "" {
+	if proxy := ap.Detect(r.Context(), r.URL.Hostname()); proxy != "" {
 		log.Debugf("Using Antizapret proxy %s for %s", proxy, r.URL.Host)
 		if u, err := url.Parse(proxy); err == nil && u != nil {
 			return u, nil
@@ -666,29 +668,38 @@ func (ap *AntizapretProxy) ProxyURL(r *http.Request) (*url.URL, error) {
 	return nil, nil
 }
 
-// Detect if a host needs proxying
-// Returns the proxy URL string if proxy is needed, otherwise returns an empty string.
-func (ap *AntizapretProxy) Detect(host string) string {
+// Detect returns the address of the proxy when the host needs it.
+func (ap *AntizapretProxy) Detect(ctx context.Context, host string) string {
 	cfg := ap.config.Load()
 	if cfg == nil {
-		return "" // Return empty string for None
+		return ""
+	}
+	if v, ok := cfg.hosts.Load(host); ok {
+		if c := v.(proxyChoice); time.Now().Before(c.until) {
+			return c.proxy
+		}
 	}
 
-	// remove port
-	// net.SplitHostPort handles IPv6 addresses correctly
-	h, _, err := net.SplitHostPort(host)
-	if err != nil {
-		// If SplitHostPort fails, assume no port was present
-		h = strings.TrimSpace(host)
+	proxy, certain := cfg.detect(ctx, host)
+	if certain {
+		cfg.hosts.Store(host, proxyChoice{proxy, time.Now().Add(hostTTL)})
 	}
-	host = h // Use the host part without port
+	return proxy
+}
 
+var (
+	twoPartHostRe   = regexp.MustCompile(`(.+)\.([^.]+\.[^.]+$)`)
+	threePartHostRe = regexp.MustCompile(`(.+)\.([^.]+\.[^.]+\.[^.]+$)`)
+)
+
+// detect is Detect without the memory of it. It is not certain when the address of the host was not found.
+func (cfg *AntizapretConfig) detect(ctx context.Context, host string) (proxy string, certain bool) {
 	shost := host
 	threePartSuffixesPattern, _ := regexp.Compile(cfg.ThreePartSuffixesPattern)
 	if threePartSuffixesPattern.MatchString(host) {
-		shost = regexp.MustCompile(`(.+)\.([^.]+\.[^.]+\.[^.]+$)`).ReplaceAllString(host, `$2`)
+		shost = threePartHostRe.ReplaceAllString(host, `$2`)
 	} else {
-		shost = regexp.MustCompile(`(.+)\.([^.]+\.[^.]+$)`).ReplaceAllString(host, `$2`)
+		shost = twoPartHostRe.ReplaceAllString(host, `$2`)
 	}
 
 	// remove leading www
@@ -697,12 +708,12 @@ func (ap *AntizapretProxy) Detect(host string) string {
 	// Split shost into curhost and curzone
 	lastDotIndex := strings.LastIndex(shost, ".")
 	if lastDotIndex == -1 {
-		return "" // can happen if host is `www.com` and shost is `com` after removal of `www.`
+		return "", true // can happen if host is `www.com` and shost is `com` after removal of `www.`
 	}
 	curhost := shost[:lastDotIndex]
 	curzone := shost[lastDotIndex+1:]
 	if curhost == "" {
-		return "" // can happen if host is `.com`
+		return "", true // can happen if host is `.com`
 	}
 
 	// Apply patternreplace to curhost
@@ -722,12 +733,19 @@ func (ap *AntizapretProxy) Detect(host string) string {
 		}
 	}
 
+	// Check if curhost is in the list of fragments for this zone/length
+	if slices.Contains(curarr, curhost) {
+		return cfg.ProxyURL, true
+	}
+
 	var oip net.IP
 	// Do not resolve IPv4/v6 addresses to prevent slowdown if host is already an IP
 	parsedIP := net.ParseIP(host)
 	if parsedIP == nil {
 		// Not an IP, resolve it
-		oip = dnsResolve(host)
+		if oip = dnsResolve(ctx, host); oip == nil {
+			return "", false
+		}
 	} else {
 		// It's an IP, use it directly
 		if ipv4 := parsedIP.To4(); ipv4 != nil {
@@ -755,12 +773,8 @@ func (ap *AntizapretProxy) Detect(host string) string {
 		}
 	}
 
-	// Check if curhost is in the list of fragments for this zone/length
-	curhostInArr := slices.Contains(curarr, curhost)
-
-	if yip || rip || curhostInArr {
-		return cfg.ProxyURL
+	if yip || rip {
+		return cfg.ProxyURL, true
 	}
-
-	return "" // Return empty string for None
+	return "", true
 }

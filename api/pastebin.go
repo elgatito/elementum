@@ -117,7 +117,7 @@ func PastebinLink(ctx *gin.Context) {
 
 // uploadDebug uploads /debug/:type to the first paste service that takes it and returns the link.
 func uploadDebug(ctx *gin.Context) (string, error) {
-	rurl := fmt.Sprintf("http://%s:%d%s%s", ip.GetLocalHost(), config.Args.LocalPort, "/debug/", ctx.Param("type"))
+	rurl := ip.LocalURL() + "/debug/" + ctx.Param("type")
 	query := url.Values{"tail": {"1"}}
 	if h, _ := xbmc.GetXBMCHostWithContext(ctx); h != nil {
 		query.Set(xbmc.KodiCookie, h.Host) // the log of the Kodi that asks, or that the browser chose

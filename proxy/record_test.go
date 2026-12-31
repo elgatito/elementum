@@ -27,7 +27,7 @@ func TestRecording(t *testing.T) {
 	listener.Close()
 	defer func() { ProxyPort = oldPort }()
 
-	if p := StartProxy(); p.IsErrored {
+	if StartProxy(); activeProxy.Load() == nil {
 		t.Fatal("proxy did not start")
 	}
 	defer StopProxy()

@@ -2,9 +2,8 @@ package proxy
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"net"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -12,188 +11,133 @@ import (
 	godns "github.com/ncruces/go-dns"
 )
 
-// dohprovider is provider identifier
-type dohprovider uint
-
-// Provider is the provider interface
-type Provider interface {
-	Query(context.Context, string) ([]net.IPAddr, error)
-	String() string
+// dohServices are the services for DNS over HTTPS by their name in the settings. With addresses the system's DNS is not
+// asked for the one of the service.
+var dohServices = map[string]struct {
+	url       string
+	addresses []string
+}{
+	"Cloudflare":         {"https://cloudflare-dns.com/dns-query", []string{"1.1.1.1", "1.0.0.1"}},
+	"Google":             {"https://dns.google/dns-query", []string{"8.8.8.8", "8.8.4.4"}},
+	"Quad9":              {"https://dns.quad9.net/dns-query", []string{"9.9.9.9", "149.112.112.112"}},
+	"OpenNameServer.org": {"https://ns4.opennameserver.org/dns-query", nil},
 }
 
-type CustomDNSProvider struct {
-	*net.Resolver
-	URI string
+// retryResolver is how long a DNS service is left out after its address was not found.
+const retryResolver = 30 * time.Second
+
+var errNoAnswer = errors.New("no DNS service has an answer")
+
+// resolver asks one DNS service. It is made when it is needed: for the address of a service the system's DNS has to be
+// asked, which can take long and fails as long as there is no network.
+type resolver struct {
+	name string
+	make func() (*net.Resolver, error)
+
+	mu     sync.Mutex
+	made   *net.Resolver
+	failed time.Time
 }
 
-// CustomDNS is custom DNS client
-type CustomDNS struct {
-	providers []CustomDNSProvider
-}
+func (r *resolver) get() (*net.Resolver, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
-// CustomDNS Providers enum
-const (
-	AllProviders dohprovider = iota
-	CloudflareProvider
-	GoogleProvider
-	Quad9Provider
-	OpenNameServerProvider
-	CustomProvider
-)
-
-// Default DoH Providers list
-var (
-	DoHProviders = []dohprovider{
-		CloudflareProvider,
-		GoogleProvider,
-		Quad9Provider,
-		OpenNameServerProvider,
+	if r.made != nil {
+		return r.made, nil
 	}
-)
+	if time.Since(r.failed) < retryResolver {
+		return nil, errNoAnswer
+	}
+	made, err := r.make()
+	if err != nil {
+		log.Warningf("Could not use the DNS service %s: %s", r.name, err)
+		r.failed = time.Now()
+		return nil, err
+	}
+	r.made = godns.NewCachingResolver(made)
+	return r.made, nil
+}
 
-// NewDoHProvider returns a new DoH client, quad9 is default
-func NewDoHProvider(provider dohprovider) (uri string, p *net.Resolver, err error) {
-	// Bootstrap IPs skip the blocking system DNS lookup of the DoH host, which hangs startup on broken resolvers.
-	var addrs []string
-	switch provider {
-	case CustomProvider:
-		if customDoHServer == "" {
-			return "", nil, fmt.Errorf("doh: custom provider is not configured")
+// resolvers are asked all at once, the first answer counts.
+type resolvers []*resolver
+
+// dohResolvers are for a value of the setting: names of services with a "+" between them, or "Custom" for the server the
+// user gave.
+func dohResolvers(setting, custom string) (ret resolvers) {
+	add := func(address string, ips ...string) {
+		ret = append(ret, &resolver{name: address, make: func() (*net.Resolver, error) {
+			return godns.NewDoHResolver(address, godns.DoHAddresses(ips...))
+		}})
+	}
+
+	if custom = strings.TrimSpace(custom); strings.EqualFold(setting, "custom") && custom != "" {
+		if !strings.Contains(custom, "/") {
+			custom += "/dns-query"
 		}
-		if strings.Contains(customDoHServer, "://") {
-			uri = customDoHServer
-		} else {
-			uri = fmt.Sprintf("https://%s/dns-query", customDoHServer)
+		if !strings.Contains(custom, "://") {
+			custom = "https://" + custom
 		}
-	case CloudflareProvider:
-		uri = "https://cloudflare-dns.com/dns-query"
-		addrs = []string{"1.1.1.1", "1.0.0.1"}
-	case GoogleProvider:
-		uri = "https://dns.google/dns-query{?dns}"
-		addrs = []string{"8.8.8.8", "8.8.4.4"}
-	case OpenNameServerProvider:
-		uri = "https://ns4.opennameserver.org/dns-query{?dns}"
-	case Quad9Provider:
-		uri = "https://dns.quad9.net/dns-query"
-		addrs = []string{"9.9.9.9", "149.112.112.112"}
+		add(custom)
+		return ret
 	}
-
-	p, err = godns.NewDoHResolver(uri, godns.DoHAddresses(addrs...))
-	return uri, p, err
-}
-
-// NewDNSProvider returns a new DNS client, local resolv is default
-func NewDNSProvider(provider string) (uri string, p *net.Resolver, err error) {
-	p = &net.Resolver{
-		PreferGo: true, // Use Go's pure-Go DNS resolver
-		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			d := net.Dialer{Timeout: 5 * time.Second}
-			return d.DialContext(ctx, network, net.JoinHostPort(provider, "53"))
-		},
-	}
-
-	return provider, p, nil
-}
-
-func UseDoHProviders(provider ...dohprovider) *CustomDNS {
-	c := &CustomDNS{
-		providers: []CustomDNSProvider{},
-	}
-
-	if len(provider) == 0 {
-		provider = DoHProviders
-	}
-
-	for _, v := range provider {
-		uri, p, err := NewDoHProvider(v)
-		if err != nil {
-			log.Errorf("Failed to create DoH provider %d: %s", v, err)
-			continue
+	for name := range strings.SplitSeq(setting, "+") {
+		if s, ok := dohServices[strings.TrimSpace(name)]; ok {
+			add(s.url, s.addresses...)
 		}
-
-		c.providers = append(c.providers, CustomDNSProvider{
-			Resolver: godns.NewCachingResolver(p),
-			URI:      uri,
-		})
 	}
-
-	return c
-}
-
-func UseDNSProviders(provider ...string) *CustomDNS {
-	c := &CustomDNS{
-		providers: []CustomDNSProvider{},
-	}
-
-	if len(provider) == 0 {
-		provider = []string{"localhost"}
-	}
-
-	for _, v := range provider {
-		uri, p, err := NewDNSProvider(v)
-		if err != nil {
-			log.Errorf("Failed to create DNS provider %s: %s", v, err)
-			continue
-		}
-
-		c.providers = append(c.providers, CustomDNSProvider{
-			Resolver: godns.NewCachingResolver(p),
-			URI:      uri,
-		})
-	}
-
-	return c
-}
-
-// Query do DoH query
-func (c *CustomDNS) Query(ctx context.Context, d string) ([]net.IPAddr, error) {
-	ctxs, cancels := context.WithCancel(ctx)
-	defer cancels()
-
-	r := make(chan []net.IPAddr, len(c.providers))
-
-	var result []net.IPAddr
-
-	var wg sync.WaitGroup
-	for _, p := range c.providers {
-		wg.Add(1)
-		go func(p CustomDNSProvider) {
-			defer wg.Done()
-
-			resp, err := p.LookupIPAddr(ctxs, string(d))
-			if err != nil {
-				return
-			}
-
-			// Ignoring results that point to ourselves, unless we want to resolve localhost
-			if ips := IPs(resp); d != "localhost" && slices.Contains(ips, "127.0.0.1") {
-				return
-			}
-
-			cancels()
-
-			r <- resp
-		}(p)
-	}
-
-	go func() {
-		wg.Wait()
-		close(r)
-	}()
-
-	result = <-r
-
-	if len(result) == 0 {
-		return nil, fmt.Errorf("doh: all query failed")
-	}
-
-	return result, nil
-}
-
-func IPs(ips []net.IPAddr) []string {
-	ret := make([]string, 0, len(ips))
-	for _, a := range ips {
-		ret = append(ret, a.String())
+	if len(ret) == 0 {
+		return dohResolvers("Cloudflare + Google + Quad9", "")
 	}
 	return ret
+}
+
+// dnsResolvers are for plain DNS servers.
+func dnsResolvers(servers ...string) (ret resolvers) {
+	for _, server := range servers {
+		ret = append(ret, &resolver{name: server, make: func() (*net.Resolver, error) {
+			return &net.Resolver{
+				PreferGo: true, // Use Go's pure-Go DNS resolver
+				Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					d := net.Dialer{Timeout: 5 * time.Second}
+					return d.DialContext(ctx, network, net.JoinHostPort(server, "53"))
+				},
+			}, nil
+		}})
+	}
+	return ret
+}
+
+// query returns the addresses of a host.
+func (rs resolvers) query(ctx context.Context, host string) ([]net.IP, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	answers := make(chan []net.IP, len(rs))
+	for _, r := range rs {
+		go func() {
+			var ips []net.IP
+			if made, err := r.get(); err == nil {
+				addrs, _ := made.LookupIPAddr(ctx, host)
+				for _, a := range addrs {
+					// Servers that block a site answer with such an address: we would connect to ourselves
+					if !a.IP.IsLoopback() && !a.IP.IsUnspecified() {
+						ips = append(ips, a.IP)
+					}
+				}
+			}
+			answers <- ips
+		}()
+	}
+	for range rs {
+		select {
+		case ips := <-answers:
+			if len(ips) > 0 {
+				return ips, nil
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return nil, errNoAnswer
 }

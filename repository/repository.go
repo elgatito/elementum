@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/elgatito/elementum/api/repository"
 	"github.com/elgatito/elementum/proxy"
+	"github.com/elgatito/elementum/util/ip"
 	"github.com/elgatito/elementum/xbmc"
 
 	"github.com/op/go-logging"
@@ -26,6 +28,19 @@ const (
 var (
 	log = logging.MustGetLogger("repository")
 )
+
+var servedClient = &http.Client{Timeout: 2 * time.Second}
+
+// IsServed tells whether the repository add-on of Kodi answers yet.
+func IsServed(h *xbmc.XBMCHost) bool {
+	resp, err := servedClient.Get("http://" + ip.HostPort(h.Host, 65223) + "/addons.xml")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	return true
+}
 
 // CheckBurst ...
 func CheckBurst(h *xbmc.XBMCHost, skipBurstSearch bool, addonIcon string) {

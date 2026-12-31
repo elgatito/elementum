@@ -194,6 +194,67 @@ func TestInterfaceSettingsKeepPort(t *testing.T) {
 	}
 }
 
+// A VPN can come up after Elementum. Until then nothing may go around it, and the session has to be there.
+func TestMissingInterface(t *testing.T) {
+	loopback := ""
+	ifaces, _ := net.Interfaces()
+	for _, i := range ifaces {
+		if ips, err := ip.InterfaceIPs(i.Name); err == nil && ips[0].IsLoopback() {
+			loopback = i.Name
+		}
+	}
+	if loopback == "" {
+		t.Skip("no loopback interface")
+	}
+
+	for _, c := range []struct {
+		name             string
+		config           config.Configuration
+		listen, outgoing []string
+	}{
+		{"listen", config.Configuration{ListenInterfaces: loopback + ", no such 0"}, nil, []string{loopback, "no such 0"}},
+		{"outgoing", config.Configuration{ListenAutoDetectIP: true, OutgoingInterfaces: "no such 0"}, nil, []string{"no such 0"}},
+		{"both", config.Configuration{ListenInterfaces: "127.0.0.1", OutgoingInterfaces: "no such 0"}, nil, []string{"no such 0"}},
+	} {
+		s := &Service{config: &c.config}
+		listen, outgoing, err := s.availableInterfaces(false, false)
+		if err == nil || !slices.Equal(listen, c.listen) || !slices.Equal(outgoing, c.outgoing) {
+			t.Errorf("%s: listens on %q, connects through %q, %v", c.name, listen, outgoing, err)
+		}
+	}
+
+	there := &Service{config: &config.Configuration{ListenInterfaces: loopback, OutgoingInterfaces: loopback + ", 127.0.0.1", ListenPortMin: 6900, ListenPortMax: 6900}}
+	if listen, outgoing, err := there.availableInterfaces(false, false); err != nil || !slices.Contains(listen, "127.0.0.1:6900") || !slices.Equal(outgoing, []string{"127.0.0.1", "127.0.0.1"}) {
+		t.Errorf("listens on %q, connects through %q, %v", listen, outgoing, err)
+	}
+
+	s := &Service{config: &config.Configuration{ListenInterfaces: "nosuch0", DisableNATPMP: true}}
+	s.q = NewQueue(s)
+	settings := testSettings(0)
+	s.listenSettings, s.outgoingSettings, _ = s.availableInterfaces(false, false)
+	setInterfaceSettings(settings, s.listenSettings, s.outgoingSettings)
+	if !s.setSessionSettings(settings) {
+		t.Fatal("no session without the interface")
+	}
+	defer s.CloseSession()
+	defer s.Closer.Set()
+	if s.updateInterfaces(true) || s.Session.IsListening() {
+		t.Fatal("listens without the interface")
+	}
+
+	s.config = &config.Configuration{ListenInterfaces: loopback, DisableNATPMP: true} // it is there now
+	if !s.updateInterfaces(true) || s.GetSettingStr("outgoing_interfaces") != "" {
+		t.Fatalf("still connects only through %q", s.GetSettingStr("outgoing_interfaces"))
+	}
+	for range 100 {
+		if s.Session.IsListening() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("does not listen on %q", s.listenSettings)
+}
+
 // ProtonVPN's gateway: asking for any port again gives the same one, asking for a port maps another external one
 func TestMapPortsRenewalKeepsPort(t *testing.T) {
 	gw := net.IPv4(127, 0, 0, 77)

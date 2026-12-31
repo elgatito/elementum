@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -59,81 +60,51 @@ var (
 		"95.216.99.249",
 	}
 
-	// Should contain the custom DoH server URL if configured, otherwise empty.
-	customDoHServer = ""
-
 	// Replaced by reloadDNS while requests use them
-	commonResolver, opennicResolver atomic.Pointer[CustomDNS]
+	commonResolvers, opennicResolvers atomic.Pointer[resolvers]
 )
 
 func init() {
-	commonResolver.Store(&CustomDNS{})
-	opennicResolver.Store(&CustomDNS{})
+	commonResolvers.Store(&resolvers{})
+	opennicResolvers.Store(&resolvers{})
 }
 
 func reloadDNS() {
-	switch server := config.Get().InternalDNSServer; {
-	case server == "custom":
-		// For custom use, we will use the configured DoH server URL.
-		customDoHServer = config.Get().InternalDNSServerCustom
-		commonResolver.Store(UseDoHProviders(CustomProvider))
-	case strings.Contains(server, "+"):
-		// For all-in-one we use all the DNS servers configured in the settings.
-		commonResolver.Store(UseDoHProviders(GoogleProvider, CloudflareProvider, Quad9Provider, OpenNameServerProvider))
-	case server == "Cloudflare":
-		commonResolver.Store(UseDoHProviders(CloudflareProvider))
-	case server == "Google":
-		commonResolver.Store(UseDoHProviders(GoogleProvider))
-	case server == "Quad9":
-		commonResolver.Store(UseDoHProviders(Quad9Provider))
-	case server == "OpenNameServer.org":
-		commonResolver.Store(UseDoHProviders(OpenNameServerProvider))
-	default:
-		commonResolver.Store(UseDoHProviders(GoogleProvider, CloudflareProvider, Quad9Provider))
-	}
+	common := dohResolvers(config.Get().InternalDNSServer, config.Get().InternalDNSServerCustom)
+	commonResolvers.Store(&common)
 
-	opennicResolver.Store(UseDNSProviders(defaultOpenNICResolverServers...))
+	opennic := dnsResolvers(defaultOpenNICResolverServers...)
+	opennicResolvers.Store(&opennic)
 	if config.Get().InternalDNSOpenNICUse {
 		// Nobody waits for the list: the default servers answer until it is here
 		go func() {
-			servers, source := fetchOpenNICResolvers()
-			opennicResolver.Store(UseDNSProviders(servers...))
-			log.Debugf("Configured OpenNIC resolvers from %s: %+v", source, servers)
+			servers, err := fetchOpenNICResolvers()
+			if err != nil {
+				log.Warningf("Could not get the OpenNIC servers, using the default ones: %s", err)
+				return
+			}
+			fetched := dnsResolvers(servers...)
+			if opennicResolvers.CompareAndSwap(&opennic, &fetched) {
+				log.Debugf("Using the OpenNIC servers %v", servers)
+			}
 		}()
 	}
 }
 
-// Each request is going through this workflow:
-// Check cache -> Query Opennic (for Opennic domains, or regular ones when enabled) -> Query DoH providers -> Save cache
-func resolveAddr(ctx context.Context, addr string) (ret []string, err error) {
+// resolveAddr asks OpenNIC, for its domains or for all when that is enabled, and then DoH.
+func resolveAddr(ctx context.Context, host string) ([]net.IP, error) {
 	defer perf.ScopeTimer()()
 
-	// Resolve Opennic address
 	useForRegular := config.Get().InternalDNSOpenNICUse && config.Get().InternalDNSOpenNICRegular
-	if shouldUseOpenNIC(getZone(addr), useForRegular) {
-		if ips := resolveOpennicAddr(ctx, addr); len(ips) > 0 {
-			if ips = filterResolvedIPs(ips, addr); len(ips) > 0 {
-				ret = ips
-				return
-			}
+	if shouldUseOpenNIC(getZone(host), useForRegular) {
+		if ips, err := opennicResolvers.Load().query(ctx, host); err == nil {
+			return ips, nil
 		}
 	}
-
-	// Resolve with common resolver using DoH
-	if resp, err := commonResolver.Load().Query(ctx, addr); err == nil {
-		return IPs(resp), err
-	} else {
-		return nil, err
-	}
+	return commonResolvers.Load().query(ctx, host)
 }
 
-func getZone(addr string) string {
-	ary := strings.Split(addr, ".")
-	if len(ary) == 0 {
-		return ""
-	}
-	return ary[len(ary)-1]
-}
+func getZone(host string) string { return host[strings.LastIndex(host, ".")+1:] }
 
 func isOpennicDomain(zone string) bool {
 	return slices.Contains(opennicZones, zone)
@@ -143,57 +114,30 @@ func shouldUseOpenNIC(zone string, useForRegular bool) bool {
 	return useForRegular || isOpennicDomain(zone)
 }
 
-func resolveOpennicAddr(ctx context.Context, host string) (ips []string) {
-	defer perf.ScopeTimer()()
-
-	ipsResolved, err := opennicResolver.Load().Query(ctx, host)
-	if err == nil && len(ipsResolved) > 0 {
-		for _, i := range ipsResolved {
-			ips = append(ips, i.String())
-		}
-
-		return
-	}
-
-	return
-}
-
-func fetchOpenNICResolvers() ([]string, string) {
-	client := &http.Client{
-		Timeout: openNICRequestTimeout,
-	}
-
-	req, err := http.NewRequest(http.MethodGet, openNICResolversAPI, nil)
+func fetchOpenNICResolvers() ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), openNICRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, openNICResolversAPI, nil)
 	if err != nil {
-		log.Warningf("Could not prepare OpenNIC API request: %s", err)
-		return defaultOpenNICResolverServers, "fallback"
+		return nil, err
 	}
-
-	resp, err := client.Do(req)
+	resp, err := apiClient.Do(req)
 	if err != nil {
-		log.Warningf("Could not fetch OpenNIC resolvers, using fallback list: %s", err)
-		return defaultOpenNICResolverServers, "fallback"
+		return nil, err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		log.Warningf("OpenNIC API returned status %d, using fallback list", resp.StatusCode)
-		return defaultOpenNICResolverServers, "fallback"
+		return nil, errors.New(resp.Status)
 	}
-
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if err != nil {
-		log.Warningf("Could not read OpenNIC API response, using fallback list: %s", err)
-		return defaultOpenNICResolverServers, "fallback"
+		return nil, err
 	}
-
-	resolvers := parseOpenNICResolvers(string(body))
-	if len(resolvers) == 0 {
-		log.Warningf("OpenNIC API returned no valid resolvers, using fallback list")
-		return defaultOpenNICResolverServers, "fallback"
+	servers := parseOpenNICResolvers(string(body))
+	if len(servers) == 0 {
+		return nil, errors.New("the list has no servers")
 	}
-
-	return resolvers, "api"
+	return servers, nil
 }
 
 func parseOpenNICResolvers(body string) []string {
@@ -215,25 +159,4 @@ func parseOpenNICResolvers(body string) []string {
 	}
 
 	return servers
-}
-
-func filterResolvedIPs(ips []string, host string) []string {
-	filtered := make([]string, 0, len(ips))
-	isLocalhost := strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(host), "."), "localhost")
-
-	for _, ipStr := range ips {
-		ip := net.ParseIP(strings.TrimSpace(ipStr))
-		if ip == nil {
-			continue
-		}
-
-		normalized := ip.String()
-		if !isLocalhost && normalized == "127.0.0.1" {
-			continue
-		}
-
-		filtered = append(filtered, normalized)
-	}
-
-	return filtered
 }

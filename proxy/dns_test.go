@@ -2,10 +2,11 @@ package proxy
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"net"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestGetZone(t *testing.T) {
@@ -92,90 +93,12 @@ func TestShouldUseOpenNIC(t *testing.T) {
 	}
 }
 
-func TestIPs(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    []net.IPAddr
-		expected []string
-	}{
-		{
-			name:     "empty",
-			input:    []net.IPAddr{},
-			expected: []string{},
-		},
-		{
-			name: "single ipv4",
-			input: []net.IPAddr{
-				{IP: net.ParseIP("192.168.1.1")},
-			},
-			expected: []string{"192.168.1.1"},
-		},
-		{
-			name: "single ipv6",
-			input: []net.IPAddr{
-				{IP: net.ParseIP("::1")},
-			},
-			expected: []string{"::1"},
-		},
-		{
-			name: "multiple ips",
-			input: []net.IPAddr{
-				{IP: net.ParseIP("8.8.8.8")},
-				{IP: net.ParseIP("8.8.4.4")},
-				{IP: net.ParseIP("1.1.1.1")},
-			},
-			expected: []string{"8.8.8.8", "8.8.4.4", "1.1.1.1"},
-		},
-		{
-			name: "mixed ipv4 ipv6",
-			input: []net.IPAddr{
-				{IP: net.ParseIP("192.168.0.1")},
-				{IP: net.ParseIP("2001:db8::1")},
-			},
-			expected: []string{"192.168.0.1", "2001:db8::1"},
-		},
-		{
-			name:     "nil input",
-			input:    nil,
-			expected: []string{},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := IPs(tt.input)
-			if len(result) != len(tt.expected) {
-				t.Errorf("IPs() len = %d, want %d", len(result), len(tt.expected))
-				return
-			}
-			for i, ip := range result {
-				if ip != tt.expected[i] {
-					t.Errorf("IPs()[%d] = %q, want %q", i, ip, tt.expected[i])
-				}
-			}
-		})
-	}
-}
-
-// TestResolveOpennicAddr_NoProviders tests that resolution fails gracefully
-// when the OpenNIC resolver has no providers configured.
-func TestResolveOpennicAddr_NoProviders(t *testing.T) {
-	ctx := context.Background()
-
-	defer opennicResolver.Store(opennicResolver.Swap(&CustomDNS{}))
-
-	ips := resolveOpennicAddr(ctx, "test.bbs")
-	if len(ips) != 0 {
-		t.Errorf("expected empty result from resolver with no providers, got %v", ips)
-	}
-}
-
 // TestResolveAddr_NonOpennic_NoProviders tests that resolution of a non-OpenNIC
 // domain fails gracefully when no DoH providers are available.
 func TestResolveAddr_NonOpennic_NoProviders(t *testing.T) {
 	ctx := context.Background()
 
-	defer commonResolver.Store(commonResolver.Swap(&CustomDNS{}))
+	defer commonResolvers.Store(commonResolvers.Swap(&resolvers{}))
 
 	ips, err := resolveAddr(ctx, "example.com")
 	if err == nil {
@@ -191,8 +114,8 @@ func TestResolveAddr_NonOpennic_NoProviders(t *testing.T) {
 func TestResolveAddr_OpennicDomain_NoProviders(t *testing.T) {
 	ctx := context.Background()
 
-	defer commonResolver.Store(commonResolver.Swap(&CustomDNS{}))
-	defer opennicResolver.Store(opennicResolver.Swap(&CustomDNS{}))
+	defer commonResolvers.Store(commonResolvers.Swap(&resolvers{}))
+	defer opennicResolvers.Store(opennicResolvers.Swap(&resolvers{}))
 
 	ips, err := resolveAddr(ctx, "test.bbs")
 	if err == nil {
@@ -264,11 +187,12 @@ func TestResolveAddr_DefaultPerProvider(t *testing.T) {
 		{addr: "webservice.fanart.tv"},
 	}
 
-	for _, provider := range DoHProviders {
-		commonResolver.Store(UseDoHProviders(provider))
+	for provider := range dohServices {
+		rs := dohResolvers(provider, "")
+		commonResolvers.Store(&rs)
 
 		for _, tt := range tests {
-			t.Run(fmt.Sprintf("%d-%s", provider, tt.addr), func(t *testing.T) {
+			t.Run(provider+"-"+tt.addr, func(t *testing.T) {
 
 				ips, err := resolveAddr(ctx, tt.addr)
 				if err != nil {
@@ -309,16 +233,104 @@ func TestResolveAddr_Opennic(t *testing.T) {
 	}
 }
 
-// TestUseDoHProviders_SkipsBrokenProvider tests that a provider whose resolver cannot be created is not used.
-func TestUseDoHProviders_SkipsBrokenProvider(t *testing.T) {
-	defer func(s string) { customDoHServer = s }(customDoHServer)
-	customDoHServer = "https://doh.invalid/dns-query"
-
-	if _, _, err := NewDoHProvider(CustomProvider); err == nil {
-		t.Errorf("expected error for unresolvable DoH server, got nil")
+// The services of the setting are asked, or the server of the user.
+func TestDoHServices(t *testing.T) {
+	const google, cloudflare, quad9 = "https://dns.google/dns-query", "https://cloudflare-dns.com/dns-query", "https://dns.quad9.net/dns-query"
+	for _, c := range []struct {
+		setting, custom string
+		want            []string
+	}{
+		{"Cloudflare + Google + Quad9 + OpenNameServer.org", "", []string{cloudflare, google, quad9, "https://ns4.opennameserver.org/dns-query"}},
+		{"Quad9", "dns.example", []string{quad9}},
+		{"Custom", "dns.example", []string{"https://dns.example/dns-query"}},
+		{"custom", " dns.example/abc ", []string{"https://dns.example/abc"}},
+		{"Custom", "https://dns.example:8443/q{?dns}", []string{"https://dns.example:8443/q{?dns}"}},
+		{"Custom", "", []string{cloudflare, google, quad9}},
+		{"", "", []string{cloudflare, google, quad9}},
+	} {
+		var got []string
+		for _, r := range dohResolvers(c.setting, c.custom) {
+			got = append(got, r.name)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%q with %q: %q, want %q", c.setting, c.custom, got, c.want)
+		}
 	}
-	if c := UseDoHProviders(CustomProvider); len(c.providers) != 0 {
-		t.Errorf("expected broken provider to be skipped, got %d providers", len(c.providers))
+}
+
+// A service whose address is not found yet, as without a network, is used once it is found. It is not looked up for each request.
+func TestResolverIsMadeLater(t *testing.T) {
+	tries, fails := 0, true
+	r := &resolver{name: "test", make: func() (*net.Resolver, error) {
+		tries++
+		if fails {
+			return nil, errors.New("no network")
+		}
+		return &net.Resolver{}, nil
+	}}
+	for range 3 {
+		if _, err := r.get(); err == nil {
+			t.Fatal("no error without a network")
+		}
+	}
+	fails, r.failed = false, time.Now().Add(-retryResolver)
+	for range 3 {
+		if _, err := r.get(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tries != 2 {
+		t.Errorf("%d attempts, want 2", tries)
+	}
+}
+
+// answering is a DNS service that answers with ip after a while, or not at all.
+func answering(ip string, after time.Duration) *resolver {
+	return &resolver{make: func() (*net.Resolver, error) {
+		return &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				b := make([]byte, 1024)
+				n, err := server.Read(b)
+				if err != nil || n < 2 || ip == "" {
+					return
+				}
+				time.Sleep(after)
+				q := b[2:n] // a stream has the length first
+				answer := append([]byte{}, q[:n-2]...)
+				answer[2], answer[3] = 0x81, 0x80
+				end := 12
+				for q[end] != 0 {
+					end += int(q[end]) + 1
+				}
+				end += 5
+				answer = answer[:end]
+				clear(answer[6:12])
+				if q[end-3] == 1 { // asks for IPv4
+					answer[7] = 1
+					answer = append(answer, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4)
+					answer = append(answer, net.ParseIP(ip).To4()...)
+				}
+				server.Write(append([]byte{byte(len(answer) >> 8), byte(len(answer))}, answer...))
+			}()
+			return client, nil
+		}}, nil
+	}}
+}
+
+// Servers that block a site answer with an address of the asking machine.
+func TestBlockedAnswerIsLeftOut(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, blocked := range []string{"0.0.0.0", "127.0.0.1"} {
+		rs := resolvers{answering(blocked, 0), answering("192.0.2.7", 100*time.Millisecond)}
+		if ips, err := rs.query(ctx, "site.example"); err != nil || len(ips) != 1 || ips[0].String() != "192.0.2.7" {
+			t.Errorf("next to %s: got %v, %v", blocked, ips, err)
+		}
+		if ips, err := rs[:1].query(ctx, "site.example"); err == nil {
+			t.Errorf("only %s: got %v", blocked, ips)
+		}
 	}
 }
 
@@ -328,7 +340,7 @@ func TestOpenNICServers(t *testing.T) {
 	if !slices.Equal(servers, []string{"127.0.0.1", "::1"}) {
 		t.Fatalf("servers: %q", servers)
 	}
-	_, resolver, err := NewDNSProvider(servers[0])
+	resolver, err := dnsResolvers(servers...)[0].make()
 	if err != nil {
 		t.Fatal(err)
 	}

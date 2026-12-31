@@ -21,8 +21,10 @@ func TestHideSecrets(t *testing.T) {
 		"/play?uri=http%3A%2F%2Ft%2F1.torrent%3Fid%3D5%26passkey%3Dabc%7CCookie%3Duid%3D1&type=movie 200": "/play?uri=http%3A%2F%2Ft%2F1.torrent%3Fid%3D5%26passkey%3D***&type=movie 200",
 		"/play?uri=http%3A%2F%2Ft%2F1.torrent%7CCookie%3Duid%3D1&type=movie 200":                          "/play?uri=http%3A%2F%2Ft%2F1.torrent%7CCookie%3D***&type=movie 200",
 		"udp://tracker.opentrackr.org:1337/announce":                                                      "udp://tracker.opentrackr.org:1337/announce",
-		"Simkl token refreshed, API key check passed":                                                     "Simkl token refreshed, API key check passed",
-		"xt=urn:btih:a1f4a68b33dc6362bb2a5e13b6eaf6e1ae830b30&dn=Monkey":                                  "xt=urn:btih:a1f4a68b33dc6362bb2a5e13b6eaf6e1ae830b30&dn=Monkey",
+		"ProxyURL: \"Socks5://user:p%40ss@10.0.0.1:1080\"":                                                "ProxyURL: \"Socks5://user:***@10.0.0.1:1080\"",
+		"http://t:80/a@b": "http://t:80/a@b",
+		"Simkl token refreshed, API key check passed":                    "Simkl token refreshed, API key check passed",
+		"xt=urn:btih:a1f4a68b33dc6362bb2a5e13b6eaf6e1ae830b30&dn=Monkey": "xt=urn:btih:a1f4a68b33dc6362bb2a5e13b6eaf6e1ae830b30&dn=Monkey",
 	} {
 		var out bytes.Buffer
 		if n, err := fmt.Fprint(SecretsHider{&out}, in); out.String() != want || n != len(in) || err != nil {

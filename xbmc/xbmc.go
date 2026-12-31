@@ -8,10 +8,6 @@ import (
 	"github.com/anacrolix/missinggo/perf"
 )
 
-func (h *XBMCHost) IsLocal() bool {
-	return h != nil && (h.Host == "127.0.0.1" || strings.Contains(h.Host, "::1"))
-}
-
 func (h *XBMCHost) lang() string {
 	if h == nil {
 		return ""

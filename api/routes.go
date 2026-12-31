@@ -120,16 +120,16 @@ func crossSite(r *http.Request) bool {
 	return err != nil || u.Host != r.Host // "null" (a sandboxed or local file page) has no host
 }
 
-// Auth middleware allows all external source to request data from Elementum
+// Auth asks for the login and password, when there are some, on all routes outside the JSON API.
 func Auth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// /api/ does its own JSON auth, see jsonapi
-		if (config.Args.LocalLogin == "" && config.Args.LocalPassword == "") || strings.HasPrefix(c.Request.URL.Path, "/api/") {
-			c.Next()
+		if !strings.HasPrefix(c.Request.URL.Path, "/api/") && !jsonapi.LoggedIn(c.Request) {
+			c.Header("WWW-Authenticate", `Basic realm="Elementum"`)
+			c.AbortWithStatus(http.StatusUnauthorized)
 			return
 		}
-
-		gin.BasicAuth(gin.Accounts{config.Args.LocalLogin: config.Args.LocalPassword})(c)
+		c.Next()
 	}
 }
 

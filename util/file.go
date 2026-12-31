@@ -138,11 +138,6 @@ func HasSubtitlesExt(filename string) bool {
 	return false
 }
 
-// IsAudioExt checks if extension belong to Audio type
-func IsAudioExt(ext string) bool {
-	return slices.Contains(audioExtensions, ext)
-}
-
 // HasAudioExt searches different audio extensions in file name
 func HasAudioExt(filename string) bool {
 	for _, e := range audioExtensions {

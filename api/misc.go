@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/asdine/storm/v3/q"
@@ -118,11 +119,7 @@ func Status(s *bittorrent.Service) gin.HandlerFunc {
 			log.Debugf("Error getting local IP: %s", err)
 		}
 
-		port := config.Args.LocalPort
-		webAddress := fmt.Sprintf("http://%s:%d/web", ip, port)
-		debugAllAddress := fmt.Sprintf("http://%s:%d/debug/all", ip, port)
-		debugBundleAddress := fmt.Sprintf("http://%s:%d/debug/bundle", ip, port)
-		infoAddress := fmt.Sprintf("http://%s:%d/info", ip, port)
+		address := iputil.GetHTTPHost(xbmcHost)
 
 		appSize := fileSize(filepath.Join(config.Get().Info.Profile, database.GetStorm().GetFilename()))
 		cacheSize := fileSize(filepath.Join(config.Get().Info.Profile, database.GetCache().GetFilename()))
@@ -135,14 +132,14 @@ func Status(s *bittorrent.Service) gin.HandlerFunc {
 		text = fmt.Sprintf(text,
 			ident.GetVersion(),
 			ip,
-			port,
+			config.Args.LocalPort,
 			proxy.ProxyPort,
 			s.GetSettingStr("listen_interfaces"),
 
-			webAddress,
-			infoAddress,
-			debugAllAddress,
-			debugBundleAddress,
+			address+"/web",
+			address+"/info",
+			address+"/debug/all",
+			address+"/debug/bundle",
 
 			appSize,
 			cacheSize,
@@ -187,33 +184,9 @@ func SelectNetworkInterface(ctx *gin.Context) {
 	items, names := []string{}, []string{} // what is shown, and the interface of each
 
 	for _, i := range ifaces {
-		var name, address string
-
-		addrs, err := i.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, addr := range addrs {
-			var ip net.IP
-			switch v := addr.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			default:
-				continue
-			}
-
-			v4 := ip.To4()
-			if v4 != nil {
-				address = v4.String()
-			}
-		}
-
-		if address != "" {
-			name = fmt.Sprintf("[B]%s[/B] (%s)", i.Name, address)
-		} else {
-			name = fmt.Sprintf("[B]%s[/B]", i.Name)
+		name := fmt.Sprintf("[B]%s[/B]", i.Name)
+		if ips, err := iputil.InterfaceIPs(i.Name); err == nil {
+			name += " (" + strings.Trim(fmt.Sprint(ips), "[]") + ")"
 		}
 
 		items, names = append(items, name), append(names, i.Name)

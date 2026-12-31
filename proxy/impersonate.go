@@ -29,7 +29,6 @@ var (
 	firefoxVersionRegex = regexp.MustCompile(`Firefox/([0-9][0-9.]*)`)
 	safariVersionRegex  = regexp.MustCompile(`Version/([0-9][0-9.]*)`)
 
-	// impersonateLock also guards Proxy.Tr, transports are cloned from it
 	impersonateLock       sync.Mutex
 	impersonateTransports = map[transportKey]mimic.Transport{}
 
@@ -118,9 +117,11 @@ func newTransport(build func() (*mimic.Profile, error), verify bool) (mimic.Tran
 	return mimic.NewTransport(mimic.Config{Profile: profile, HTTP: Proxy.Tr.Clone(), TLS: tlsConfig})
 }
 
-// resetTransports drops cached transports, so new ones are cloned from the updated proxy transport.
-// Callers hold impersonateLock.
+// resetTransports drops cached transports, so that no connection is used that was made before the settings changed.
 func resetTransports() {
+	impersonateLock.Lock()
+	defer impersonateLock.Unlock()
+
 	for _, transport := range impersonateTransports {
 		if transport != nil {
 			transport.CloseIdleConnections()

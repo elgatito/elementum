@@ -8,13 +8,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/url"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/util/ip"
+	"github.com/elgatito/elementum/xbmc"
 
 	"github.com/elazarl/goproxy"
 	logging "github.com/op/go-logging"
@@ -31,14 +33,8 @@ var (
 
 	registerHandlers sync.Once
 	proxyLock        sync.Mutex
-	activeProxy      *CustomProxy
+	activeProxy      atomic.Pointer[http.Server] // nil when it does not run
 )
-
-// CustomProxy stores http.Server with field showing there was an error while listening.
-type CustomProxy struct {
-	Server    *http.Server
-	IsErrored bool
-}
 
 // AlwaysHTTPMitm ...
 var AlwaysHTTPMitm goproxy.FuncHttpsHandler = func(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
@@ -69,14 +65,7 @@ func handleRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *ht
 	}
 	ctx.RoundTripper = impersonate(req, ctx.UserData == apiProxyUser)
 
-	// req.Header.Del("Cookie")
-	// req.Header.Del("Origin")
-
-	if config.Get().InternalProxyLogging {
-		dumpRequest(req, ctx, true, true)
-	} else {
-		dumpRequest(req, ctx, false, true)
-	}
+	dumpRequest(req, ctx)
 
 	bodyBytes, _ := io.ReadAll(req.Body)
 	defer req.Body.Close()
@@ -94,61 +83,55 @@ func handleResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
 	defer ctx.Req.Body.Close()
 
 	record(resp, ctx)
-
-	if config.Get().InternalProxyLogging {
-		dumpResponse(resp, ctx, true, config.Get().InternalProxyLoggingBody)
-	} else {
-		dumpResponse(resp, ctx, false, false)
-	}
+	dumpResponse(resp, ctx)
 
 	return resp
 }
 
-func dumpRequest(req *http.Request, ctx *goproxy.ProxyCtx, details bool, body bool) {
+func dumpRequest(req *http.Request, ctx *goproxy.ProxyCtx) {
 	log.Debugf("[%d] --> %s %s", ctx.Session, req.Method, req.URL)
-
-	if !details {
-		return
+	if config.Get().InternalProxyLogging {
+		dump, _ := httputil.DumpRequest(req, true)
+		log.Debugf("REQUEST:\n%s", dump)
 	}
-
-	if req == nil {
-		log.Debugf("REQUEST: nil")
-		return
-	}
-
-	dump, _ := httputil.DumpRequest(req, body)
-	log.Debugf("REQUEST:\n%s", dump)
 }
 
-func dumpResponse(resp *http.Response, ctx *goproxy.ProxyCtx, details bool, body bool) {
-	if resp != nil {
-		log.Debugf("[%d] <-- %d %s", ctx.Session, resp.StatusCode, ctx.Req.URL.String())
-	} else {
-		log.Debugf("[%d] <-- ERR %s", ctx.Session, ctx.Req.URL.String())
-		return
-	}
-
-	if !details {
-		return
-	}
-
+func dumpResponse(resp *http.Response, ctx *goproxy.ProxyCtx) {
 	if resp == nil {
-		log.Debugf("RESPONSE: nil")
+		log.Debugf("[%d] <-- ERR %s", ctx.Session, ctx.Req.URL)
 		return
 	}
-
-	// Skip response dump for binary data
-	if body && strings.Contains(resp.Header.Get("Content-Type"), "application/x-bittorrent") {
-		body = false
+	log.Debugf("[%d] <-- %d %s", ctx.Session, resp.StatusCode, ctx.Req.URL)
+	if config.Get().InternalProxyLogging {
+		// Not of a torrent, it is binary
+		body := config.Get().InternalProxyLoggingBody && !strings.Contains(resp.Header.Get("Content-Type"), "application/x-bittorrent")
+		dump, _ := httputil.DumpResponse(resp, body)
+		log.Debugf("RESPONSE:\n%s", dump)
 	}
-
-	dump, _ := httputil.DumpResponse(resp, body)
-	log.Debugf("RESPONSE:\n%s", dump)
 }
 
-// StartProxy starts HTTP/HTTPS proxy for debugging.
-// Repeated calls return the proxy that is already running.
-func StartProxy() *CustomProxy {
+// localOnly refuses requests from the internet, as the proxy has no password and would forward them for anyone.
+func localOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		host, _, _ = strings.Cut(host, "%") // the zone of a link-local address
+		if from := net.ParseIP(host); from == nil || !ip.IsAddrLocal(from) && !xbmc.ContainsXBMCHost(host) && !isRemoteKodi(host) {
+			log.Warningf("Refused a request to the internal proxy from %s", r.RemoteAddr)
+			http.Error(w, "The proxy is for the local network", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// isRemoteKodi tells whether an address is the one of -remoteHost, which can be a name.
+func isRemoteKodi(address string) bool {
+	ips, _ := net.LookupHost(config.Args.RemoteHost)
+	return slices.Contains(ips, address)
+}
+
+// StartProxy starts the internal proxy, unless it runs. It sends requests like a browser and can log them.
+func StartProxy() {
 	registerHandlers.Do(func() {
 		Proxy.OnRequest().HandleConnect(AlwaysHTTPMitm)
 		Proxy.OnRequest().DoFunc(handleRequest)
@@ -157,68 +140,34 @@ func StartProxy() *CustomProxy {
 		Proxy.Verbose = false
 		Proxy.KeepDestinationHeaders = true
 		Proxy.AllowHTTP2 = true
+		// The transports that imitate a browser are cloned from it
+		Proxy.Tr.Proxy = chosenProxy
+		Proxy.Tr.DialContext = CustomDialContext
 		// Tr has a custom TLSClientConfig/DialContext, so net/http won't try h2 upstream unless forced.
 		Proxy.Tr.ForceAttemptHTTP2 = true
 	})
 
 	proxyLock.Lock()
 	defer proxyLock.Unlock()
-
-	// Applied on every start, Reload calls it on settings change while the proxy is running
-	configureTransport()
-
-	if activeProxy != nil {
-		return activeProxy
+	if activeProxy.Load() != nil {
+		return
 	}
 
-	// Bind synchronously, so a port conflict cannot leave the app with an
-	// undetectable, unreferenced proxy while a new proxy is reported as active.
-	listener, err := net.Listen("tcp", ":"+strconv.Itoa(ProxyPort))
+	listener, err := net.Listen("tcp", ip.HostPort("", ProxyPort))
 	if err != nil {
-		log.Warningf("Could not start internal proxy: %s", err)
-		return &CustomProxy{IsErrored: true}
+		log.Warningf("Could not start the internal proxy, requests are sent without it: %s", err)
+		return
 	}
-
-	srv := &CustomProxy{
-		Server: &http.Server{Handler: Proxy},
-	}
-	activeProxy = srv
+	log.Infof("Starting internal proxy at :%d", ProxyPort)
+	srv := &http.Server{Handler: localOnly(Proxy), ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
+	activeProxy.Store(srv)
 
 	go func() {
-		log.Infof("Starting internal proxy at :%d", ProxyPort)
-		if err := srv.Server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			log.Warningf("Could not start internal proxy: %s", err)
-			srv.IsErrored = true
+		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
+			log.Warningf("Internal proxy has stopped: %s", err)
+			activeProxy.CompareAndSwap(srv, nil)
 		}
 	}()
-
-	return srv
-}
-
-// configureTransport applies upstream proxy and DNS settings to the transport,
-// that impersonating transports are cloned from.
-func configureTransport() {
-	impersonateLock.Lock()
-	defer impersonateLock.Unlock()
-
-	Proxy.Tr.Proxy = nil
-	if config.Get().ProxyUseHTTP {
-		if config.Get().ProxyURL != "" {
-			proxyURL, _ := url.Parse(config.Get().ProxyURL)
-			Proxy.Tr.Proxy = http.ProxyURL(proxyURL)
-
-			log.Debugf("Setting up proxy for internal proxy: %s", config.Get().ProxyURL)
-		} else if config.Get().AntizapretEnabled {
-			Proxy.Tr.Proxy = antizapretProxy.ProxyURL
-
-			log.Debugf("Setting up proxy for direct client to use Antizapret proxy dynamically.")
-		}
-	}
-
-	// Checks InternalDNSEnabled itself
-	Proxy.Tr.DialContext = CustomDialContext
-
-	resetTransports()
 }
 
 // StopProxy shuts down the running proxy, if any.
@@ -226,9 +175,8 @@ func StopProxy() {
 	proxyLock.Lock()
 	defer proxyLock.Unlock()
 
-	p := activeProxy
-	activeProxy = nil
-	if p == nil || p.Server == nil {
+	srv := activeProxy.Swap(nil)
+	if srv == nil {
 		return
 	}
 
@@ -236,7 +184,7 @@ func StopProxy() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := p.Server.Shutdown(ctx); err != nil {
-		p.Server.Close()
+	if err := srv.Shutdown(ctx); err != nil {
+		srv.Close()
 	}
 }

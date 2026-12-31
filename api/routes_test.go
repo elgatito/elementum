@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/elgatito/elementum/config"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -65,5 +67,39 @@ func TestSameSiteAndCORS(t *testing.T) {
 	}
 	if w := call(http.MethodGet, "/shutdown", nil); w.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Error("CORS on a Kodi route")
+	}
+}
+
+// The login or the password alone is enough to set.
+func TestAuth(t *testing.T) {
+	args := config.Args
+	defer func() { config.Args = args }()
+	r := gin.New()
+	r.Use(Auth())
+	r.GET("/info", func(*gin.Context) {})
+	r.GET("/api/x", func(*gin.Context) {}) // the JSON API checks it itself
+
+	for _, c := range []struct {
+		login, password, path, gotLogin, gotPassword string
+		want                                         int
+	}{
+		{"", "", "/info", "", "", 200},
+		{"me", "secret", "/info", "me", "secret", 200},
+		{"me", "secret", "/info", "me", "wrong", 401},
+		{"me", "secret", "/info", "", "", 401},
+		{"me", "secret", "/api/x", "", "", 200},
+		{"", "secret", "/info", "", "secret", 200},
+		{"", "secret", "/info", "", "wrong", 401},
+		{"me", "", "/info", "me", "", 200},
+	} {
+		config.Args.LocalLogin, config.Args.LocalPassword = c.login, c.password
+		req := httptest.NewRequest(http.MethodGet, c.path, nil)
+		if c.gotLogin+c.gotPassword != "" {
+			req.SetBasicAuth(c.gotLogin, c.gotPassword)
+		}
+		w := httptest.NewRecorder()
+		if r.ServeHTTP(w, req); w.Code != c.want || (w.Code == 401) != (w.Header().Get("WWW-Authenticate") != "") {
+			t.Errorf("%+v: got %d, %v", c, w.Code, w.Header())
+		}
 	}
 }
