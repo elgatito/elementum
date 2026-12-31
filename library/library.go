@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -300,7 +299,7 @@ func updateLibraryShows(xbmcHost *xbmc.XBMCHost) error {
 		if closer.IsSet() || i.ID == 0 || i.ShowID == 0 {
 			return
 		}
-		if _, err := writeShowStrm(i.ShowID, false); err != nil {
+		if err := writeShowStrm(i.ShowID, false); err != nil {
 			log.Errorf("Error updating show: %s", err)
 		}
 	})
@@ -370,33 +369,33 @@ func checkShowsPath() error {
 // Writers
 //
 
-func writeMovieStrm(tmdbID string, force bool) (*tmdb.Movie, error) {
+func writeMovieStrm(tmdbID string, force bool) error {
 	defer perf.ScopeTimer()()
 
 	if config.Get().LibraryReadOnly {
-		return nil, ErrLibraryReadOnly
+		return ErrLibraryReadOnly
 	}
 
 	// We should not write strm files for movies that are marked as deleted
 	ID, _ := strconv.Atoi(tmdbID)
 	if wasRemoved(ID, MovieType) && !force {
-		return nil, ErrVideoRemoved
+		return ErrVideoRemoved
 	}
 
 	movie := tmdb.GetMovieByID(tmdbID, config.GetStrmLanguage())
 	if movie == nil {
-		return nil, errors.New("Can't find the movie")
+		return errors.New("Can't find the movie")
 	}
 
 	moviePath, movieStrm := GetMovieLibraryPath(movie)
 	if movieStrm == "" {
-		return nil, errors.New("Can't find movie path")
+		return errors.New("Can't find movie path")
 	}
 
 	if _, err := os.Stat(moviePath); errors.Is(err, os.ErrNotExist) {
 		if err := os.Mkdir(moviePath, 0755); err != nil {
 			log.Error(err)
-			return movie, err
+			return err
 		}
 	} else if force {
 		os.Chtimes(moviePath, time.Now().Local(), time.Now().Local())
@@ -407,18 +406,18 @@ func writeMovieStrm(tmdbID string, force bool) (*tmdb.Movie, error) {
 		writeMovieNFO(movie, filepath.Join(moviePath, fmt.Sprintf("%s.nfo", movieStrm)))
 	}
 
-	playLink := URLForXBMC("/library/movie/play/%s", tmdbID)
+	playLink := config.URLForXBMC("/library/movie/play/%s", tmdbID)
 	if !force && hasContent(movieStrmPath) {
 		// log.Debugf("Movie strm file already exists at %s", movieStrmPath)
-		// return movie, fmt.Errorf("LOCALIZE[30287];;%s", movie.Title)
-		return movie, nil
+		// return fmt.Errorf("LOCALIZE[30287];;%s", movie.Title)
+		return nil
 	}
 	if err := os.WriteFile(movieStrmPath, []byte(playLink), 0644); err != nil {
 		log.Errorf("Could not write strm file: %s", err)
-		return movie, err
+		return err
 	}
 
-	return movie, nil
+	return nil
 }
 
 // hasContent reports whether a file of the library is there. A power failure can leave an empty one, to be written again.
@@ -474,32 +473,32 @@ https://www.themoviedb.org/movie/%v
 	return writeNFO(p, out)
 }
 
-func writeShowStrm(showID int, force bool) (*tmdb.Show, error) {
+func writeShowStrm(showID int, force bool) error {
 	defer perf.ScopeTimer()()
 
 	if config.Get().LibraryReadOnly {
-		return nil, ErrLibraryReadOnly
+		return ErrLibraryReadOnly
 	}
 
 	// We should not write strm files for shows that are marked as deleted
 	if wasRemoved(showID, ShowType) && !force {
-		return nil, ErrVideoRemoved
+		return ErrVideoRemoved
 	}
 
 	show := tmdb.GetShow(showID, config.GetStrmLanguage())
 	if show == nil {
-		return nil, fmt.Errorf("Unable to get show (%d)", showID)
+		return fmt.Errorf("Unable to get show (%d)", showID)
 	}
 
 	showPath, showStrm := GetShowLibraryPath(show)
 	if showStrm == "" {
-		return nil, errors.New("Can't find show path")
+		return errors.New("Can't find show path")
 	}
 
 	if _, err := os.Stat(showPath); errors.Is(err, os.ErrNotExist) {
 		if err := os.Mkdir(showPath, 0755); err != nil {
 			log.Error(err)
-			return show, err
+			return err
 		}
 	} else if force {
 		os.Chtimes(showPath, time.Now().Local(), time.Now().Local())
@@ -567,15 +566,15 @@ func writeShowStrm(showID int, force bool) (*tmdb.Show, error) {
 			}
 
 			episodeStrmPath := filepath.Join(showPath, strmName(season.Season, episode.EpisodeNumber))
-			playLink := URLForXBMC("/library/show/play/%d/%d/%d", showID, season.Season, episode.EpisodeNumber)
+			playLink := config.URLForXBMC("/library/show/play/%d/%d/%d", showID, season.Season, episode.EpisodeNumber)
 			if err := os.WriteFile(episodeStrmPath, []byte(playLink), 0644); err != nil {
 				log.Error(err)
-				return show, err
+				return err
 			}
 		}
 	}
 
-	return show, nil
+	return nil
 }
 
 // runningSeason returns the season that began last, which can get episodes its count does not have yet.
@@ -929,16 +928,6 @@ func ClearTmdbCache(xbmcHost *xbmc.XBMCHost) {
 }
 
 //
-// Utilities
-// 		mainly copied from api/routes to skip cycle imports
-
-// URLForXBMC ...
-func URLForXBMC(pattern string, args ...any) string {
-	u, _ := url.Parse(fmt.Sprintf(pattern, args...))
-	return "plugin://" + config.Get().Info.ID + u.String()
-}
-
-//
 // Movie internals
 //
 
@@ -1050,7 +1039,7 @@ func SyncMoviesListAdded(movies []*tracker.Item, updating, isUpdateNeeded bool, 
 			continue
 		}
 
-		if _, err := writeMovieStrm(tmdbID, false); err == ErrVideoRemoved {
+		if err := writeMovieStrm(tmdbID, false); err == ErrVideoRemoved {
 			continue
 		} else if err != nil {
 			log.Warningf("Could not write movie %s: %s", movie.Title, err)
@@ -1122,7 +1111,7 @@ func SyncShowsListAdded(shows []*tracker.Item, updating, isUpdateNeeded bool, la
 			continue
 		}
 
-		if _, err := writeShowStrm(id, false); err == ErrVideoRemoved {
+		if err := writeShowStrm(id, false); err == ErrVideoRemoved {
 			continue
 		} else if err != nil {
 			log.Warningf("Could not write show %s: %s", show.Title, err)
@@ -1201,7 +1190,7 @@ func AddMovie(tmdbID string, force bool) (*tmdb.Movie, error) {
 		return nil, fmt.Errorf("Movie already added")
 	}
 
-	if _, err := writeMovieStrm(tmdbID, force); err != nil {
+	if err := writeMovieStrm(tmdbID, force); err != nil {
 		return movie, err
 	}
 
@@ -1238,7 +1227,7 @@ func AddShow(tmdbID string, force bool) (*tmdb.Show, error) {
 		return show, err
 	}
 
-	if _, err := writeShowStrm(ID, force); err != nil {
+	if err := writeShowStrm(ID, force); err != nil {
 		log.Errorf("Error writing strm for a show: %s", err)
 		return show, err
 	}

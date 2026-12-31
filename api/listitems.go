@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"sync"
@@ -17,12 +18,20 @@ import (
 // What the lists of movies, shows and episodes for Kodi have in common.
 
 // listItems builds the list items at the same time and keeps their order, without the entries toItem returns nil for.
+// An entry that breaks toItem is left out: outside of the request's goroutine a panic stops the whole program.
 func listItems[T any](entries []*T, toItem func(*T) *xbmc.ListItem) xbmc.ListItems {
 	items := make(xbmc.ListItems, len(entries))
 	var wg sync.WaitGroup
 	for n, e := range entries {
 		if e != nil {
-			wg.Go(func() { items[n] = toItem(e) })
+			wg.Go(func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Errorf("Could not show an entry of the list: %v\n%s", r, debug.Stack())
+					}
+				}()
+				items[n] = toItem(e)
+			})
 		}
 	}
 	wg.Wait()

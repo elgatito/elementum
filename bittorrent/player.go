@@ -880,6 +880,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 
 			err = cmd.Start()
 			if err != nil {
+				os.Remove(destPath) // the next playback would take the empty folder for an unpacked archive
 				log.Error(err)
 				btp.bufferEvents.Broadcast(err)
 				ui.ToastOn(ui.For(btp.xbmcHost), "LOCALIZE[30305]")
@@ -1663,7 +1664,7 @@ func (btp *Player) processUpNextShow() (upnext.Payload, error) {
 	res.NextEpisode = btp.processUpNextEpisode(show, season, episode)
 
 	res.PlayURL = contextPlayURL(
-		URLForXBMC("/show/%d/season/%d/episode/%d/",
+		config.URLForXBMC("/show/%d/season/%d/episode/%d/",
 			show.ID,
 			episode.SeasonNumber,
 			episode.EpisodeNumber,
@@ -1709,9 +1710,9 @@ func (btp *Player) processUpNextQuery() (upnext.Payload, error) {
 	}
 
 	if btp.p.Query != "" {
-		res.PlayURL = URLQuery(URLForXBMC("/search"), "q", btp.p.Query, "index", strconv.Itoa(nextIndex), "silent", "true")
+		res.PlayURL = util.URLQuery(config.URLForXBMC("/search"), "q", btp.p.Query, "index", strconv.Itoa(nextIndex), "silent", "true")
 	} else {
-		res.PlayURL = URLQuery(URLForXBMC("/history"), "infohash", btp.t.InfoHash(), "index", strconv.Itoa(nextIndex), "silent", "true")
+		res.PlayURL = util.URLQuery(config.URLForXBMC("/history"), "infohash", btp.t.InfoHash(), "index", strconv.Itoa(nextIndex), "silent", "true")
 	}
 
 	return res, nil

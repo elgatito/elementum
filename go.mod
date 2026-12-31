@@ -1,6 +1,6 @@
 module github.com/elgatito/elementum
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/ElementumOrg/libtorrent-go v0.0.0-20261231082506-f89929b339d9
@@ -24,7 +24,6 @@ require (
 	github.com/jackpal/go-nat-pmp v1.1.0
 	github.com/jmcvetta/napping v3.2.0+incompatible
 	github.com/karrick/godirwalk v1.17.0
-	github.com/klauspost/compress v1.20.5
 	github.com/ncruces/go-dns v1.3.4
 	github.com/oapi-codegen/runtime v1.9.1
 	github.com/op/go-logging v0.0.0-20160315200505-970db520ece7
@@ -43,7 +42,7 @@ require (
 	github.com/zeebo/bencode v1.0.0
 	go.etcd.io/bbolt v1.5.1
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261222204925-9fdfd382df7f
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/text v0.44.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
@@ -83,6 +82,7 @@ require (
 	github.com/huandu/xstrings v1.6.7 // indirect
 	github.com/jmcvetta/randutil v0.0.0-20150817122601-2bb1b664bcff // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/leodido/go-urn v1.5.0 // indirect
 	github.com/lufia/plan9stats v0.0.0-20261101121723-be84dd9509a0 // indirect
@@ -115,7 +115,7 @@ require (
 	go.mongodb.org/mongo-driver/v2 v2.10.1 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/arch v0.33.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/exp v0.0.0-20261201173642-769317750722 // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect

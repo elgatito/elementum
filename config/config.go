@@ -425,6 +425,15 @@ func Get() *Configuration {
 	return config
 }
 
+// URLForXBMC is the address of a page of this add-on, as Kodi opens it
+func URLForXBMC(pattern string, args ...any) string {
+	path := fmt.Sprintf(pattern, args...)
+	if u, err := url.Parse(path); err == nil {
+		path = u.String()
+	}
+	return "plugin://" + Get().Info.ID + path
+}
+
 // Update changes the running configuration. The change is made in a copy that replaces it, as others read it without a
 // lock; a map has to be replaced too.
 func Update(change func(c *Configuration)) {

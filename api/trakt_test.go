@@ -75,7 +75,8 @@ func stubKodi(t *testing.T, h http.HandlerFunc) func(path string) []kodiItem {
 		nextPage.delay = oldDelay
 		srv.Close()
 		none.Close()
-		*cfg, reqapi.TraktAPI.Endpoint, reqapi.TMDBAPI.Endpoint = oldConfig, oldTrakt, oldTMDB
+		config.Update(func(c *config.Configuration) { *c = oldConfig }) // a connection opened in the background still reads the other one
+		reqapi.TraktAPI.Endpoint, reqapi.TMDBAPI.Endpoint = oldTrakt, oldTMDB
 		xbmc.XBMCLocalHost, xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort = oldHost, oldPort, oldExPort
 	})
 	routes := Routes(nil, nil)
@@ -363,7 +364,6 @@ func TestProgress(t *testing.T) {
 				4-i, 810+i, 810+i, episodeJSON(1, i, []int{0, -5, 5, -1}[i]))
 		})
 	})
-	cfg := config.Get()
 	shows := func() (ret []string) {
 		for _, l := range labels(open("/shows/trakt/progress")) {
 			ret = append(ret, l[strings.Index(l, "[B]")+3:strings.Index(l, "[/B]")])
@@ -379,13 +379,14 @@ func TestProgress(t *testing.T) {
 		{trakt.ProgressSortWatched, true, []string{"S3", "S1"}},
 		{trakt.ProgressSortShow, false, []string{"S1", "S2", "S3"}},
 	} {
+		cfg := config.Get() // a request can replace it
 		cfg.TraktProgressSort, cfg.TraktProgressHideUnaired = c.sort, c.hide
 		if got := shows(); !slices.Equal(got, c.want) {
 			t.Errorf("sort %d, without unaired %v: %v, want %v", c.sort, c.hide, got, c.want)
 		}
 	}
 	want := []string{"/show/811/season/1/episode/1/play/S3%20S01E01", "/show/811/season/1/episode/1/watched", "/show/811/seasons", "/setviewmode/episodes"}
-	cfg.TraktProgressSort = trakt.ProgressSortWatched
+	config.Get().TraktProgressSort = trakt.ProgressSortWatched
 	if got := open("/shows/trakt/progress")[0].menuPaths(); !slices.Equal(got, want) {
 		t.Errorf("menu:\n%v, want\n%v", got, want)
 	}

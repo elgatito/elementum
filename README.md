@@ -211,7 +211,7 @@ To use local version of `libtorrent-go` we can set up the Go workspace, by addin
 
 ```
 
-go 1.27.4
+go 1.27.5
 
 use (
 	.

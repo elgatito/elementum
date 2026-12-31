@@ -102,11 +102,18 @@ func (tfs *TorrentFS) Open(uname string) (http.File, error) {
 
 	t, f, path := tfs.s.FindFile(name[1:])
 	if t == nil {
-		return nil, fmt.Errorf("Could not open file: %s", name)
+		return nil, fmt.Errorf("Could not open file: %s: %w", name, os.ErrNotExist)
 	}
 	log.Noticef("%s belongs to torrent %s", name, t.Name())
 	if t.IsMemoryStorage() {
 		return NewTorrentFSEntry(nil, tfs, t, f, name)
+	}
+
+	// What an archive had is not checked by libtorrent: a folder would be listed, and a link can lead anywhere
+	if f == nil {
+		if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("Not a file: %s: %w", name, os.ErrNotExist)
+		}
 	}
 
 	file, err := os.Open(path)

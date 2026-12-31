@@ -46,7 +46,7 @@ func TestUpdateShowFiles(t *testing.T) {
 	write := func(want ...string) {
 		t.Helper()
 		asked = nil
-		if _, err := writeShowStrm(id, false); err != nil {
+		if err := writeShowStrm(id, false); err != nil {
 			t.Fatal(err)
 		}
 		slices.Sort(asked)

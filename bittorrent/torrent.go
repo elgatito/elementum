@@ -2284,7 +2284,7 @@ func (t *Torrent) GetPlayURL(fileIndex string) string {
 		}
 	}
 
-	return URLQuery(fmt.Sprintf(URLForXBMC("/play")+"/%s", url.PathEscape(toBeAdded)),
+	return util.URLQuery(fmt.Sprintf(config.URLForXBMC("/play")+"/%s", url.PathEscape(toBeAdded)),
 		"resume", t.InfoHash(),
 		"type", contentType,
 		"index", fileIndex,

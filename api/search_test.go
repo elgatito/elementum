@@ -4,7 +4,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -86,15 +85,5 @@ func TestProviderIcon(t *testing.T) {
 	// File is on another machine
 	if w := get(providerIcon(ctx, "/no/such/icon.png")); w.Code != 404 {
 		t.Errorf("missing file: got %d", w.Code)
-	}
-}
-
-// Playback takes a negative id for none, and the torrent chosen for a search was not found again.
-func TestSearchID(t *testing.T) {
-	for i := range 1000 {
-		query := strconv.Itoa(i)
-		if n, err := strconv.Atoi(searchID(query)); err != nil || n < 0 {
-			t.Fatalf("%q: %s", query, searchID(query))
-		}
 	}
 }

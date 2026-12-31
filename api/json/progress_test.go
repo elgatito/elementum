@@ -3,8 +3,10 @@ package jsonapi_test
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/tracker"
@@ -86,6 +88,7 @@ func TestListChangeIsSeenByMoviesAndShows(t *testing.T) {
 	config.Get().TraktToken = "t"
 	t.Cleanup(func() { config.Get().TraktToken = token })
 
+	listID := strconv.FormatInt(time.Now().UnixNano(), 10) // not in the cache yet, also when the test runs again
 	day := 1
 	stubAPI(t, reqapi.TraktAPI, func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -98,8 +101,8 @@ func TestListChangeIsSeenByMoviesAndShows(t *testing.T) {
 		}
 	})
 	for day = 1; day <= 2; day++ {
-		movies, _ := trakt.ListItemsMovies("me", "5")
-		shows, _ := trakt.ListItemsShows("me", "5")
+		movies, _ := trakt.ListItemsMovies("me", listID)
+		shows, _ := trakt.ListItemsShows("me", listID)
 		if len(movies) != 1 || len(shows) != 1 || movies[0].Year != day || shows[0].Year != day {
 			t.Errorf("day %d: old entries", day)
 		}

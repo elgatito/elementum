@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -504,6 +505,21 @@ func TestMoveUnpackedArchive(t *testing.T) {
 		t.Fatalf("the unpacked video can't be played: %v", err)
 	}
 	f.Close()
+
+	// What else an archive can have must not be served: anyone in the network can ask for it
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := errors.Join(os.WriteFile(secret, nil, 0o600), os.Mkdir(filepath.Join(extracted, "dir"), 0o755), os.Symlink(secret, filepath.Join(extracted, "link"))); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"extracted/dir", "extracted/link", "extracted/none", "none", "", "extracted", ".."} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/Show/"+name, nil)
+		if FileServer(NewTorrentFS(tor.Service, r)).ServeHTTP(w, r); w.Code != http.StatusNotFound {
+			t.Errorf("/Show/%s: %d", name, w.Code)
+		}
+	}
+	os.RemoveAll(filepath.Join(extracted, "dir"))
+	os.Remove(filepath.Join(extracted, "link"))
 
 	if err := tor.Service.moveCompleted(tor, database.GetStorm().GetBTItem(tor.InfoHash())); err != nil {
 		t.Fatal(err)

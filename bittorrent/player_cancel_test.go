@@ -95,7 +95,7 @@ func TestCancelledUnpackingLeavesNoFile(t *testing.T) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	tor := &Torrent{BufferProgress: 100, muBuffer: &sync.RWMutex{}}
-	tor.status.Store(&TorrentStatus{})
+	tor.status.Store(&TorrentStatus{SavePath: dir})
 	tor.IsRarArchive.Store(true)
 	tor.IsBufferingFinished.Set()
 	p := NewPlayer(&Service{config: &config.Configuration{DownloadPath: dir}}, PlayerParams{External: true}, nil)
@@ -117,5 +117,15 @@ func TestCancelledUnpackingLeavesNoFile(t *testing.T) {
 	}
 	if _, err := os.Stat(extracted); !os.IsNotExist(err) {
 		t.Errorf("partly unpacked files stay: %v", err)
+	}
+
+	t.Setenv("PATH", "")
+	p = NewPlayer(p.s, PlayerParams{External: true}, nil)
+	p.t, p.chosenFile = tor, &File{Path: "show/movie.rar"}
+	if finished, err := p.updateBufferDialog(); finished || err == nil {
+		t.Errorf("without unrar: got %v, %v", finished, err)
+	}
+	if _, err := os.Stat(extracted); !os.IsNotExist(err) {
+		t.Errorf("without unrar the folder stays: %v", err)
 	}
 }

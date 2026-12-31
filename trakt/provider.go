@@ -214,12 +214,9 @@ func writeList(loc tracker.Location, listID string, items []*tracker.Item, actio
 		return nil
 	}
 
-	body := map[string][]any{}
-	for _, i := range items {
-		media := mediaKey(i.Type)
-		body[media] = append(body[media], map[string]any{"ids": tmdbRef{i.IDs.TMDB}})
-	}
-	return post(endPoint+action, body, nil)
+	return post(endPoint+action, tracker.ByType(items, func(i *tracker.Item) any {
+		return map[string]any{"ids": tmdbRef{i.IDs.TMDB}}
+	}), nil)
 }
 
 // tmdbRef names a movie, show or episode in a request body.
@@ -227,43 +224,21 @@ type tmdbRef struct {
 	TMDB int `json:"tmdb"`
 }
 
-// mediaKey is the request body key for items of type t: seasons and episodes are sent within their show.
-func mediaKey(t tracker.MediaType) string {
-	if t == tracker.MovieType {
-		return "movies"
-	}
-	return "shows"
-}
-
-// watchedEntry is an item of a history request. Without seasons it is the whole movie or show, without episodes the whole season.
-type watchedEntry struct {
-	IDs       tmdbRef         `json:"ids"`
-	WatchedAt string          `json:"watched_at,omitempty"`
-	Seasons   []watchedNumber `json:"seasons,omitempty"`
-}
-
-// watchedNumber is a season or an episode. Number is always sent, as season 0 has the specials.
-type watchedNumber struct {
-	Number    int             `json:"number"`
-	WatchedAt string          `json:"watched_at,omitempty"`
-	Episodes  []watchedNumber `json:"episodes,omitempty"`
-}
-
-func newWatchedEntry(i *tracker.WatchedItem) watchedEntry {
+func newWatchedEntry(i *tracker.WatchedItem) tracker.HistoryEntry[tmdbRef] {
 	watchedAt := i.LastWatchedAt
 	if watchedAt.IsZero() {
 		watchedAt = time.Now()
 	}
 	at := watchedAt.UTC().Format("20060102-15:04:05.000") // without a zone, Trakt takes it as UTC
 
-	entry := watchedEntry{IDs: tmdbRef{i.IDs.TMDB}}
+	entry := tracker.HistoryEntry[tmdbRef]{IDs: tmdbRef{i.IDs.TMDB}}
 	switch i.Type {
 	case tracker.MovieType:
 		entry.WatchedAt = at
 	case tracker.SeasonType:
-		entry.Seasons = []watchedNumber{{Number: i.Season, WatchedAt: at}}
+		entry.Seasons = []tracker.HistoryNumber{{Number: i.Season, WatchedAt: at}}
 	case tracker.EpisodeType:
-		entry.Seasons = []watchedNumber{{Number: i.Season, Episodes: []watchedNumber{{Number: i.Episode, WatchedAt: at}}}}
+		entry.Seasons = []tracker.HistoryNumber{{Number: i.Season, Episodes: []tracker.HistoryNumber{{Number: i.Episode, WatchedAt: at}}}}
 	}
 	return entry
 }
@@ -274,9 +249,12 @@ func (p *Provider) SetWatched(items []*tracker.WatchedItem, watched bool) error 
 		endPoint = "sync/history/remove"
 	}
 
-	body := map[string][]watchedEntry{}
+	body := map[string][]tracker.HistoryEntry[tmdbRef]{}
 	for _, i := range items {
-		media := mediaKey(i.Type)
+		media := "shows"
+		if i.Type == tracker.MovieType {
+			media = "movies"
+		}
 		body[media] = append(body[media], newWatchedEntry(i))
 	}
 	for _, media := range []string{"movies", "shows"} {

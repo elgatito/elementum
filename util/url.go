@@ -22,6 +22,15 @@ func TrailerURL(u string) (ret string) {
 	return
 }
 
+// URLQuery adds pairs of names and values to an address
+func URLQuery(route string, query ...string) string {
+	v := url.Values{}
+	for i := 0; i < len(query); i += 2 {
+		v.Add(query[i], query[i+1])
+	}
+	return route + "?" + v.Encode()
+}
+
 // EncodeFileURL encode file path into proper url
 func EncodeFileURL(u string) (ret string) {
 	us := strings.Split(u, string(os.PathSeparator))

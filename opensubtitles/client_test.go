@@ -23,13 +23,18 @@ func serve(t *testing.T, h http.HandlerFunc) string {
 	c.OSDBUser, c.OSDBPass, c.InternalProxyEnabled = "", "", false
 	c.DownloadPath = filepath.Join(t.TempDir(), "not", "there", "yet")
 	reqapi.OpenSubtitlesAPI.Endpoint = srv.URL
-	t.Cleanup(func() { *c, reqapi.OpenSubtitlesAPI.Endpoint = oldConfig, oldEndpoint; srv.Close() })
+	t.Cleanup(func() {
+		config.Update(func(c *config.Configuration) { *c = oldConfig }) // a connection opened in the background still reads the other one
+		reqapi.OpenSubtitlesAPI.Endpoint = oldEndpoint
+		srv.Close()
+	})
 	return srv.URL
 }
 
 // The pages are asked for together, but not more than 5 a second: then the server refuses them. They come in their
 // order. A page that fails does not lose the others.
 func TestSearchPages(t *testing.T) {
+	time.Sleep(1100 * time.Millisecond) // requests of other tests count too
 	var mu sync.Mutex
 	var times []time.Time
 	for _, broken := range []int{0, 7} {

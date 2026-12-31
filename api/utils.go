@@ -9,6 +9,7 @@ import (
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/tracker"
+	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -41,20 +42,11 @@ func filterListItems(l xbmc.ListItems) xbmc.ListItems {
 	return ret
 }
 
-// URLForXBMC ...
-func URLForXBMC(pattern string, args ...any) string {
-	u, _ := url.Parse(fmt.Sprintf(pattern, args...))
-	return "plugin://" + config.Get().Info.ID + u.String()
-}
+// URLForXBMC is config.URLForXBMC under a short name for the many lists here
+func URLForXBMC(pattern string, args ...any) string { return config.URLForXBMC(pattern, args...) }
 
-// URLQuery ...
-func URLQuery(route string, query ...string) string {
-	v := url.Values{}
-	for i := 0; i < len(query); i += 2 {
-		v.Add(query[i], query[i+1])
-	}
-	return route + "?" + v.Encode()
-}
+// URLQuery is util.URLQuery under a short name for the many lists here
+func URLQuery(route string, query ...string) string { return util.URLQuery(route, query...) }
 
 // playRedirect redirects to rURL (built with URLQuery), keeping the caller's resolution_token so the plugin can report failed resolution
 func playRedirect(ctx *gin.Context, rURL string) {

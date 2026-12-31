@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -50,5 +51,18 @@ func TestListItemsKeepOrder(t *testing.T) {
 	})
 	if len(items) != 100 || !slices.IsSortedFunc(items, func(a, b *xbmc.ListItem) int { return a.Info.Count - b.Info.Count }) {
 		t.Errorf("%d items, or out of order", len(items))
+	}
+}
+
+// One entry that breaks must neither stop the program nor hide the others.
+func TestListItemsSkipsBrokenEntry(t *testing.T) {
+	items := listItems([]*int{new(1), nil, new(2), new(3)}, func(i *int) *xbmc.ListItem {
+		if *i == 2 {
+			panic("broken")
+		}
+		return &xbmc.ListItem{Label: fmt.Sprint(*i)}
+	})
+	if len(items) != 2 || items[0].Label != "1" || items[1].Label != "3" {
+		t.Errorf("%d items: %v", len(items), items)
 	}
 }

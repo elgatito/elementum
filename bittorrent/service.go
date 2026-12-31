@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -1950,11 +1951,15 @@ func (s *Service) HasTorrentByEpisode(tmdbID int, season, episode int) *Torrent 
 	})
 }
 
-// HasTorrentByFakeID checks whether there is active torrent with fake id
-func (s *Service) HasTorrentByFakeID(query string) *Torrent {
-	return s.findTorrent(func(_ *Torrent, item *database.BTItem) bool {
-		return strconv.Itoa(int(xxhash.Sum64String(item.Query))) == query
-	})
+// SearchID is what a search by text has in place of a TMDB id. It is never negative: playback takes that for no id, and
+// the chosen torrent would not be found again.
+func SearchID(query string) string {
+	return strconv.Itoa(int(xxhash.Sum64String(query)) & math.MaxInt)
+}
+
+// HasTorrentByFakeID checks whether there is active torrent of the search with this SearchID
+func (s *Service) HasTorrentByFakeID(id string) *Torrent {
+	return s.findTorrent(func(_ *Torrent, item *database.BTItem) bool { return SearchID(item.Query) == id })
 }
 
 // GetTorrents return all active torrents
