@@ -14,7 +14,7 @@ import (
 	"github.com/elgatito/elementum/xbmc"
 )
 
-// Stream search follows the Kodi links routes (api.MovieLinks, api.ShowEpisodeLinks): same TMDB lookup,
+// Stream search follows the Kodi links routes (api.MovieRun, api.ShowEpisodeRun): same TMDB lookup,
 // cache keys, providers and sorting, but the silent search, so Kodi shows no dialogs.
 //
 // shortcut: the provider search takes no context, so a client cancel only skips a search not started yet and a

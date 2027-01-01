@@ -1,11 +1,13 @@
 package api
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/xbmc"
 )
@@ -69,6 +71,29 @@ func (m *Menu) Remove(i *MenuItem) {
 		m.AddItems = slices.DeleteFunc(slices.Clone(m.AddItems), hasLink(i.Link))
 		database.GetCache().SetObject(database.CommonBucket, m.Name, m)
 	}
+}
+
+// listItems returns the lists for the menu of Kodi. kind is the one of the menu in an address.
+func (m *Menu) listItems(kind string) xbmc.ListItems {
+	var items xbmc.ListItems
+	for _, i := range m.Items() {
+		items = append(items, &xbmc.ListItem{
+			Label:       i.Name,
+			Path:        i.Link,
+			Thumbnail:   config.AddonResource("img", "custom_menu.png"),
+			ContextMenu: [][]string{m.switchAction(kind, i.Name, i.Link)},
+		})
+	}
+	return items
+}
+
+// switchAction offers to add a list to the menu, or to remove one that is there.
+func (m *Menu) switchAction(kind, name, link string) []string {
+	label, action := "30520", "add"
+	if m.Contains(link) {
+		label, action = "30521", "remove"
+	}
+	return []string{"LOCALIZE[" + label + "]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/%s/%s", kind, action), "name", name, "link", link))}
 }
 
 func hasLink(link string) func(*MenuItem) bool {

@@ -1,6 +1,9 @@
 package api
 
 import (
+	"errors"
+
+	"github.com/asdine/storm/v3"
 	"github.com/asdine/storm/v3/q"
 	"github.com/gin-gonic/gin"
 	"github.com/op/go-logging"
@@ -20,12 +23,7 @@ func ClearCache(ctx *gin.Context) {
 
 	key := ctx.Params.ByName("key")
 	if key != "" {
-		if ctx != nil {
-			ctx.Abort()
-		}
-
 		library.ClearCacheKey(key)
-
 	} else {
 		log.Debug("Removing all the cache")
 
@@ -63,42 +61,18 @@ func ClearCacheTrakt(ctx *gin.Context) {
 }
 
 // ClearPageCache ...
-func ClearPageCache(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
-
-	if ctx != nil {
-		ctx.Abort()
-	}
-	library.ClearPageCache(xbmcHost)
-}
+func ClearPageCache(ctx *gin.Context) { clearCacheOf(ctx, library.ClearPageCache) }
 
 // ClearTraktCache ...
-func ClearTraktCache(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
-
-	if ctx != nil {
-		ctx.Abort()
-	}
-	library.ClearTraktCache(xbmcHost)
-}
+func ClearTraktCache(ctx *gin.Context) { clearCacheOf(ctx, library.ClearTraktCache) }
 
 // ClearTmdbCache ...
-func ClearTmdbCache(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
+func ClearTmdbCache(ctx *gin.Context) { clearCacheOf(ctx, library.ClearTmdbCache) }
 
-	if ctx != nil {
-		ctx.Abort()
+func clearCacheOf(ctx *gin.Context, clear func(*xbmc.XBMCHost)) {
+	if xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx); xbmcHost != nil {
+		clear(xbmcHost)
 	}
-	library.ClearTmdbCache(xbmcHost)
 }
 
 // ResetPath ...
@@ -170,66 +144,36 @@ func SetViewMode(ctx *gin.Context) {
 
 // ClearDatabaseDeletedMovies ...
 func ClearDatabaseDeletedMovies(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
-	log.Debug("Removing deleted movies from database")
-
-	db := database.GetStormDB()
-	if db == nil {
-		return
-	}
-
-	query := db.Select(q.Eq("MediaType", library.MovieType), q.Eq("State", library.StateDeleted))
-	_ = query.Delete(&database.LibraryItem{})
-
-	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
-
-	ctx.String(200, "")
+	clearLibraryItems(ctx, q.Eq("MediaType", library.MovieType), q.Eq("State", library.StateDeleted))
 }
 
 // ClearDatabaseMovies ...
 func ClearDatabaseMovies(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
-	log.Debug("Removing movies from database")
-
-	db := database.GetStormDB()
-	if db == nil {
-		return
-	}
-
-	query := db.Select(q.Eq("MediaType", library.MovieType))
-	_ = query.Delete(&database.LibraryItem{})
-
-	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
-
-	ctx.String(200, "")
+	clearLibraryItems(ctx, q.Eq("MediaType", library.MovieType))
 }
 
 // ClearDatabaseDeletedShows ...
 func ClearDatabaseDeletedShows(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
-	log.Debug("Removing deleted shows from database")
-
-	query := database.GetStormDB().Select(q.Eq("MediaType", library.ShowType), q.Eq("State", library.StateDeleted))
-	_ = query.Delete(&database.LibraryItem{})
-
-	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
-
-	ctx.String(200, "")
+	clearLibraryItems(ctx, q.Eq("MediaType", library.ShowType), q.Eq("State", library.StateDeleted))
 }
 
 // ClearDatabaseShows ...
 func ClearDatabaseShows(ctx *gin.Context) {
+	clearLibraryItems(ctx, q.Eq("MediaType", library.ShowType))
+}
+
+// clearLibraryItems removes the items that match from the database.
+func clearLibraryItems(ctx *gin.Context, matchers ...q.Matcher) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 
-	log.Debug("Removing shows from database")
+	log.Debugf("Removing library items from database: %s", ctx.Request.URL.Path)
 
-	query := database.GetStormDB().Select(q.Eq("MediaType", library.ShowType))
-	_ = query.Delete(&database.LibraryItem{})
-
-	ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30472]")
+	message := "LOCALIZE[30472]"
+	if err := database.GetStormDB().Select(matchers...).Delete(&database.LibraryItem{}); err != nil && !errors.Is(err, storm.ErrNotFound) {
+		log.Errorf("Could not remove library items: %s", err)
+		message = err.Error()
+	}
+	ui.ToastOn(ui.For(xbmcHost), message)
 
 	ctx.String(200, "")
 }
@@ -285,27 +229,12 @@ func ClearDatabase(ctx *gin.Context) {
 }
 
 // CompactDatabase ...
-func CompactDatabase(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
-	if !confirmOn(xbmcHost, ui.ConfirmTimed, "LOCALIZE[30471]") {
-		ctx.String(200, "")
-		return
-	}
-
-	log.Debug("Compacting database")
-	if err := database.GetStorm().Compress(); err != nil {
-		log.Errorf("Error compacting cache: %s", err)
-		ui.ToastOn(ui.For(xbmcHost), err.Error())
-	} else {
-		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30674]")
-	}
-
-	ctx.String(200, "")
-}
+func CompactDatabase(ctx *gin.Context) { compact(ctx, "database", database.GetStorm().Compress) }
 
 // CompactCache ...
-func CompactCache(ctx *gin.Context) {
+func CompactCache(ctx *gin.Context) { compact(ctx, "cache", database.GetCache().Compress) }
+
+func compact(ctx *gin.Context, name string, compress func() error) {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 
 	if !confirmOn(xbmcHost, ui.ConfirmTimed, "LOCALIZE[30471]") {
@@ -313,9 +242,9 @@ func CompactCache(ctx *gin.Context) {
 		return
 	}
 
-	log.Debug("Compacting cache")
-	if err := database.GetCache().Compress(); err != nil {
-		log.Errorf("Error compacting cache: %s", err)
+	log.Debugf("Compacting %s", name)
+	if err := compress(); err != nil {
+		log.Errorf("Error compacting %s: %s", name, err)
 		ui.ToastOn(ui.For(xbmcHost), err.Error())
 	} else {
 		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30674]")

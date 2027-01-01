@@ -87,10 +87,7 @@ func ContextPlaySelector(s *bittorrent.Service) gin.HandlerFunc {
 			}
 		}
 
-		err := fmt.Errorf("Could not find TMDB entry for requested Kodi item %d of type %s", kodiID, media)
-		log.Error(err.Error())
-		ui.ToastOn(ui.For(xbmcHost), err.Error())
-		ctx.Error(errors.New("Cannot find TMDB entry for selected Kodi item"))
+		noTMDBEntry(ctx, xbmcHost, fmt.Errorf("Could not find TMDB entry for requested Kodi item %d of type %s", kodiID, media))
 	}
 }
 
@@ -128,10 +125,7 @@ func ContextAssignKodiSelector(s *bittorrent.Service) gin.HandlerFunc {
 			}
 		}
 
-		err := fmt.Errorf("Could not find TMDB entry for requested Kodi item %d of type %s", kodiID, media)
-		log.Error(err.Error())
-		ui.ToastOn(ui.For(xbmcHost), err.Error())
-		ctx.Error(errors.New("Cannot find TMDB entry for selected Kodi item"))
+		noTMDBEntry(ctx, xbmcHost, fmt.Errorf("Could not find TMDB entry for requested Kodi item %d of type %s", kodiID, media))
 	}
 }
 
@@ -188,14 +182,14 @@ func ContextAssignTMDBSelector(s *bittorrent.Service, media string) gin.HandlerF
 			}
 		}
 
-		if err == nil && tmdbID != 0 {
-			ctx.Redirect(302, URLQuery(URLForXBMC("/torrents/assign/%s/%d", torrentID, tmdbID)))
-			return
-		} else {
-			log.Error(err.Error())
-			ui.ToastOn(ui.For(xbmcHost), err.Error())
-			ctx.Error(errors.New("Cannot find TMDB for selected Kodi item"))
+		if err == nil && tmdbID == 0 {
+			err = fmt.Errorf("TMDB has no id for this %s", media)
 		}
+		if err != nil {
+			noTMDBEntry(ctx, xbmcHost, err)
+			return
+		}
+		ctx.Redirect(302, URLQuery(URLForXBMC("/torrents/assign/%s/%d", torrentID, tmdbID)))
 	}
 }
 
@@ -233,9 +227,13 @@ func ContextActionFromKodiLibrarySelector(s *bittorrent.Service) gin.HandlerFunc
 			}
 		}
 
-		err := fmt.Errorf("Could not find TMDB entry for requested Kodi item %d of type %s", kodiID, media)
-		log.Error(err.Error())
-		ui.ToastOn(ui.For(xbmcHost), err.Error())
-		ctx.Error(errors.New("Cannot find TMDB entry for selected Kodi item"))
+		noTMDBEntry(ctx, xbmcHost, fmt.Errorf("Could not find TMDB entry for requested Kodi item %d of type %s", kodiID, media))
 	}
+}
+
+// noTMDBEntry tells the user why the item can't be used.
+func noTMDBEntry(ctx *gin.Context, xbmcHost *xbmc.XBMCHost, err error) {
+	log.Error(err.Error())
+	ui.ToastOn(ui.For(xbmcHost), err.Error())
+	ctx.Error(errors.New("Cannot find TMDB entry for selected Kodi item"))
 }

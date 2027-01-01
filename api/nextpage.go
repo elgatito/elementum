@@ -139,10 +139,11 @@ func showShows(ctx *gin.Context, list tmdbList[tmdb.Show])   { showList(ctx, lis
 // showList shows the page of a list Kodi asks for.
 func showList[T any](ctx *gin.Context, list tmdbList[T], render func(ctx *gin.Context, entries []*T, page, total int, nameSort bool)) {
 	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
+	page = max(page, 1)
 	language, perPage := config.Get().Language, config.Get().ResultsPerPage
 	entries, total := list(language, page, perPage)
 	render(ctx, entries, page, total, false)
-	if page > 0 && page*perPage < total {
+	if page*perPage < total {
 		loadNextPage(func() []*T {
 			entries, _ := list(language, page+1, perPage, tmdb.OnlyIDs)
 			return entries

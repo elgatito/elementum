@@ -167,16 +167,11 @@ func traktListsView(media, menu, view string) gin.HandlerFunc {
 		}
 		for _, list := range lists {
 			link := URLForXBMC("/%s/trakt/lists/%s/%d", media, list.Username(), list.ID())
-			menuItem := []string{"LOCALIZE[30520]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/%s/add", menu), "name", list.Name, "link", link))}
-			if pinned.Contains(link) {
-				menuItem = []string{"LOCALIZE[30521]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/%s/remove", menu), "name", list.Name, "link", link))}
-			}
-
 			items = append(items, &xbmc.ListItem{
 				Label:       list.Name,
 				Path:        link,
 				Thumbnail:   config.AddonResource("img", "lists.png"),
-				ContextMenu: [][]string{menuItem},
+				ContextMenu: [][]string{pinned.switchAction(menu, list.Name, link)},
 			})
 		}
 		ctx.JSON(200, xbmc.NewViewFor(ctx, view, filterListItems(items)))

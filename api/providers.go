@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/gin-gonic/gin"
@@ -24,23 +25,23 @@ type Addon struct {
 	Status  int
 }
 
-func getProviders(xbmcHost *xbmc.XBMCHost) []Addon {
+// providerAddons returns the provider add-ons of Kodi, the enabled ones first.
+func providerAddons(xbmcHost *xbmc.XBMCHost) []Addon {
 	defer perf.ScopeTimer()()
 
 	list := make([]Addon, 0)
 	for _, addon := range xbmcHost.GetAddons("xbmc.python.script", "executable", "all", []string{"name", "version", "enabled"}).Addons {
 		if strings.HasPrefix(addon.ID, "script.elementum.") {
-			list = append(list, Addon{
-				ID:      addon.ID,
-				Name:    addon.Name,
-				Version: addon.Version,
-				Enabled: addon.Enabled,
-				Status:  xbmcHost.AddonCheck(addon.ID),
-			})
+			list = append(list, Addon{ID: addon.ID, Name: addon.Name, Version: addon.Version, Enabled: addon.Enabled})
 		}
 	}
-	// Enabled first, then by status
-	slices.SortFunc(list, func(a, b Addon) int {
+	sortAddons(list)
+	return list
+}
+
+// sortAddons puts the enabled ones first, and those without failures before the others.
+func sortAddons(list []Addon) {
+	slices.SortStableFunc(list, func(a, b Addon) int {
 		if a.Enabled != b.Enabled {
 			if a.Enabled {
 				return -1
@@ -49,6 +50,17 @@ func getProviders(xbmcHost *xbmc.XBMCHost) []Addon {
 		}
 		return cmp.Compare(a.Status, b.Status)
 	})
+}
+
+// getProviders is providerAddons with the status of each, which is a question to Kodi.
+func getProviders(xbmcHost *xbmc.XBMCHost) []Addon {
+	list := providerAddons(xbmcHost)
+	var wg sync.WaitGroup
+	for i := range list {
+		wg.Go(func() { list[i].Status = xbmcHost.AddonCheck(list[i].ID) })
+	}
+	wg.Wait()
+	sortAddons(list)
 	return list
 }
 
@@ -78,23 +90,16 @@ func ProviderList(ctx *gin.Context) {
 			Path:       URLForXBMC("/provider/%s/settings", provider.ID),
 			IsPlayable: false,
 		}
-		item.ContextMenu = [][]string{
-			{"LOCALIZE[30242]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/provider/%s/check", provider.ID))},
-		}
+		item.ContextMenu = [][]string{runPlugin("30242", "/provider/%s/check", provider.ID)}
 		if provider.Enabled {
 			item.ContextMenu = append(item.ContextMenu,
-				[]string{"LOCALIZE[30241]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/provider/%s/disable", provider.ID))},
-				[]string{"LOCALIZE[30244]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/provider/%s/settings", provider.ID))},
+				runPlugin("30241", "/provider/%s/disable", provider.ID),
+				runPlugin("30244", "/provider/%s/settings", provider.ID),
 			)
 		} else {
-			item.ContextMenu = append(item.ContextMenu,
-				[]string{"LOCALIZE[30240]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/provider/%s/enable", provider.ID))},
-			)
+			item.ContextMenu = append(item.ContextMenu, runPlugin("30240", "/provider/%s/enable", provider.ID))
 		}
-		item.ContextMenu = append(item.ContextMenu,
-			[]string{"LOCALIZE[30274]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/providers/enable"))},
-			[]string{"LOCALIZE[30275]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/providers/disable"))},
-		)
+		item.ContextMenu = append(item.ContextMenu, runPlugin("30274", "/providers/enable"), runPlugin("30275", "/providers/disable"))
 		items = append(items, item)
 	}
 
@@ -139,71 +144,31 @@ func ProviderFailure(ctx *gin.Context) {
 	ctx.String(200, "")
 }
 
-// ProviderEnable ...
-func ProviderEnable(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
+// ProviderSwitch enables or disables a provider add-on.
+func ProviderSwitch(enabled bool) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
+		if xbmcHost != nil {
+			switchProviders(ctx, xbmcHost, enabled, Addon{ID: ctx.Params.ByName("provider")})
+		}
 	}
-
-	addonID := ctx.Params.ByName("provider")
-	xbmcHost.SetAddonEnabled(addonID, true)
-	path := xbmcHost.InfoLabel("Container.FolderPath")
-	if path == providerPrefix {
-		xbmcHost.Refresh()
-	}
-	ctx.String(200, "")
 }
 
-// ProviderDisable ...
-func ProviderDisable(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
+// ProviderSwitchAll enables or disables all provider add-ons.
+func ProviderSwitchAll(enabled bool) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
+		if xbmcHost != nil {
+			switchProviders(ctx, xbmcHost, enabled, providerAddons(xbmcHost)...)
+		}
 	}
-
-	addonID := ctx.Params.ByName("provider")
-	xbmcHost.SetAddonEnabled(addonID, false)
-	path := xbmcHost.InfoLabel("Container.FolderPath")
-	if path == providerPrefix {
-		xbmcHost.Refresh()
-	}
-	ctx.String(200, "")
 }
 
-// ProvidersEnableAll ...
-func ProvidersEnableAll(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
+func switchProviders(ctx *gin.Context, xbmcHost *xbmc.XBMCHost, enabled bool, addons ...Addon) {
+	for _, addon := range addons {
+		xbmcHost.SetAddonEnabled(addon.ID, enabled)
 	}
-
-	providers := getProviders(xbmcHost)
-
-	for _, addon := range providers {
-		xbmcHost.SetAddonEnabled(addon.ID, true)
-	}
-	path := xbmcHost.InfoLabel("Container.FolderPath")
-	if path == providerPrefix {
-		xbmcHost.Refresh()
-	}
-	ctx.String(200, "")
-}
-
-// ProvidersDisableAll ...
-func ProvidersDisableAll(ctx *gin.Context) {
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
-
-	providers := getProviders(xbmcHost)
-
-	for _, addon := range providers {
-		xbmcHost.SetAddonEnabled(addon.ID, false)
-	}
-	path := xbmcHost.InfoLabel("Container.FolderPath")
-	if path == providerPrefix {
+	if xbmcHost.InfoLabel("Container.FolderPath") == providerPrefix {
 		xbmcHost.Refresh()
 	}
 	ctx.String(200, "")

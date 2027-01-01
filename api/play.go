@@ -197,16 +197,7 @@ func PlayURI(s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 
-		uri := ctx.Request.FormValue("uri")
-		file, header, fileError := ctx.Request.FormFile("file")
-
-		if file != nil && header != nil && fileError == nil {
-			t, err := saveTorrentFile(file, header)
-			if err == nil && t != "" {
-				uri = t
-			}
-		}
-
+		uri := formTorrent(ctx)
 		index := ctx.Query("index")
 		resume := ctx.Query("resume")
 

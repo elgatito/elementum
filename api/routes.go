@@ -135,6 +135,15 @@ func Auth() gin.HandlerFunc {
 	}
 }
 
+// playActions are the routes that play or download a movie, season or episode, see MovieRun.
+var playActions = []string{"download", "links", "forcelinks", "play", "forceplay"}
+
+// withIdent registers a route also with something after it: the title of the item, which Kodi shows for an address.
+func withIdent(g *gin.RouterGroup, path string, handler gin.HandlerFunc) {
+	g.GET(path, handler)
+	g.GET(path+"/*ident", handler)
+}
+
 // Routes ...
 func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *gin.Engine {
 	r := gin.New()
@@ -248,9 +257,9 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 		movies.GET("/people", PopularPeople("movies"))
 		movies.GET("/imdb250", IMDBTop250)
 		movies.GET("/mostvoted", MoviesMostVoted)
-		movies.GET("/genres", MovieGenres)
-		movies.GET("/languages", MovieLanguages)
-		movies.GET("/countries", MovieCountries)
+		movies.GET("/genres", FilterList("movies", "genre"))
+		movies.GET("/languages", FilterList("movies", "language"))
+		movies.GET("/countries", FilterList("movies", "country"))
 		movies.GET("/library", MovieLibrary)
 		movies.GET("/elementum_library", MovieElementumLibrary)
 
@@ -296,24 +305,15 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 	movie := r.Group("/movie", nextPage.userFirst)
 	{
 		movie.GET("/:tmdbId/infolabels", InfoLabelsMovie(s))
-		movie.GET("/:tmdbId/download", MovieRun("download", s))
-		movie.GET("/:tmdbId/download/*ident", MovieRun("download", s))
-		movie.GET("/:tmdbId/links", MovieRun("links", s))
-		movie.GET("/:tmdbId/links/*ident", MovieRun("links", s))
-		movie.GET("/:tmdbId/forcelinks", MovieRun("forcelinks", s))
-		movie.GET("/:tmdbId/forcelinks/*ident", MovieRun("forcelinks", s))
-		movie.GET("/:tmdbId/play", MovieRun("play", s))
-		movie.GET("/:tmdbId/play/*ident", MovieRun("play", s))
-		movie.GET("/:tmdbId/forceplay", MovieRun("forceplay", s))
-		movie.GET("/:tmdbId/forceplay/*ident", MovieRun("forceplay", s))
+		for _, action := range playActions {
+			withIdent(movie, "/:tmdbId/"+action, MovieRun(action, s))
+		}
+		withIdent(movie, "/:tmdbId/watched", ToggleWatched("movie", true))
+		withIdent(movie, "/:tmdbId/unwatched", ToggleWatched("movie", false))
 		movie.GET("/:tmdbId/watchlist/add", TrackerListAction(movieType, tracker.LocationWatchlist, true))
 		movie.GET("/:tmdbId/watchlist/remove", TrackerListAction(movieType, tracker.LocationWatchlist, false))
 		movie.GET("/:tmdbId/collection/add", TrackerListAction(movieType, tracker.LocationCollection, true))
 		movie.GET("/:tmdbId/collection/remove", TrackerListAction(movieType, tracker.LocationCollection, false))
-		movie.GET("/:tmdbId/watched", ToggleWatched("movie", true))
-		movie.GET("/:tmdbId/watched/*ident", ToggleWatched("movie", true))
-		movie.GET("/:tmdbId/unwatched", ToggleWatched("movie", false))
-		movie.GET("/:tmdbId/unwatched/*ident", ToggleWatched("movie", false))
 	}
 
 	shows := r.Group("/shows", nextPage.userFirst)
@@ -340,9 +340,9 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 		shows.GET("/people", PopularPeople("shows"))
 		shows.GET("/person/:id", PersonShows)
 		shows.GET("/mostvoted", TVMostVoted)
-		shows.GET("/genres", TVGenres)
-		shows.GET("/languages", TVLanguages)
-		shows.GET("/countries", TVCountries)
+		shows.GET("/genres", FilterList("shows", "genre"))
+		shows.GET("/languages", FilterList("shows", "language"))
+		shows.GET("/countries", FilterList("shows", "country"))
 		shows.GET("/library", TVLibrary)
 		shows.GET("/elementum_library", TVElementumLibrary)
 
@@ -389,41 +389,19 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 	}
 	show := r.Group("/show", nextPage.userFirst)
 	{
-		show.GET("/:showId/watched", ToggleWatched("show", true))
-		show.GET("/:showId/watched/*ident", ToggleWatched("show", true))
-		show.GET("/:showId/unwatched", ToggleWatched("show", false))
-		show.GET("/:showId/unwatched/*ident", ToggleWatched("show", false))
+		withIdent(show, "/:showId/watched", ToggleWatched("show", true))
+		withIdent(show, "/:showId/unwatched", ToggleWatched("show", false))
 		show.GET("/:showId/seasons", ShowSeasons)
-		show.GET("/:showId/season/:season/download", ShowSeasonRun("download", s))
-		show.GET("/:showId/season/:season/download/*ident", ShowSeasonRun("download", s))
-		show.GET("/:showId/season/:season/links", ShowSeasonRun("links", s))
-		show.GET("/:showId/season/:season/links/*ident", ShowSeasonRun("links", s))
-		show.GET("/:showId/season/:season/forcelinks", ShowSeasonRun("forcelinks", s))
-		show.GET("/:showId/season/:season/forcelinks/*ident", ShowSeasonRun("forcelinks", s))
-		show.GET("/:showId/season/:season/play", ShowSeasonRun("play", s))
-		show.GET("/:showId/season/:season/play/*ident", ShowSeasonRun("play", s))
-		show.GET("/:showId/season/:season/forceplay", ShowSeasonRun("forceplay", s))
-		show.GET("/:showId/season/:season/forceplay/*ident", ShowSeasonRun("forceplay", s))
-		show.GET("/:showId/season/:season/watched", ToggleWatched("season", true))
-		show.GET("/:showId/season/:season/watched/*ident", ToggleWatched("season", true))
-		show.GET("/:showId/season/:season/unwatched", ToggleWatched("season", false))
-		show.GET("/:showId/season/:season/unwatched/*ident", ToggleWatched("season", false))
+		for _, action := range playActions {
+			withIdent(show, "/:showId/season/:season/"+action, ShowSeasonRun(action, s))
+			withIdent(show, "/:showId/season/:season/episode/:episode/"+action, ShowEpisodeRun(action, s))
+		}
+		withIdent(show, "/:showId/season/:season/watched", ToggleWatched("season", true))
+		withIdent(show, "/:showId/season/:season/unwatched", ToggleWatched("season", false))
+		withIdent(show, "/:showId/season/:season/episode/:episode/watched", ToggleWatched("episode", true))
+		withIdent(show, "/:showId/season/:season/episode/:episode/unwatched", ToggleWatched("episode", false))
 		show.GET("/:showId/season/:season/episodes", ShowEpisodes)
 		show.GET("/:showId/season/:season/episode/:episode/infolabels", InfoLabelsEpisode(s))
-		show.GET("/:showId/season/:season/episode/:episode/play", ShowEpisodeRun("play", s))
-		show.GET("/:showId/season/:season/episode/:episode/play/*ident", ShowEpisodeRun("play", s))
-		show.GET("/:showId/season/:season/episode/:episode/forceplay", ShowEpisodeRun("forceplay", s))
-		show.GET("/:showId/season/:season/episode/:episode/forceplay/*ident", ShowEpisodeRun("forceplay", s))
-		show.GET("/:showId/season/:season/episode/:episode/download", ShowEpisodeRun("download", s))
-		show.GET("/:showId/season/:season/episode/:episode/download/*ident", ShowEpisodeRun("download", s))
-		show.GET("/:showId/season/:season/episode/:episode/links", ShowEpisodeRun("links", s))
-		show.GET("/:showId/season/:season/episode/:episode/links/*ident", ShowEpisodeRun("links", s))
-		show.GET("/:showId/season/:season/episode/:episode/forcelinks", ShowEpisodeRun("forcelinks", s))
-		show.GET("/:showId/season/:season/episode/:episode/forcelinks/*ident", ShowEpisodeRun("forcelinks", s))
-		show.GET("/:showId/season/:season/episode/:episode/watched", ToggleWatched("episode", true))
-		show.GET("/:showId/season/:season/episode/:episode/watched/*ident", ToggleWatched("episode", true))
-		show.GET("/:showId/season/:season/episode/:episode/unwatched", ToggleWatched("episode", false))
-		show.GET("/:showId/season/:season/episode/:episode/unwatched/*ident", ToggleWatched("episode", false))
 		show.GET("/:showId/watchlist/add", TrackerListAction(showType, tracker.LocationWatchlist, true))
 		show.GET("/:showId/watchlist/remove", TrackerListAction(showType, tracker.LocationWatchlist, false))
 		show.GET("/:showId/collection/add", TrackerListAction(showType, tracker.LocationCollection, true))
@@ -440,18 +418,18 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 		library.GET("/movie/add/:tmdbId", AddMovie)
 		library.GET("/movie/remove/:tmdbId", RemoveMovie)
 		library.GET("/movie/list/add/:listId", AddMoviesList)
-		library.GET("/movie/play/:tmdbId", PlayMovie(s))
+		library.GET("/movie/play/:tmdbId", MovieRun("", s))
 		library.GET("/show/add/:tmdbId", AddShow)
 		library.GET("/show/remove/:tmdbId", RemoveShow)
 		library.GET("/show/list/add/:listId", AddShowsList)
-		library.GET("/show/play/:showId/:season/:episode", PlayShow(s))
+		library.GET("/show/play/:showId/:season/:episode", ShowEpisodeRun("", s))
 
 		library.GET("/update", UpdateLibrary)
 		library.GET("/unduplicate", UnduplicateLibrary)
 
 		// DEPRECATED
-		library.GET("/play/movie/:tmdbId", PlayMovie(s))
-		library.GET("/play/show/:showId/season/:season/episode/:episode", PlayShow(s))
+		library.GET("/play/movie/:tmdbId", MovieRun("", s))
+		library.GET("/play/show/:showId/season/:season/episode/:episode", ShowEpisodeRun("", s))
 	}
 
 	context := r.Group("/context")
@@ -472,8 +450,8 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 	{
 		provider.GET("/", ProviderList)
 		provider.GET("/:provider/check", ProviderCheck)
-		provider.GET("/:provider/enable", ProviderEnable)
-		provider.GET("/:provider/disable", ProviderDisable)
+		provider.GET("/:provider/enable", ProviderSwitch(true))
+		provider.GET("/:provider/disable", ProviderSwitch(false))
 		provider.GET("/:provider/failure", ProviderFailure)
 		provider.GET("/:provider/settings", ProviderSettings)
 
@@ -483,8 +461,8 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 
 	allproviders := r.Group("/providers")
 	{
-		allproviders.GET("/enable", ProvidersEnableAll)
-		allproviders.GET("/disable", ProvidersDisableAll)
+		allproviders.GET("/enable", ProviderSwitchAll(true))
+		allproviders.GET("/disable", ProviderSwitchAll(false))
 		allproviders.GET("/diagnose", ProvidersDiagnose)
 		allproviders.GET("/builtin", BuiltinSettings)
 	}

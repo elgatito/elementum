@@ -44,6 +44,10 @@ func GetCachedTorrents(tmdbID string) ([]*bittorrent.TorrentFile, error) {
 
 // SetCachedTorrents caches torrent search results in cache
 func SetCachedTorrents(tmdbID string, torrents []*bittorrent.TorrentFile) error {
+	if !config.Get().UseCacheSearch {
+		return nil // nobody would read them
+	}
+
 	cacheDB := database.GetCache()
 
 	return cacheDB.SetCachedObject(database.CommonBucket, config.Get().CacheSearchDuration, tmdbID, torrents)

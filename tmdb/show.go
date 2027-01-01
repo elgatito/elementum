@@ -78,6 +78,16 @@ func GetShows(showIds []int, language string) Shows {
 	return getMany(showIds, func(showID int) *Show { return ListedShow(showID, language) })
 }
 
+// ShowsByID gets the shows of a list for Kodi.
+func ShowsByID(ids []int, language string, opts ...ListOption) []*Show {
+	return getMany(ids, func(id int) *Show {
+		if slices.Contains(opts, OnlyIDs) {
+			return &Show{Entity: Entity{ID: id}}
+		}
+		return ListedShowWithArt(id, language)
+	})
+}
+
 // SearchShows ...
 func SearchShows(query string, language string, page int, perPage int, opts ...ListOption) (Shows, int) {
 	return listShows("search/tv", napping.Params{"query": query, "language": language, "include_adult": "false"}, page, perPage, opts...)

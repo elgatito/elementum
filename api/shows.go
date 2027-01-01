@@ -1,16 +1,15 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
-	"github.com/anacrolix/sync"
 	"github.com/gin-gonic/gin"
 
 	"github.com/elgatito/elementum/bittorrent"
@@ -61,85 +60,11 @@ func TVIndex(ctx *gin.Context) {
 		{Label: "LOCALIZE[30687]", Path: URLForXBMC("/shows/elementum_library"), Thumbnail: config.AddonResource("img", "library_elementum.png")},
 	}...)
 	for _, item := range items {
-		item.ContextMenu = append([][]string{
-			{"LOCALIZE[30143]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_tvshows"))},
-		}, item.ContextMenu...)
+		item.ContextMenu = append([][]string{runPlugin("30143", "/setviewmode/menus_tvshows")}, item.ContextMenu...)
 	}
-
-	// Adding items from custom menu
-	if custom := TVMenu.Items(); len(custom) > 0 {
-		index := 1
-		for _, i := range custom {
-			item := &xbmc.ListItem{Label: i.Name, Path: i.Link, Thumbnail: config.AddonResource("img", "custom_menu.png")}
-			item.ContextMenu = [][]string{
-				{"LOCALIZE[30521]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/tv/remove"), "name", i.Name, "link", i.Link))},
-			}
-
-			items = append(items[:index], append([]*xbmc.ListItem{item}, items[index:]...)...)
-			index++
-		}
-	}
+	items = slices.Insert(items, 1, TVMenu.listItems("tv")...)
 
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_tvshows", filterListItems(items)))
-}
-
-// TVGenres ...
-func TVGenres(ctx *gin.Context) {
-	defer perf.ScopeTimer()()
-
-	items := make(xbmc.ListItems, 0)
-	for _, genre := range tmdb.GetTVGenres(config.Get().Language) {
-		slug := genreSlugs[genre.ID]
-		items = append(items, &xbmc.ListItem{
-			Label:     genre.Name,
-			Path:      URLForXBMC("/shows/popular/genre/%s", strconv.Itoa(genre.ID)),
-			Thumbnail: config.AddonResource("img", fmt.Sprintf("genre_%s.png", slug)),
-			ContextMenu: [][]string{
-				{"LOCALIZE[30237]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/shows/genre/%s", strconv.Itoa(genre.ID)))},
-				{"LOCALIZE[30238]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/episodes/genre/%s", strconv.Itoa(genre.ID)))},
-				{"LOCALIZE[30145]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_tvshows_genres"))},
-			},
-		})
-	}
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_tvshows_genres", filterListItems(items)))
-}
-
-// TVLanguages ...
-func TVLanguages(ctx *gin.Context) {
-	defer perf.ScopeTimer()()
-
-	items := make(xbmc.ListItems, 0)
-	for _, language := range tmdb.GetLanguages(config.Get().Language) {
-		items = append(items, &xbmc.ListItem{
-			Label: language.Name,
-			Path:  URLForXBMC("/shows/popular/language/%s", language.Iso639_1),
-			ContextMenu: [][]string{
-				{"LOCALIZE[30237]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/shows/language/%s", language.Iso639_1))},
-				{"LOCALIZE[30238]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/episodes/language/%s", language.Iso639_1))},
-				{"LOCALIZE[30145]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_tvshows_genres"))},
-			},
-		})
-	}
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_tvshows_genres", filterListItems(items)))
-}
-
-// TVCountries ...
-func TVCountries(ctx *gin.Context) {
-	defer perf.ScopeTimer()()
-
-	items := make(xbmc.ListItems, 0)
-	for _, country := range tmdb.GetCountries(config.Get().Language) {
-		items = append(items, &xbmc.ListItem{
-			Label: country.EnglishName,
-			Path:  URLForXBMC("/shows/popular/country/%s", country.Iso31661),
-			ContextMenu: [][]string{
-				{"LOCALIZE[30237]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/shows/country/%s", country.Iso31661))},
-				{"LOCALIZE[30238]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/shows/recent/episodes/country/%s", country.Iso31661))},
-				{"LOCALIZE[30145]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_tvshows_genres"))},
-			},
-		})
-	}
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_tvshows_genres", filterListItems(items)))
 }
 
 // TVLibrary ...
@@ -152,52 +77,30 @@ func TVLibrary(ctx *gin.Context) {
 	}
 
 	shows, err := xbmcHost.VideoLibraryGetElementumShows()
-	if err != nil || shows == nil || shows.Limits == nil || shows.Limits.Total == 0 {
+	if err != nil || shows == nil {
 		return
 	}
-
-	tmdbShows := make(tmdb.Shows, config.Get().ResultsPerPage)
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-
-	wg := sync.WaitGroup{}
-	index := -1
-	for i := (page - 1) * config.Get().ResultsPerPage; i < shows.Limits.Total && i < page*config.Get().ResultsPerPage; i++ {
-		if shows == nil || len(shows.Shows) < i {
-			continue
+	var ids []int
+	for _, s := range shows.Shows {
+		if id, err := strconv.Atoi(s.UniqueIDs.Elementum); err == nil {
+			ids = append(ids, id)
 		}
-
-		wg.Add(1)
-		index++
-
-		go func(show *xbmc.VideoLibraryShowItem, idx int) {
-			defer wg.Done()
-
-			if id, err := strconv.Atoi(show.UniqueIDs.Elementum); err == nil {
-				s := tmdb.GetShow(id, config.Get().Language)
-				if s != nil {
-					tmdbShows[idx] = s
-				}
-			}
-		}(shows.Shows[i], index)
 	}
-	wg.Wait()
+	showShowIDs(ctx, ids)
+}
 
-	renderShows(ctx, tmdbShows, page, shows.Limits.Total, false)
+// showShowIDs shows the page of a list whose ids are known.
+func showShowIDs(ctx *gin.Context, ids []int) {
+	showShows(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Show, int) {
+		return tmdb.ShowsByID(pageIDs(ids, page, perPage), language, opts...), len(ids)
+	})
 }
 
 // TVElementumLibrary ...
 func TVElementumLibrary(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	tmdbShows := tmdb.GetShows(library.ActiveIDs(library.ShowType), config.Get().Language)
-
-	for i, tmdbShow := range slices.Backward(tmdbShows) {
-		if tmdbShow == nil {
-			tmdbShows = append(tmdbShows[:i], tmdbShows[i+1:]...)
-		}
-	}
-
-	renderShows(ctx, tmdbShows, -1, len(tmdbShows), true)
+	renderShows(ctx, tmdb.GetShows(library.ActiveIDs(library.ShowType), config.Get().Language), -1, 0, true)
 }
 
 // CalendarShows ...
@@ -244,14 +147,7 @@ func PersonShows(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
 	id, _ := strconv.Atoi(ctx.Params.ByName("id"))
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-	page = max(page, 1)
-
-	ids := tmdb.PersonShows(id)
-	perPage := config.Get().ResultsPerPage
-	start := min((page-1)*perPage, len(ids))
-	end := min(start+perPage, len(ids))
-	renderShows(ctx, tmdb.GetShows(ids[start:end], config.Get().Language), page, len(ids), false)
+	showShowIDs(ctx, tmdb.PersonShows(id))
 }
 
 // RecentShows ...
@@ -333,52 +229,29 @@ func ShowSeasons(ctx *gin.Context) {
 			continue
 		}
 
-		thisURL := URLForXBMC("/show/%d/season/%d/", show.ID, item.Info.Season) + "%s/%s"
-		contextTitle := fmt.Sprintf("%s S%02d", show.OriginalName, item.Info.Season)
-		contextLabel := playLabel
-		contextOppositeLabel := linksLabel
-		contextURL := contextPlayOppositeURL(thisURL, contextTitle, false)
-		contextOppositeURL := contextPlayURL(thisURL, contextTitle, false)
-		if config.Get().ChooseStreamAutoShow {
-			contextLabel = linksLabel
-			contextOppositeLabel = playLabel
-		}
+		path := fmt.Sprintf("/show/%d/season/%d", show.ID, item.Info.Season)
+		item.Path = URLForXBMC("%s/episodes", path)
 
-		item.Path = URLForXBMC("/show/%d/season/%d/episodes", show.ID, item.Info.Season)
-
-		libraryActions := [][]string{
-			{contextLabel, fmt.Sprintf("PlayMedia(%s)", contextURL)},
-			{contextOppositeLabel, fmt.Sprintf("PlayMedia(%s)", contextOppositeURL)},
+		address, other := playURLs(path, fmt.Sprintf("%s S%02d", show.OriginalName, item.Info.Season), autoPlay(showType))
+		label := linksLabel
+		if autoPlay(showType) {
+			label = playLabel
 		}
-
-		toggleWatchedAction := []string{"LOCALIZE[30667]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/show/%d/season/%d/watched", show.ID, item.Info.Season))}
-		if item.Info.PlayCount > 0 {
-			toggleWatchedAction = []string{"LOCALIZE[30668]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/show/%d/season/%d/unwatched", show.ID, item.Info.Season))}
-		}
-
-		item.ContextMenu = [][]string{
-			toggleWatchedAction,
-			{"LOCALIZE[30036]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/seasons"))},
-		}
-		item.ContextMenu = append(libraryActions, item.ContextMenu...)
-
-		if config.Get().Platform.Kodi < 17 {
-			item.ContextMenu = append(item.ContextMenu,
-				[]string{"LOCALIZE[30203]", "Action(Info)"},
-				[]string{"LOCALIZE[30268]", "Action(ToggleWatched)"},
-			)
-		}
+		item.ContextMenu = oldKodiMenu([][]string{
+			other,
+			{label, fmt.Sprintf("PlayMedia(%s)", address)},
+			watchedAction(path, item.Info.PlayCount > 0),
+			runPlugin("30036", "/setviewmode/seasons"),
+		})
 
 		reversedItems = append(reversedItems, item)
 	}
 
 	if config.Get().ShowSeasonsAll {
 		item := &xbmc.ListItem{
-			Label: "LOCALIZE[30571]",
-			Path:  URLForXBMC("/show/%d/season/all/episodes", show.ID),
-			ContextMenu: [][]string{
-				{"LOCALIZE[30036]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/seasons"))},
-			},
+			Label:       "LOCALIZE[30571]",
+			Path:        URLForXBMC("/show/%d/season/all/episodes", show.ID),
+			ContextMenu: [][]string{runPlugin("30036", "/setviewmode/seasons")},
 		}
 
 		reversedItems = append(xbmc.ListItems{item}, reversedItems...)
@@ -432,21 +305,16 @@ func ShowEpisodes(ctx *gin.Context) {
 
 	show.SetArt(&xbmc.ListItem{}) // gets its fanart.tv images once, before all seasons need them at the same time
 
-	episodes := make(xbmc.ListItems, 0)
 	episodesCollection := make([][]*xbmc.ListItem, len(seasonsToShow))
-	wg := sync.WaitGroup{}
-	wg.Add(len(seasonsToShow))
-
-	index := -1
-	for _, seasonNumber := range seasonsToShow {
-		index++
-
-		go func(idx int, seasonNumber int) {
-			defer wg.Done()
+	var missing atomic.Bool
+	var wg sync.WaitGroup
+	for idx, seasonNumber := range seasonsToShow {
+		wg.Go(func() {
+			defer logPanic("Could not show a season")
 
 			season := tmdb.GetSeason(showID, seasonNumber, language, true)
 			if season == nil {
-				ctx.Error(errors.New("Unable to find season"))
+				missing.Store(true)
 				return
 			}
 
@@ -471,13 +339,13 @@ func ShowEpisodes(ctx *gin.Context) {
 			}
 
 			episodesCollection[idx] = items
-		}(index, seasonNumber)
+		})
 	}
 	wg.Wait()
-
-	for _, e := range episodesCollection {
-		episodes = append(episodes, e...)
+	if missing.Load() {
+		ctx.Error(errors.New("Unable to find season"))
 	}
+	episodes := slices.Concat(episodesCollection...)
 
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "episodes", filterListItems(episodes)))
 }
@@ -494,65 +362,30 @@ func setEpisodeItemProgress(xbmcHost *xbmc.XBMCHost, path string, showID, season
 	}
 }
 
-func showSeasonLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, showID int, seasonNumber int) []*bittorrent.TorrentFile {
-	log.Info("Searching links for TMDB Id: ", showID)
-
-	show := tmdb.GetShow(showID, config.Get().Language)
-	if show == nil {
-		return nil
-	}
-
-	season := tmdb.GetSeason(showID, seasonNumber, config.Get().Language, true)
-	if season == nil {
-		return nil
-	}
-
-	log.Infof("Resolved %d to %s", showID, show.GetName())
+func showSeasonLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, show *tmdb.Show, season *tmdb.Season) []*bittorrent.TorrentFile {
+	log.Infof("Searching links for %s, season %d (TMDB %d)", show.GetName(), season.Season, show.ID)
 
 	searchers := providers.GetSeasonSearchers(xbmcHost, callbackHost)
 	if len(searchers) == 0 {
 		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30204]")
+		return nil
 	}
 
 	return providers.SearchSeason(xbmcHost, searchers, show, season)
 }
 
-// ShowSeasonRun ...
+// ShowSeasonRun is MovieRun for a whole season.
 func ShowSeasonRun(action string, s *bittorrent.Service) gin.HandlerFunc {
-	defer perf.ScopeTimer()()
-
-	if !strings.Contains(action, "force") && !strings.Contains(action, "download") && config.Get().ForceLinkType {
-		if config.Get().ChooseStreamAutoShow {
-			action = "play"
-		} else {
-			action = "links"
-		}
-	}
-
-	return ShowSeasonLinks(action, s)
-}
-
-// ShowSeasonLinks ...
-func ShowSeasonLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
+		defer perf.ScopeTimer()()
+
 		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 		if xbmcHost == nil {
 			return
 		}
 
-		tmdbID := ctx.Params.ByName("showId")
-		showID, _ := strconv.Atoi(tmdbID)
+		showID, _ := strconv.Atoi(ctx.Params.ByName("showId"))
 		seasonNumber, _ := strconv.Atoi(ctx.Params.ByName("season"))
-		external := ctx.Query("external")
-		doresume := ctx.DefaultQuery("doresume", "true")
-		silent := ctx.DefaultQuery("silent", "")
-		isCustom := len(ctx.Query("custom")) != 0
-		listMode := action != "play" && wantsLinksList(ctx)
-
-		runAction := "/play"
-		if action == "download" {
-			runAction = "/download"
-		}
 
 		show := tmdb.GetShow(showID, config.Get().Language)
 		if show == nil {
@@ -566,189 +399,51 @@ func ShowSeasonLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 
-		longName := season.GetSearchTitle(show)
-
-		existingTorrent := s.HasTorrentBySeason(showID, seasonNumber)
-		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying() || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
-			rURL := URLQuery(URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"resume", existingTorrent.InfoHash(),
-				"tmdb", strconv.Itoa(season.ID),
-				"show", tmdbID,
-				"season", ctx.Params.ByName("season"),
-				"type", "episode")
-
-			if external != "" {
-				xbmcHost.PlayURL(rURL)
-			} else {
-				playRedirect(ctx, rURL)
-			}
-			return
-		}
-
-		fakeTmdbID := strconv.Itoa(showID) + "_" + strconv.Itoa(seasonNumber)
-		if torrent := providers.InTorrentsMap(context.Background(), ui.For(xbmcHost), strconv.Itoa(season.ID), fakeTmdbID); torrent != nil && !listMode {
-			rURL := URLQuery(
-				URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"uri", torrent.URI,
-				"tmdb", strconv.Itoa(season.ID),
-				"show", tmdbID,
-				"season", ctx.Params.ByName("season"),
-				"type", "episode")
-
-			if external != "" {
-				xbmcHost.PlayURL(rURL)
-			} else {
-				playRedirect(ctx, rURL)
-			}
-			return
-		}
-
-		var torrents []*bittorrent.TorrentFile
-		var err error
-
-		if torrents, err = providers.GetCachedTorrents(fakeTmdbID); err != nil || len(torrents) == 0 {
-			if !isCustom {
-				torrents = showSeasonLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), showID, seasonNumber)
-			} else {
-				if query, _ := ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30209]", Default: longName}); len(query) != 0 {
-					torrents = searchLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), query)
-				}
-			}
-
-			providers.SetCachedTorrents(fakeTmdbID, torrents)
-		}
-
-		if listMode {
-			renderLinks(ctx, torrents, URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"tmdb", strconv.Itoa(season.ID),
-				"show", tmdbID,
-				"season", ctx.Params.ByName("season"),
-				"type", "episode")
-			return
-		}
-
-		if len(torrents) == 0 {
-			ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30205]")
-			return
-		}
-
-		choices := make([]string, 0, len(torrents))
-		for _, torrent := range torrents {
-			resolution := ""
-			if torrent.Resolution > 0 {
-				resolution = fmt.Sprintf("[B]%s[/B] ", util.ApplyColor(bittorrent.Resolutions[torrent.Resolution], bittorrent.Colors[torrent.Resolution]))
-			}
-
-			info := make([]string, 0)
-			if torrent.Size != "" {
-				info = append(info, fmt.Sprintf("[B][%s][/B]", torrent.Size))
-			}
-			if torrent.RipType > 0 {
-				info = append(info, bittorrent.Rips[torrent.RipType])
-			}
-			if torrent.VideoCodec > 0 {
-				info = append(info, bittorrent.Codecs[torrent.VideoCodec])
-			}
-			if torrent.AudioCodec > 0 {
-				info = append(info, bittorrent.Codecs[torrent.AudioCodec])
-			}
-			if torrent.Provider != "" {
-				info = append(info, fmt.Sprintf(" - [B]%s[/B]", torrent.Provider))
-			}
-
-			multi := ""
-			if torrent.Multi {
-				multi = multiType
-			}
-
-			label := fmt.Sprintf("%s(%d / %d) %s\n%s\n%s%s",
-				resolution,
-				torrent.Seeds,
-				torrent.Peers,
-				strings.Join(info, " "),
-				torrent.Name,
-				kodiIcon(xbmcHost, torrent.Icon),
-				multi,
-			)
-			choices = append(choices, label)
-		}
-
-		choice := -1
-		if action == "play" {
-			choice = 0
-		} else {
-			choice = selectLink(xbmcHost, longName, choices)
-		}
-
-		if choice >= 0 {
-			AddToTorrentsMap(strconv.Itoa(season.ID), torrents[choice])
-
-			rURL := URLQuery(URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"uri", torrents[choice].URI,
-				"tmdb", strconv.Itoa(season.ID),
-				"show", tmdbID,
-				"season", ctx.Params.ByName("season"),
-				"type", "episode")
-
-			if external != "" {
-				xbmcHost.PlayURL(rURL)
-			} else {
-				playRedirect(ctx, rURL)
-			}
-		}
+		id := strconv.Itoa(season.ID)
+		linkSearch{
+			title:    season.GetSearchTitle(show),
+			id:       id,
+			cacheKey: fmt.Sprintf("%d_%d", showID, seasonNumber),
+			existing: s.HasTorrentBySeason(showID, seasonNumber),
+			resume:   ctx.Query("silent") != "",
+			params:   []string{"tmdb", id, "show", ctx.Params.ByName("showId"), "season", ctx.Params.ByName("season"), "type", "episode"},
+			search: func() []*bittorrent.TorrentFile {
+				return showSeasonLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), show, season)
+			},
+		}.runMedia(ctx, xbmcHost, detectPlayAction(action, showType))
 	}
 }
 
 func showEpisodeLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, showID int, seasonNumber int, episodeNumber int) []*bittorrent.TorrentFile {
-	log.Info("Searching links for TMDB Id: ", showID)
-
 	show, season, episode, err := tmdb.GetShowSeasonEpisode(showID, seasonNumber, episodeNumber, config.Get().Language)
 	if err != nil {
+		log.Warningf("Can't search links for episode %d of season %d (TMDB %d): %s", episodeNumber, seasonNumber, showID, err)
 		return nil
 	}
-	log.Infof("Resolved %d to %s", showID, show.GetName())
+	log.Infof("Searching links for %s S%02dE%02d (TMDB %d)", show.GetName(), seasonNumber, episodeNumber, showID)
 
 	searchers := providers.GetEpisodeSearchers(xbmcHost, callbackHost)
 	if len(searchers) == 0 {
 		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30204]")
+		return nil
 	}
 
 	return providers.SearchEpisode(xbmcHost, searchers, show, season, episode)
 }
 
-// ShowEpisodeRun ...
+// ShowEpisodeRun is MovieRun for an episode.
 func ShowEpisodeRun(action string, s *bittorrent.Service) gin.HandlerFunc {
-	defer perf.ScopeTimer()()
-
-	return ShowEpisodeLinks(detectPlayAction(action, showType), s)
-}
-
-// ShowEpisodeLinks ...
-func ShowEpisodeLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
+		defer perf.ScopeTimer()()
+
 		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 		if xbmcHost == nil {
 			return
 		}
 
-		tmdbID := ctx.Params.ByName("showId")
-		showID, _ := strconv.Atoi(tmdbID)
+		showID, _ := strconv.Atoi(ctx.Params.ByName("showId"))
 		seasonNumber, _ := strconv.Atoi(ctx.Params.ByName("season"))
 		episodeNumber, _ := strconv.Atoi(ctx.Params.ByName("episode"))
-		external := ctx.Query("external")
-		doresume := ctx.DefaultQuery("doresume", "true")
-		silent := ctx.DefaultQuery("silent", "")
-		isCustom := len(ctx.Query("custom")) != 0
-		listMode := action != "play" && wantsLinksList(ctx)
-
-		runAction := "/play"
-		if action == "download" {
-			runAction = "/download"
-		}
 
 		show := tmdb.GetShow(showID, config.Get().Language)
 		if show == nil {
@@ -762,140 +457,19 @@ func ShowEpisodeLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 
-		longName := episode.GetSearchTitle(show)
-
-		existingTorrent := s.HasTorrentByEpisode(showID, seasonNumber, episodeNumber)
-		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying() || (existingTorrent.IsNextFile.Load() && config.Get().SmartEpisodeChoose) || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
-			rURL := URLQuery(URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"resume", existingTorrent.InfoHash(),
-				"tmdb", strconv.Itoa(episode.ID),
-				"show", tmdbID,
-				"season", ctx.Params.ByName("season"),
-				"episode", ctx.Params.ByName("episode"),
-				"type", "episode")
-			if external != "" {
-				xbmcHost.PlayURL(rURL)
-			} else {
-				playRedirect(ctx, rURL)
-			}
-			return
-		}
-
-		fakeTmdbID := providers.EpisodeCacheKey(showID, seasonNumber, episodeNumber)
-		if torrent := providers.InTorrentsMap(context.Background(), ui.For(xbmcHost), strconv.Itoa(episode.ID), fakeTmdbID); torrent != nil && !listMode {
-			rURL := URLQuery(URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"uri", torrent.URI,
-				"tmdb", strconv.Itoa(episode.ID),
-				"show", tmdbID,
-				"season", ctx.Params.ByName("season"),
-				"episode", ctx.Params.ByName("episode"),
-				"type", "episode")
-			if external != "" {
-				xbmcHost.PlayURL(rURL)
-			} else {
-				playRedirect(ctx, rURL)
-			}
-			return
-		}
-
-		var torrents []*bittorrent.TorrentFile
-		var err error
-
-		if torrents, err = providers.GetCachedTorrents(fakeTmdbID); err != nil || len(torrents) == 0 {
-			if !isCustom {
-				torrents = showEpisodeLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), showID, seasonNumber, episodeNumber)
-			} else {
-				if query, _ := ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30209]", Default: longName}); len(query) != 0 {
-					torrents = searchLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), query)
-					err = nil
-				}
-			}
-
-			providers.SetCachedTorrents(fakeTmdbID, torrents)
-		}
-
-		if listMode {
-			renderLinks(ctx, torrents, URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"tmdb", strconv.Itoa(episode.ID),
-				"show", tmdbID,
-				"season", ctx.Params.ByName("season"),
-				"episode", ctx.Params.ByName("episode"),
-				"type", "episode")
-			return
-		}
-
-		if len(torrents) == 0 {
-			ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30205]")
-			return
-		}
-
-		choices := make([]string, 0, len(torrents))
-		for _, torrent := range torrents {
-			resolution := ""
-			if torrent.Resolution > 0 {
-				resolution = fmt.Sprintf("[B]%s[/B] ", util.ApplyColor(bittorrent.Resolutions[torrent.Resolution], bittorrent.Colors[torrent.Resolution]))
-			}
-
-			info := make([]string, 0)
-			if torrent.Size != "" {
-				info = append(info, fmt.Sprintf("[B][%s][/B]", torrent.Size))
-			}
-			if torrent.RipType > 0 {
-				info = append(info, bittorrent.Rips[torrent.RipType])
-			}
-			if torrent.VideoCodec > 0 {
-				info = append(info, bittorrent.Codecs[torrent.VideoCodec])
-			}
-			if torrent.AudioCodec > 0 {
-				info = append(info, bittorrent.Codecs[torrent.AudioCodec])
-			}
-			if torrent.Provider != "" {
-				info = append(info, fmt.Sprintf(" - [B]%s[/B]", torrent.Provider))
-			}
-
-			multi := ""
-			if torrent.Multi {
-				multi = multiType
-			}
-
-			label := fmt.Sprintf("%s(%d / %d) %s\n%s\n%s%s",
-				resolution,
-				torrent.Seeds,
-				torrent.Peers,
-				strings.Join(info, " "),
-				torrent.Name,
-				kodiIcon(xbmcHost, torrent.Icon),
-				multi,
-			)
-			choices = append(choices, label)
-		}
-
-		choice := -1
-		if action == "play" {
-			choice = 0
-		} else {
-			choice = selectLink(xbmcHost, longName, choices)
-		}
-
-		if choice >= 0 {
-			AddToTorrentsMap(strconv.Itoa(episode.ID), torrents[choice])
-
-			rURL := URLQuery(URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"uri", torrents[choice].URI,
-				"tmdb", strconv.Itoa(episode.ID),
-				"show", tmdbID,
-				"season", ctx.Params.ByName("season"),
-				"episode", ctx.Params.ByName("episode"),
-				"type", "episode")
-			if external != "" {
-				xbmcHost.PlayURL(rURL)
-			} else {
-				playRedirect(ctx, rURL)
-			}
-		}
+		id := strconv.Itoa(episode.ID)
+		existing := s.HasTorrentByEpisode(showID, seasonNumber, episodeNumber)
+		linkSearch{
+			title:    episode.GetSearchTitle(show),
+			id:       id,
+			cacheKey: providers.EpisodeCacheKey(showID, seasonNumber, episodeNumber),
+			existing: existing,
+			resume:   ctx.Query("silent") != "" || isSmartNext(existing),
+			params: []string{"tmdb", id, "show", ctx.Params.ByName("showId"), "season", ctx.Params.ByName("season"),
+				"episode", ctx.Params.ByName("episode"), "type", "episode"},
+			search: func() []*bittorrent.TorrentFile {
+				return showEpisodeLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), showID, seasonNumber, episodeNumber)
+			},
+		}.runMedia(ctx, xbmcHost, detectPlayAction(action, showType))
 	}
 }

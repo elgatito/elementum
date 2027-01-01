@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -43,12 +44,6 @@ func Search(s *bittorrent.Service) gin.HandlerFunc {
 		silent := ctx.DefaultQuery("silent", "")
 		index := ctx.DefaultQuery("index", "")
 		historyType := ""
-		listMode := wantsLinksList(ctx)
-
-		runAction := "/play"
-		if action == "download" {
-			runAction = "/download"
-		}
 
 		if len(query) == 0 {
 			searchHistoryProcess(ctx, historyType, keyboard)
@@ -58,113 +53,153 @@ func Search(s *bittorrent.Service) gin.HandlerFunc {
 		// Update query last use date to show it on the top
 		database.GetStorm().AddSearchHistory(historyType, query)
 
-		fakeTmdbID := bittorrent.SearchID(query)
-		existingTorrent := s.HasTorrentByQuery(query)
-		if existingTorrent != nil && !listMode && (silent != "" || config.Get().SilentStreamStart || existingTorrent.IsPlaying() || (existingTorrent.IsNextFile.Load() && config.Get().SmartEpisodeChoose) || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
-			xbmcHost.PlayURLWithTimeout(URLQuery(
-				URLForXBMC("%s", runAction),
-				"resume", existingTorrent.InfoHash(),
-				"query", query,
-				"tmdb", fakeTmdbID,
-				"index", index,
-				"type", "search"))
+		id := bittorrent.SearchID(query)
+		existing := s.HasTorrentByQuery(query)
+		linkSearch{
+			download: action == "download",
+			auto:     autoPlay(searchType),
+			list:     wantsLinksList(ctx),
+			title:    query,
+			id:       id,
+			cacheKey: id,
+			existing: existing,
+			resume:   silent != "" || isSmartNext(existing),
+			params:   []string{"query", query, "tmdb", id, "index", index, "type", "search"},
+			search: func() []*bittorrent.TorrentFile {
+				return searchLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), query)
+			},
+			play: xbmcHost.PlayURLWithTimeout,
+		}.run(ctx, xbmcHost)
+	}
+}
+
+// linkSearch plays a movie, a season, an episode or the result of a text search: from the torrent that has it already,
+// or from one of those that are found.
+type linkSearch struct {
+	download bool                // only downloads it
+	auto     bool                // takes the first torrent, without a question
+	list     bool                // answers with the found torrents, and asks nothing in Kodi
+	custom   bool                // the user gives the text to search for, so found torrents that were saved are not used
+	title    string              // for the dialogs
+	query    string              // offered for the user's own search, title if empty
+	id       string              // the chosen torrent is saved for it
+	cacheKey string              // the found torrents are saved for it
+	existing *bittorrent.Torrent // an active torrent that has it, or nil
+	resume   bool                // plays existing without a question
+	params   []string            // of the play route
+	search   func() []*bittorrent.TorrentFile
+	play     func(url string)
+}
+
+func (l linkSearch) run(ctx *gin.Context, xbmcHost *xbmc.XBMCHost) {
+	route := URLForXBMC("/play")
+	if l.download {
+		route = URLForXBMC("/download")
+	}
+	play := func(key, value string) {
+		l.play(URLQuery(route, append([]string{key, value}, l.params...)...))
+	}
+	host := ui.For(xbmcHost)
+
+	if !l.list {
+		if t := l.existing; t != nil && (l.resume || config.Get().SilentStreamStart || t.IsPlaying() || confirmResume(host, t.Title())) {
+			play("resume", t.InfoHash())
 			return
 		}
-
-		if torrent := providers.InTorrentsMap(context.Background(), ui.For(xbmcHost), fakeTmdbID, fakeTmdbID); torrent != nil && !listMode {
-			xbmcHost.PlayURLWithTimeout(URLQuery(
-				URLForXBMC("%s", runAction), "uri", torrent.URI,
-				"query", query,
-				"tmdb", fakeTmdbID,
-				"index", index,
-				"type", "search"))
-			return
-		}
-
-		var torrents []*bittorrent.TorrentFile
-		var err error
-
-		if torrents, err = providers.GetCachedTorrents(fakeTmdbID); err != nil || len(torrents) == 0 {
-			torrents = searchLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), query)
-
-			providers.SetCachedTorrents(fakeTmdbID, torrents)
-		}
-
-		if listMode {
-			renderLinks(ctx, torrents, URLForXBMC("%s", runAction),
-				"query", query,
-				"tmdb", fakeTmdbID,
-				"index", index,
-				"type", "search")
-			return
-		}
-
-		if len(torrents) == 0 {
-			ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30205]")
-			return
-		}
-
-		choices := make([]string, 0, len(torrents))
-		for _, torrent := range torrents {
-			resolution := ""
-			if torrent.Resolution > 0 {
-				resolution = fmt.Sprintf("[B]%s[/B] ", util.ApplyColor(bittorrent.Resolutions[torrent.Resolution], bittorrent.Colors[torrent.Resolution]))
-			}
-
-			info := make([]string, 0)
-			if torrent.Size != "" {
-				info = append(info, fmt.Sprintf("[B][%s][/B]", torrent.Size))
-			}
-			if torrent.RipType > 0 {
-				info = append(info, bittorrent.Rips[torrent.RipType])
-			}
-			if torrent.VideoCodec > 0 {
-				info = append(info, bittorrent.Codecs[torrent.VideoCodec])
-			}
-			if torrent.AudioCodec > 0 {
-				info = append(info, bittorrent.Codecs[torrent.AudioCodec])
-			}
-			if torrent.Provider != "" {
-				info = append(info, fmt.Sprintf(" - [B]%s[/B]", torrent.Provider))
-			}
-
-			multi := ""
-			if torrent.Multi {
-				multi = multiType
-			}
-
-			label := fmt.Sprintf("%s(%d / %d) %s\n%s\n%s%s",
-				resolution,
-				torrent.Seeds,
-				torrent.Peers,
-				strings.Join(info, " "),
-				torrent.Name,
-				kodiIcon(xbmcHost, torrent.Icon),
-				multi,
-			)
-			choices = append(choices, label)
-		}
-
-		choice := -1
-		if detectPlayAction("", searchType) == "play" {
-			choice = 0
-		} else {
-			choice = selectLink(xbmcHost, query, choices)
-		}
-
-		if choice >= 0 {
-			AddToTorrentsMap(fakeTmdbID, torrents[choice])
-
-			xbmcHost.PlayURLWithTimeout(URLQuery(
-				URLForXBMC("%s", runAction),
-				"uri", torrents[choice].URI,
-				"query", query,
-				"tmdb", fakeTmdbID,
-				"index", index,
-				"type", "search"))
+		if t := providers.InTorrentsMap(context.Background(), host, l.id, l.cacheKey); t != nil {
+			play("uri", t.URI)
 			return
 		}
 	}
+
+	torrents, err := providers.GetCachedTorrents(l.cacheKey)
+	if l.custom || err != nil || len(torrents) == 0 {
+		if torrents = l.search(); len(torrents) > 0 {
+			providers.SetCachedTorrents(l.cacheKey, torrents)
+		}
+	}
+
+	if l.list {
+		renderLinks(ctx, torrents, route, l.params...)
+		return
+	}
+	if len(torrents) == 0 {
+		ui.ToastOn(host, "LOCALIZE[30205]")
+		return
+	}
+
+	choice := 0
+	if !l.auto {
+		labels := make([]string, 0, len(torrents))
+		for _, t := range torrents {
+			labels = append(labels, linkLabel(xbmcHost, t))
+		}
+		choice = selectLink(xbmcHost, l.title, labels)
+	}
+	if choice >= 0 && choice < len(torrents) {
+		AddToTorrentsMap(l.id, torrents[choice])
+		play("uri", torrents[choice].URI)
+	}
+}
+
+// runMedia is run for the routes of a movie, a season and an episode. action is the one of detectPlayAction.
+func (l linkSearch) runMedia(ctx *gin.Context, xbmcHost *xbmc.XBMCHost, action string) {
+	l.download = action == "download"
+	l.auto = action == "play"
+	l.list = !l.auto && wantsLinksList(ctx)
+	l.params = append(l.params, "doresume", ctx.DefaultQuery("doresume", "true"))
+	if l.custom = ctx.Query("custom") != ""; l.custom {
+		l.search = func() []*bittorrent.TorrentFile {
+			query, _ := ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30209]", Default: cmp.Or(l.query, l.title)})
+			if query == "" {
+				return nil
+			}
+			return searchLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), query)
+		}
+	}
+	l.play = func(url string) { playRedirect(ctx, url) }
+	if ctx.Query("external") != "" {
+		l.play = xbmcHost.PlayURL
+	}
+	l.run(ctx, xbmcHost)
+}
+
+// isSmartNext reports whether the torrent has the next episode loaded already, for the user who wants no question then.
+func isSmartNext(t *bittorrent.Torrent) bool {
+	return t != nil && t.IsNextFile.Load() && config.Get().SmartEpisodeChoose
+}
+
+// linkLabel describes a found torrent for the dialog of the add-on, which reads its parts from the lines.
+func linkLabel(xbmcHost *xbmc.XBMCHost, t *bittorrent.TorrentFile) string {
+	resolution := ""
+	if t.Resolution > 0 {
+		resolution = fmt.Sprintf("[B]%s[/B] ", util.ApplyColor(bittorrent.Resolutions[t.Resolution], bittorrent.Colors[t.Resolution]))
+	}
+
+	info := make([]string, 0)
+	if t.Size != "" {
+		info = append(info, fmt.Sprintf("[B][%s][/B]", t.Size))
+	}
+	if t.RipType > 0 {
+		info = append(info, bittorrent.Rips[t.RipType])
+	}
+	if t.VideoCodec > 0 {
+		info = append(info, bittorrent.Codecs[t.VideoCodec])
+	}
+	if t.AudioCodec > 0 {
+		info = append(info, bittorrent.Codecs[t.AudioCodec])
+	}
+	if t.Provider != "" {
+		info = append(info, fmt.Sprintf(" - [B]%s[/B]", t.Provider))
+	}
+
+	multi := ""
+	if t.Multi {
+		multi = multiType
+	}
+
+	return fmt.Sprintf("%s(%d / %d) %s\n%s\n%s%s",
+		resolution, t.Seeds, t.Peers, strings.Join(info, " "), t.Name, kodiIcon(xbmcHost, t.Icon), multi)
 }
 
 // wantsLinksList reports whether the caller wants found links in the response instead of a selection dialog in Kodi:

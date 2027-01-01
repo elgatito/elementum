@@ -2,11 +2,13 @@ package api
 
 import (
 	"fmt"
+	"net/url"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"sync"
 
+	"github.com/anacrolix/missinggo/perf"
 	"github.com/gin-gonic/gin"
 
 	"github.com/elgatito/elementum/config"
@@ -18,24 +20,72 @@ import (
 // What the lists of movies, shows and episodes for Kodi have in common.
 
 // listItems builds the list items at the same time and keeps their order, without the entries toItem returns nil for.
-// An entry that breaks toItem is left out: outside of the request's goroutine a panic stops the whole program.
+// An entry that breaks toItem is left out.
 func listItems[T any](entries []*T, toItem func(*T) *xbmc.ListItem) xbmc.ListItems {
 	items := make(xbmc.ListItems, len(entries))
 	var wg sync.WaitGroup
 	for n, e := range entries {
 		if e != nil {
 			wg.Go(func() {
-				defer func() {
-					if r := recover(); r != nil {
-						log.Errorf("Could not show an entry of the list: %v\n%s", r, debug.Stack())
-					}
-				}()
+				defer logPanic("Could not show an entry of the list")
 				items[n] = toItem(e)
 			})
 		}
 	}
 	wg.Wait()
 	return slices.DeleteFunc(items, func(i *xbmc.ListItem) bool { return i == nil })
+}
+
+// logPanic is for defer in a goroutine: outside of the request's own one a panic stops the whole program.
+func logPanic(what string) {
+	if r := recover(); r != nil {
+		log.Errorf("%s: %v\n%s", what, r, debug.Stack())
+	}
+}
+
+// pageIDs returns the ids of a page.
+func pageIDs(ids []int, page, perPage int) []int {
+	start := (page - 1) * perPage
+	if start < 0 || start >= len(ids) { // below 0 also for a page that is too big for an int
+		return nil
+	}
+	return ids[start:min(start+perPage, len(ids))]
+}
+
+// FilterList lists the genres, languages or countries of movies or shows. Each opens what is popular, its menu has what
+// is new.
+func FilterList(mediaType, field string) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		defer perf.ScopeTimer()()
+
+		ids, names := advancedSearchOptions(mediaType, field)
+		items := make(xbmc.ListItems, 0, len(ids))
+		view := "menus_movies_genres"
+		if mediaType == "shows" {
+			view = "menus_tvshows_genres"
+		}
+		for i, id := range ids {
+			item := &xbmc.ListItem{Label: names[i], Path: URLForXBMC("/%s/popular/%s/%s", mediaType, field, id)}
+			if field == "genre" {
+				genre, _ := strconv.Atoi(id)
+				item.Thumbnail = config.AddonResource("img", fmt.Sprintf("genre_%s.png", genreSlugs[genre]))
+			}
+			if mediaType == "shows" {
+				item.ContextMenu = [][]string{
+					containerUpdate("LOCALIZE[30237]", "/shows/recent/shows/%s/%s", field, id),
+					containerUpdate("LOCALIZE[30238]", "/shows/recent/episodes/%s/%s", field, id),
+					runPlugin("30145", "/setviewmode/%s", view),
+				}
+			} else {
+				item.ContextMenu = [][]string{
+					containerUpdate("LOCALIZE[30236]", "/movies/recent/%s/%s", field, id),
+					runPlugin("30144", "/setviewmode/%s", view),
+				}
+			}
+			items = append(items, item)
+		}
+		ctx.JSON(200, xbmc.NewViewFor(ctx, view, items))
+	}
 }
 
 // pageOf returns the entries of a page and whether another page follows. total is the length of the whole list, -1 when
@@ -131,24 +181,22 @@ func mediaMenu(media string, id int, contentType string, watched []string, extra
 	return oldKodiMenu(append(libraryActions, trackerContextMenu(append(menu, setDefaultView(contentType)))...))
 }
 
-// setPlayable makes item play the movie or episode at path, and returns the menu entry for the other way to
-// choose a stream: auto tells whether the best one is played at once.
-func setPlayable(item *xbmc.ListItem, path, title string, auto bool) []string {
-	url := URLForXBMC("%s/", path) + "%s/%s"
-	item.Path = contextPlayURL(url, title, false)
-	item.IsPlayable = true
-
-	label := playLabel
+// playURLs returns the address that plays what is at path the way the user wants, and the menu entry for the other way.
+// auto tells whether the first found torrent is played without choosing.
+func playURLs(path, title string, auto bool) (string, []string) {
+	action, other, label := "links", "play", playLabel
 	if auto {
-		label = linksLabel
+		action, other, label = other, action, linksLabel
 	}
-	return []string{label, fmt.Sprintf("PlayMedia(%s)", contextPlayOppositeURL(url, title, false))}
+	to := func(action string) string { return URLForXBMC("%s/", path) + action + "/" + url.PathEscape(title) }
+	return to(action), []string{label, fmt.Sprintf("PlayMedia(%s)", to(other))}
 }
 
 // setMovieItem completes the item of a movie: how it plays, where it was stopped and its context menu.
 func setMovieItem(xbmcHost *xbmc.XBMCHost, item *xbmc.ListItem, id, year int) *xbmc.ListItem {
 	path := fmt.Sprintf("/movie/%d", id)
-	play := setPlayable(item, path, fmt.Sprintf("%s (%d)", item.Info.OriginalTitle, year), config.Get().ChooseStreamAutoMovie)
+	address, play := playURLs(path, fmt.Sprintf("%s (%d)", item.Info.OriginalTitle, year), autoPlay(movieType))
+	item.Path, item.IsPlayable = address, true
 	setMovieItemProgress(xbmcHost, item.Path, id)
 	item.ContextMenu = append([][]string{play}, mediaMenu(movieType, id, "movies", watchedAction(path, item.Info.PlayCount > 0))...)
 	return item
@@ -165,7 +213,8 @@ func setShowItem(item *xbmc.ListItem, id int) *xbmc.ListItem {
 // setEpisodeItem completes the item of an episode like setMovieItem. extra goes before the view mode of the context menu.
 func setEpisodeItem(xbmcHost *xbmc.XBMCHost, item *xbmc.ListItem, showID, season, episode int, showTitle string, extra ...[]string) {
 	path := fmt.Sprintf("/show/%d/season/%d/episode/%d", showID, season, episode)
-	play := setPlayable(item, path, fmt.Sprintf("%s S%02dE%02d", showTitle, season, episode), config.Get().ChooseStreamAutoShow)
+	address, play := playURLs(path, fmt.Sprintf("%s S%02dE%02d", showTitle, season, episode), autoPlay(showType))
+	item.Path, item.IsPlayable = address, true
 	setEpisodeItemProgress(xbmcHost, item.Path, showID, season, episode)
 
 	menu := append([][]string{play, watchedAction(path, item.Info.PlayCount > 0)}, extra...)

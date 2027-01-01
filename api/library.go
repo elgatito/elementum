@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -8,7 +9,6 @@ import (
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/gin-gonic/gin"
 
-	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/library/uid"
@@ -57,6 +57,28 @@ func libraryHost(xbmcHost *xbmc.XBMCHost) *xbmc.XBMCHost {
 
 // AddMovie ...
 func AddMovie(ctx *gin.Context) {
+	addToLibrary(ctx, library.MovieType, library.MoviesLibraryPath, func(tmdbID string, force bool) (string, error) {
+		movie, err := library.AddMovie(tmdbID, force)
+		if movie == nil {
+			return "", err
+		}
+		return movie.GetTitle(), err
+	})
+}
+
+// AddShow ...
+func AddShow(ctx *gin.Context) {
+	addToLibrary(ctx, library.ShowType, library.ShowsLibraryPath, func(tmdbID string, force bool) (string, error) {
+		show, err := library.AddShow(tmdbID, force)
+		if show == nil {
+			return "", err
+		}
+		return show.GetName(), err
+	})
+}
+
+// addToLibrary adds the movie or show of the address. add returns its title, empty for an unknown one.
+func addToLibrary(ctx *gin.Context, mediaType int, path func() string, add func(tmdbID string, force bool) (string, error)) {
 	defer perf.ScopeTimer()()
 
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
@@ -65,63 +87,44 @@ func AddMovie(ctx *gin.Context) {
 	}
 
 	tmdbID := ctx.Params.ByName("tmdbId")
-	force := ctx.DefaultQuery("force", falseType) == trueType
+	force := ctx.Query("force") == trueType
 
-	movie, err := library.AddMovie(tmdbID, force)
-	if err != nil || movie == nil {
-		isErrored := true
-		if err == library.ErrVideoRemoved && movie != nil {
-			if confirmOn(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("LOCALIZE[30279];;%s", movie.GetTitle())) {
-				movie, err = library.AddMovie(tmdbID, true)
-				if err == nil && movie != nil {
-					isErrored = false
-				}
-			}
-		}
-		if isErrored {
-			ctx.String(200, err.Error())
-			return
-		}
+	title, err := add(tmdbID, force)
+	if err == library.ErrVideoRemoved && title != "" && confirmOn(xbmcHost, ui.ConfirmFocused, "LOCALIZE[30279];;"+title) {
+		title, err = add(tmdbID, true)
 	}
-	go library.SyncTracker(library.MovieType, util.StrInterfaceToInt(tmdbID), true)
+	if err != nil {
+		ctx.String(200, err.Error())
+		return
+	}
+	go library.SyncTracker(mediaType, util.StrInterfaceToInt(tmdbID), true)
 
-	label := "LOCALIZE[30277]"
-	logMsg := "%s (%s) added to library"
+	label, done := "LOCALIZE[30277]", "added"
 	if force {
-		label = "LOCALIZE[30286]"
-		logMsg = "%s (%s) merged to library"
+		label, done = "LOCALIZE[30286]", "merged"
 	}
+	title = cmp.Or(title, tmdbID)
+	log.Noticef("%s (%s) %s to library", title, tmdbID, done)
 
-	movieTitle := tmdbID
-	if movie != nil {
-		movieTitle = movie.GetTitle()
-	}
-
-	log.Noticef(logMsg, movieTitle, tmdbID)
-	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && confirmKodi(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("%s;;%s", label, movieTitle))) {
+	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && confirmKodi(xbmcHost, ui.ConfirmFocused, label+";;"+title)) {
 		lh := libraryHost(xbmcHost)
-		lh.VideoLibraryScanDirectory(util.GetKodiPath(library.MoviesLibraryPath(), &config.LibrarySubstitutions, lh.GetPlatform()), true)
+		lh.VideoLibraryScanDirectory(util.GetKodiPath(path(), &config.LibrarySubstitutions, lh.GetPlatform()), true)
 	} else {
-		if ctx != nil {
-			ctx.Abort()
-		}
 		library.ClearPageCache(xbmcHost)
 	}
 }
 
 // AddMoviesList ...
-func AddMoviesList(ctx *gin.Context) {
+func AddMoviesList(ctx *gin.Context) { addList(ctx, tracker.MovieType) }
+
+// AddShowsList ...
+func AddShowsList(ctx *gin.Context) { addList(ctx, tracker.ShowType) }
+
+func addList(ctx *gin.Context, t tracker.MediaType) {
 	defer perf.ScopeTimer()()
 
-	listID := ctx.Params.ByName("listId")
-	updatingStr := ctx.DefaultQuery("updating", falseType)
-
-	updating := false
-	if updatingStr != falseType {
-		updating = true
-	}
-
-	library.SyncList(listID, tracker.MovieType, updating, updating)
+	updating := ctx.DefaultQuery("updating", falseType) != falseType
+	library.SyncList(ctx.Params.ByName("listId"), t, updating, updating)
 }
 
 // RemoveMovie ...
@@ -156,76 +159,6 @@ func RemoveMovie(ctx *gin.Context) {
 		}
 	}
 
-}
-
-//
-// Shows externals
-//
-
-// AddShow ...
-func AddShow(ctx *gin.Context) {
-	defer perf.ScopeTimer()()
-
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
-
-	tmdbID := ctx.Params.ByName("tmdbId")
-	force := ctx.DefaultQuery("force", falseType) == trueType
-
-	show, err := library.AddShow(tmdbID, force)
-	if err != nil || show == nil {
-		isErrored := true
-		if err == library.ErrVideoRemoved && show != nil {
-			if confirmOn(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("LOCALIZE[30279];;%s", show.GetName())) {
-				show, err = library.AddShow(tmdbID, true)
-				if err == nil && show != nil {
-					isErrored = false
-				}
-			}
-		}
-		if isErrored {
-			ctx.String(200, err.Error())
-			return
-		}
-	}
-	go library.SyncTracker(library.ShowType, util.StrInterfaceToInt(tmdbID), true)
-
-	label := "LOCALIZE[30277]"
-	logMsg := "%s (%s) added to library"
-	if force {
-		label = "LOCALIZE[30286]"
-		logMsg = "%s (%s) merged to library"
-	}
-
-	showTitle := tmdbID
-	if show != nil {
-		showTitle = show.GetName()
-	}
-
-	log.Noticef(logMsg, showTitle, tmdbID)
-	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && confirmKodi(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("%s;;%s", label, showTitle))) {
-		lh := libraryHost(xbmcHost)
-		lh.VideoLibraryScanDirectory(util.GetKodiPath(library.ShowsLibraryPath(), &config.LibrarySubstitutions, lh.GetPlatform()), true)
-	} else {
-		library.ClearPageCache(xbmcHost)
-	}
-}
-
-// AddShowsList ...
-func AddShowsList(ctx *gin.Context) {
-	defer perf.ScopeTimer()()
-
-	listID := ctx.Params.ByName("listId")
-	updatingStr := ctx.DefaultQuery("updating", falseType)
-
-	updating := false
-	if updatingStr != falseType {
-		updating = true
-	}
-
-	library.SyncList(listID, tracker.ShowType, updating, updating)
 }
 
 // RemoveShow ...
@@ -290,22 +223,6 @@ func UpdateTracker(ctx *gin.Context) {
 			libraryHost(xbmcHost).VideoLibraryScan()
 		}
 	}()
-}
-
-// PlayMovie ...
-func PlayMovie(s *bittorrent.Service) gin.HandlerFunc {
-	if config.Get().ChooseStreamAutoMovie {
-		return MovieRun("play", s)
-	}
-	return MovieRun("links", s)
-}
-
-// PlayShow ...
-func PlayShow(s *bittorrent.Service) gin.HandlerFunc {
-	if config.Get().ChooseStreamAutoShow {
-		return ShowEpisodeRun("play", s)
-	}
-	return ShowEpisodeRun("links", s)
 }
 
 // UnduplicateLibrary ...

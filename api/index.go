@@ -55,7 +55,7 @@ func Index(s *bittorrent.Service) gin.HandlerFunc {
 		li = append(li, &xbmc.ListItem{Label: ui.Text(ui.LanguageOf(xbmcHost), "Built-in search settings"), Path: URLForXBMC("/providers/builtin"), Thumbnail: config.AddonResource("img", "settings.png")})
 
 		// Adding Settings urls for each search provider found locally.
-		for _, addon := range getProviders(xbmcHost) {
+		for _, addon := range providerAddons(xbmcHost) {
 			name := cases.Title(language.Und, cases.NoLower).String(strings.ReplaceAll(addon.Name, "script.elementum.", ""))
 
 			li = append(li, &xbmc.ListItem{Label: "LOCALIZE[30582];;" + name, Path: URLForXBMC("/settings/%s", addon.ID), Thumbnail: config.AddonResource("img", "settings.png")})

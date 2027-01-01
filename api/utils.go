@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/url"
 	"strings"
 
@@ -12,19 +11,6 @@ import (
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
-
-// type contextMenu []*contextMenuItem
-//
-// type contextMenuItem []string
-//
-// // contextMenuRequest ...
-// type contextMenuRequest struct {
-// }
-//
-// func makeContextMenu(r contextMenuRequest) *contextMenu {
-// 	m := &contextMenu{}
-//
-// }
 
 func filterListItems(l xbmc.ListItems) xbmc.ListItems {
 	// Trakt-only entries (progress, calendars, recommendations, history) need Trakt as the active tracker
@@ -56,51 +42,27 @@ func playRedirect(ctx *gin.Context, rURL string) {
 	ctx.Redirect(302, rURL)
 }
 
-func contextPlayURL(f string, title string, forced bool) string {
-	action := "links"
-	if strings.Contains(f, "movie") && config.Get().ChooseStreamAutoMovie {
-		action = "play"
-	} else if strings.Contains(f, "show") && config.Get().ChooseStreamAutoShow {
-		action = "play"
-	} else if strings.Contains(f, "search") && config.Get().ChooseStreamAutoSearch {
-		action = "play"
+// autoPlay reports whether the user wants the first found torrent to play without choosing.
+func autoPlay(media string) bool {
+	switch media {
+	case movieType:
+		return config.Get().ChooseStreamAutoMovie
+	case showType:
+		return config.Get().ChooseStreamAutoShow
 	}
-
-	if forced {
-		action = "force" + action
-	}
-
-	return fmt.Sprintf(f, action, url.PathEscape(title))
+	return config.Get().ChooseStreamAutoSearch
 }
 
-func contextPlayOppositeURL(f string, title string, forced bool) string {
-	action := "links"
-	if strings.Contains(f, "movie") && !config.Get().ChooseStreamAutoMovie {
-		action = "play"
-	} else if strings.Contains(f, "show") && !config.Get().ChooseStreamAutoShow {
-		action = "play"
-	} else if strings.Contains(f, "search") && !config.Get().ChooseStreamAutoSearch {
-		action = "play"
-	}
-	if forced {
-		action = "force" + action
-	}
-
-	return fmt.Sprintf(f, action, url.PathEscape(title))
-}
-
+// detectPlayAction returns what a route does: play, links or download. The settings decide, unless the action is forced.
 func detectPlayAction(action, media string) string {
-	if !strings.Contains(action, "force") && !strings.Contains(action, "download") && (action == "" || config.Get().ForceLinkType) {
-		if media == movieType && config.Get().ChooseStreamAutoMovie {
-			return "play"
-		} else if media == showType && config.Get().ChooseStreamAutoShow {
-			return "play"
-		} else if media == searchType && config.Get().ChooseStreamAutoSearch {
-			return "play"
-		} else {
-			return "links"
-		}
+	if forced, ok := strings.CutPrefix(action, "force"); ok {
+		return forced
 	}
-
-	return action
+	if action == "download" || (action != "" && !config.Get().ForceLinkType) {
+		return action
+	}
+	if autoPlay(media) {
+		return "play"
+	}
+	return "links"
 }

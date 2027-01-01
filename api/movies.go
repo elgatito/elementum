@@ -2,14 +2,11 @@ package api
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/anacrolix/missinggo/perf"
-	"github.com/anacrolix/sync"
 	"github.com/gin-gonic/gin"
 
 	"github.com/elgatito/elementum/bittorrent"
@@ -21,7 +18,6 @@ import (
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/trakt"
 	"github.com/elgatito/elementum/ui"
-	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -96,82 +92,11 @@ func MoviesIndex(ctx *gin.Context) {
 		{Label: "LOCALIZE[30687]", Path: URLForXBMC("/movies/elementum_library"), Thumbnail: config.AddonResource("img", "library_elementum.png")},
 	}...)
 	for _, item := range items {
-		item.ContextMenu = append([][]string{
-			{"LOCALIZE[30142]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_movies"))},
-		}, item.ContextMenu...)
+		item.ContextMenu = append([][]string{runPlugin("30142", "/setviewmode/menus_movies")}, item.ContextMenu...)
 	}
-
-	// Adding items from custom menu
-	if custom := MovieMenu.Items(); len(custom) > 0 {
-		index := 1
-		for _, i := range custom {
-			item := &xbmc.ListItem{Label: i.Name, Path: i.Link, Thumbnail: config.AddonResource("img", "custom_menu.png")}
-			item.ContextMenu = [][]string{
-				{"LOCALIZE[30521]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/movie/remove"), "name", i.Name, "link", i.Link))},
-			}
-
-			items = append(items[:index], append([]*xbmc.ListItem{item}, items[index:]...)...)
-			index++
-		}
-	}
+	items = slices.Insert(items, 1, MovieMenu.listItems("movie")...)
 
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies", filterListItems(items)))
-}
-
-// MovieGenres ...
-func MovieGenres(ctx *gin.Context) {
-	defer perf.ScopeTimer()()
-
-	items := make(xbmc.ListItems, 0)
-	for _, genre := range tmdb.GetMovieGenres(config.Get().Language) {
-		slug := genreSlugs[genre.ID]
-		items = append(items, &xbmc.ListItem{
-			Label:     genre.Name,
-			Path:      URLForXBMC("/movies/popular/genre/%s", strconv.Itoa(genre.ID)),
-			Thumbnail: config.AddonResource("img", fmt.Sprintf("genre_%s.png", slug)),
-			ContextMenu: [][]string{
-				{"LOCALIZE[30236]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/movies/recent/genre/%s", strconv.Itoa(genre.ID)))},
-				{"LOCALIZE[30144]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_movies_genres"))},
-			},
-		})
-	}
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies_genres", filterListItems(items)))
-}
-
-// MovieLanguages ...
-func MovieLanguages(ctx *gin.Context) {
-	defer perf.ScopeTimer()()
-
-	items := make(xbmc.ListItems, 0)
-	for _, language := range tmdb.GetLanguages(config.Get().Language) {
-		items = append(items, &xbmc.ListItem{
-			Label: language.Name,
-			Path:  URLForXBMC("/movies/popular/language/%s", language.Iso639_1),
-			ContextMenu: [][]string{
-				{"LOCALIZE[30236]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/movies/recent/language/%s", language.Iso639_1))},
-				{"LOCALIZE[30144]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_movies_genres"))},
-			},
-		})
-	}
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies_genres", filterListItems(items)))
-}
-
-// MovieCountries ...
-func MovieCountries(ctx *gin.Context) {
-	defer perf.ScopeTimer()()
-
-	items := make(xbmc.ListItems, 0)
-	for _, country := range tmdb.GetCountries(config.Get().Language) {
-		items = append(items, &xbmc.ListItem{
-			Label: country.EnglishName,
-			Path:  URLForXBMC("/movies/popular/country/%s", country.Iso31661),
-			ContextMenu: [][]string{
-				{"LOCALIZE[30236]", fmt.Sprintf("Container.Update(%s)", URLForXBMC("/movies/recent/country/%s", country.Iso31661))},
-				{"LOCALIZE[30144]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/setviewmode/menus_movies_genres"))},
-			},
-		})
-	}
-	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies_genres", filterListItems(items)))
 }
 
 // MovieLibrary ...
@@ -184,51 +109,25 @@ func MovieLibrary(ctx *gin.Context) {
 	}
 
 	movies, err := xbmcHost.VideoLibraryGetElementumMovies()
-	if err != nil || movies == nil || movies.Limits == nil || movies.Limits.Total == 0 {
+	if err != nil || movies == nil {
 		return
 	}
-
-	tmdbMovies := make(tmdb.Movies, config.Get().ResultsPerPage)
-	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
-
-	wg := sync.WaitGroup{}
-	index := -1
-	for i := (page - 1) * config.Get().ResultsPerPage; i < movies.Limits.Total && i < page*config.Get().ResultsPerPage; i++ {
-		if movies == nil || len(movies.Movies) < i {
-			continue
+	var ids []int
+	for _, m := range movies.Movies {
+		if id, err := strconv.Atoi(m.UniqueIDs.Elementum); err == nil {
+			ids = append(ids, id)
 		}
-
-		wg.Add(1)
-		index++
-
-		go func(movie *xbmc.VideoLibraryMovieItem, idx int) {
-			defer wg.Done()
-			if id, err := strconv.Atoi(movie.UniqueIDs.Elementum); err == nil {
-				m := tmdb.GetMovie(id, config.Get().Language)
-				if m != nil {
-					tmdbMovies[idx] = m
-				}
-			}
-		}(movies.Movies[i], index)
 	}
-	wg.Wait()
-
-	renderMovies(ctx, tmdbMovies, page, movies.Limits.Total, false)
+	showMovies(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Movie, int) {
+		return tmdb.MoviesByID(pageIDs(ids, page, perPage), language, opts...), len(ids)
+	})
 }
 
 // MovieElementumLibrary ...
 func MovieElementumLibrary(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	tmdbMovies := tmdb.GetMovies(library.ActiveIDs(library.MovieType), config.Get().Language)
-
-	for i, tmdbMovie := range slices.Backward(tmdbMovies) {
-		if tmdbMovie == nil {
-			tmdbMovies = append(tmdbMovies[:i], tmdbMovies[i+1:]...)
-		}
-	}
-
-	renderMovies(ctx, tmdbMovies, -1, len(tmdbMovies), true)
+	renderMovies(ctx, tmdb.GetMovies(library.ActiveIDs(library.MovieType), config.Get().Language), -1, 0, true)
 }
 
 // TopTraktLists ...
@@ -246,20 +145,12 @@ func TopTraktLists(ctx *gin.Context) {
 		}
 
 		link := URLForXBMC("/movies/trakt/lists/%s/%d", list.List.User.Ids.Slug, list.List.IDs.Trakt)
-		menuItem := []string{"LOCALIZE[30520]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/movie/add"), "name", list.List.Name, "link", link))}
-		if MovieMenu.Contains(link) {
-			menuItem = []string{"LOCALIZE[30521]", fmt.Sprintf("RunPlugin(%s)", URLQuery(URLForXBMC("/menu/movie/remove"), "name", list.List.Name, "link", link))}
-		}
-
-		item := &xbmc.ListItem{
-			Label:     list.List.Name,
-			Path:      link,
-			Thumbnail: config.AddonResource("img", "lists.png"),
-			ContextMenu: [][]string{
-				menuItem,
-			},
-		}
-		items = append(items, item)
+		items = append(items, &xbmc.ListItem{
+			Label:       list.List.Name,
+			Path:        link,
+			Thumbnail:   config.AddonResource("img", "lists.png"),
+			ContextMenu: [][]string{MovieMenu.switchAction("movie", list.List.Name, link)},
+		})
 	}
 	if hasNextPage {
 		items = append(items, nextPageItem(ctx, page))
@@ -391,12 +282,7 @@ func PopularPeople(mediaType string) gin.HandlerFunc {
 			})
 		}
 		if page < totalPages {
-			items = append(items, &xbmc.ListItem{
-				Label:      "LOCALIZE[30415];;" + strconv.Itoa(page+1),
-				Path:       URLForXBMC("/%s/people?page=%d", mediaType, page+1),
-				Thumbnail:  config.AddonResource("img", "nextpage.png"),
-				Properties: &xbmc.ListItemProperties{SpecialSort: "bottom"},
-			})
+			items = append(items, nextPageItem(ctx, page))
 		}
 
 		view := "menus_movies"
@@ -428,14 +314,8 @@ func SearchMovies(ctx *gin.Context) {
 	})
 }
 
-func movieLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, tmdbID string) []*bittorrent.TorrentFile {
-	log.Info("Searching links for:", tmdbID)
-
-	movie := tmdb.GetMovieByID(tmdbID, config.Get().Language)
-	if movie == nil {
-		return nil
-	}
-	log.Infof("Resolved %s to %s", tmdbID, movie.GetTitle())
+func movieLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, movie *tmdb.Movie) []*bittorrent.TorrentFile {
+	log.Infof("Searching links for %s (TMDB %d)", movie.GetTitle(), movie.ID)
 
 	searchers := providers.GetMovieSearchers(xbmcHost, callbackHost)
 	if len(searchers) == 0 {
@@ -446,27 +326,13 @@ func movieLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, tmdbID string) []*
 	return providers.SearchMovie(xbmcHost, searchers, movie)
 }
 
-// MovieRun ...
+// MovieRun plays or downloads a movie. action is play, links, forceplay, forcelinks or download; the settings decide for
+// an empty one.
 func MovieRun(action string, s *bittorrent.Service) gin.HandlerFunc {
-	defer perf.ScopeTimer()()
-
-	return MovieLinks(detectPlayAction(action, movieType), s)
-}
-
-// MovieLinks ...
-func MovieLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
+		defer perf.ScopeTimer()()
+
 		tmdbID := ctx.Params.ByName("tmdbId")
-		external := ctx.Query("external")
-		doresume := ctx.DefaultQuery("doresume", "true")
-		isCustom := len(ctx.Query("custom")) != 0
-		listMode := action != "play" && wantsLinksList(ctx)
-
-		runAction := "/play"
-		if action == "download" {
-			runAction = "/download"
-		}
-
 		movie := tmdb.GetMovieByID(tmdbID, config.Get().Language)
 		if movie == nil {
 			return
@@ -477,124 +343,16 @@ func MovieLinks(action string, s *bittorrent.Service) gin.HandlerFunc {
 			return
 		}
 
-		existingTorrent := s.HasTorrentByID(movie.ID)
-		if existingTorrent != nil && !listMode && (config.Get().SilentStreamStart || existingTorrent.IsPlaying() || confirmResume(ui.For(xbmcHost), existingTorrent.Title())) {
-			rURL := URLQuery(URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"resume", existingTorrent.InfoHash(),
-				"tmdb", tmdbID,
-				"type", "movie")
-			if external != "" {
-				xbmcHost.PlayURL(rURL)
-			} else {
-				playRedirect(ctx, rURL)
-			}
-			return
-		}
-
-		if torrent := providers.InTorrentsMap(context.Background(), ui.For(xbmcHost), tmdbID, tmdbID); torrent != nil && !listMode {
-			rURL := URLQuery(URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"uri", torrent.URI,
-				"tmdb", tmdbID,
-				"type", "movie")
-			if external != "" {
-				xbmcHost.PlayURL(rURL)
-			} else {
-				playRedirect(ctx, rURL)
-			}
-			return
-		}
-
-		var torrents []*bittorrent.TorrentFile
-		var err error
-
-		if torrents, err = providers.GetCachedTorrents(tmdbID); err != nil || len(torrents) == 0 {
-			if !isCustom {
-				torrents = movieLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), tmdbID)
-			} else {
-				if query, _ := ui.For(xbmcHost).Input(context.Background(), ui.Question{Title: "LOCALIZE[30209]", Default: movie.GetTitle()}); len(query) != 0 {
-					torrents = searchLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), query)
-				}
-			}
-
-			providers.SetCachedTorrents(tmdbID, torrents)
-		}
-
-		if listMode {
-			renderLinks(ctx, torrents, URLForXBMC("%s", runAction),
-				"doresume", doresume,
-				"tmdb", tmdbID,
-				"type", "movie")
-			return
-		}
-
-		if len(torrents) == 0 {
-			ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30205]")
-			return
-		}
-
-		choices := make([]string, 0, len(torrents))
-		for _, torrent := range torrents {
-			resolution := ""
-			if torrent.Resolution > 0 {
-				resolution = fmt.Sprintf("[B]%s[/B] ", util.ApplyColor(bittorrent.Resolutions[torrent.Resolution], bittorrent.Colors[torrent.Resolution]))
-			}
-
-			info := make([]string, 0)
-			if torrent.Size != "" {
-				info = append(info, fmt.Sprintf("[B][%s][/B]", torrent.Size))
-			}
-			if torrent.RipType > 0 {
-				info = append(info, bittorrent.Rips[torrent.RipType])
-			}
-			if torrent.VideoCodec > 0 {
-				info = append(info, bittorrent.Codecs[torrent.VideoCodec])
-			}
-			if torrent.AudioCodec > 0 {
-				info = append(info, bittorrent.Codecs[torrent.AudioCodec])
-			}
-			if torrent.Provider != "" {
-				info = append(info, fmt.Sprintf(" - [B]%s[/B]", torrent.Provider))
-			}
-
-			multi := ""
-			if torrent.Multi {
-				multi = multiType
-			}
-
-			label := fmt.Sprintf("%s(%d / %d) %s\n%s\n%s%s",
-				resolution,
-				torrent.Seeds,
-				torrent.Peers,
-				strings.Join(info, " "),
-				torrent.Name,
-				kodiIcon(xbmcHost, torrent.Icon),
-				multi,
-			)
-			choices = append(choices, label)
-		}
-
-		choice := -1
-		if action == "play" {
-			choice = 0
-		} else {
-			choice = selectLink(xbmcHost, movie.GetSearchTitle(), choices)
-		}
-
-		if choice >= 0 {
-			AddToTorrentsMap(tmdbID, torrents[choice])
-
-			rURL := URLQuery(URLForXBMC("%s", runAction),
-				"uri", torrents[choice].URI,
-				"doresume", doresume,
-				"tmdb", tmdbID,
-				"type", "movie")
-			if external != "" {
-				xbmcHost.PlayURL(rURL)
-			} else {
-				playRedirect(ctx, rURL)
-			}
-		}
+		linkSearch{
+			title:    movie.GetSearchTitle(),
+			query:    movie.GetTitle(),
+			id:       tmdbID,
+			cacheKey: tmdbID,
+			existing: s.HasTorrentByID(movie.ID),
+			params:   []string{"tmdb", tmdbID, "type", "movie"},
+			search: func() []*bittorrent.TorrentFile {
+				return movieLinks(xbmcHost, providers.CallbackHost(ctx, xbmcHost), movie)
+			},
+		}.runMedia(ctx, xbmcHost, detectPlayAction(action, movieType))
 	}
 }

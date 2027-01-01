@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/base64"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/elgatito/elementum/bittorrent"
@@ -14,7 +15,8 @@ import (
 	"github.com/goccy/go-json"
 )
 
-var seekCatched = false
+// seekCatched tells that Kodi sought since the playback started
+var seekCatched atomic.Bool
 
 // kodiMediaType returns the library type of an item in a notification of Kodi, -1 for other items.
 func kodiMediaType(itemType string) int {
@@ -82,7 +84,7 @@ func Notification(s *bittorrent.Service) gin.HandlerFunc {
 			p.Params().KodiPosition = request.Position
 
 		case "Player.OnSeek":
-			seekCatched = true
+			seekCatched.Store(true)
 
 			p := s.GetActivePlayer()
 			if p == nil || p.Params().VideoDuration == 0 {
@@ -107,7 +109,7 @@ func Notification(s *bittorrent.Service) gin.HandlerFunc {
 			}
 
 		case "Player.OnPlay":
-			seekCatched = false
+			seekCatched.Store(false)
 
 			// We should stop torrents, waiting for "next" playback
 			go s.StopNextFiles()
@@ -174,7 +176,7 @@ func Notification(s *bittorrent.Service) gin.HandlerFunc {
 						}
 
 						time.Sleep(time.Duration(i*300) * time.Millisecond)
-						if seekCatched {
+						if seekCatched.Load() {
 							log.Infof("OnPlay. Seek completed")
 							return
 						} else if p.Params().VideoDuration <= 0 {

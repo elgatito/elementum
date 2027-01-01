@@ -98,6 +98,11 @@ func AssignTorrent(s *bittorrent.Service) gin.HandlerFunc {
 		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 
 		torrentID := ctx.Params.ByName("torrentId")
+		tmdbID, err := strconv.Atoi(ctx.Params.ByName("tmdbId"))
+		if err != nil || tmdbID <= 0 { // id 0 is for torrents without a movie or episode
+			ctx.String(400, "Wrong TMDB id")
+			return
+		}
 
 		var infoHash string
 		var metadata []byte
@@ -130,16 +135,12 @@ func AssignTorrent(s *bittorrent.Service) gin.HandlerFunc {
 			}
 		}
 
-		tmdbID := ctx.Params.ByName("tmdbId")
-
-		log.Infof("AssignTorrent %s to tmdbID %s", torrentID, tmdbID)
-
-		tmdbInt, _ := strconv.Atoi(tmdbID)
-		s.LinkTorrent(tmdbInt, infoHash, metadata)
+		log.Infof("AssignTorrent %s to tmdbID %d", torrentID, tmdbID)
+		s.LinkTorrent(tmdbID, infoHash, metadata)
 
 		// TODO: if we will pass media type and season/episode number to this func, then we also can
 		// update torrent's DBItem in queue so it will be used in "found in active torrents" dialog in runtime
-		// torrent.DBItem.ID/ShowID/Season/Episode = tmdbInt/...
+		// torrent.DBItem.ID/ShowID/Season/Episode = tmdbID/...
 		// but this will make things uglier and it does not give much value
 
 		ctx.JSON(200, nil)
@@ -198,13 +199,12 @@ func ListTorrents(s *bittorrent.Service) gin.HandlerFunc {
 				translated[statusCode] = status
 			}
 
-			torrentAction := []string{"LOCALIZE[30231]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/pause/%s", t.InfoHash()))}
-			sessionAction := []string{"LOCALIZE[30233]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/pause"))}
-
+			torrentAction := runPlugin("30231", "/torrents/pause/%s", t.InfoHash())
+			sessionAction := runPlugin("30233", "/torrents/pause")
 			if s.IsPaused() {
-				sessionAction = []string{"LOCALIZE[30234]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/resume"))}
+				sessionAction = runPlugin("30234", "/torrents/resume")
 			} else if t.GetPaused() {
-				torrentAction = []string{"LOCALIZE[30235]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/resume/%s", t.InfoHash()))}
+				torrentAction = runPlugin("30235", "/torrents/resume/%s", t.InfoHash())
 			}
 
 			color := "white"
@@ -242,21 +242,21 @@ func ListTorrents(s *bittorrent.Service) gin.HandlerFunc {
 			}
 
 			if !t.IsMemoryStorage() {
-				downloadAllAction := []string{"LOCALIZE[30531]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/downloadall/%s", t.InfoHash()))}
+				downloadAllAction := runPlugin("30531", "/torrents/downloadall/%s", t.InfoHash())
 				if !t.HasAvailableFiles() {
-					downloadAllAction = []string{"LOCALIZE[30532]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/undownloadall/%s", t.InfoHash()))}
+					downloadAllAction = runPlugin("30532", "/torrents/undownloadall/%s", t.InfoHash())
 				}
 
 				item.ContextMenu = append(item.ContextMenu,
-					[]string{"LOCALIZE[30573]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/selectfile/%s", t.InfoHash()))},
-					[]string{"LOCALIZE[30612]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/downloadfile/%s", t.InfoHash()))},
+					runPlugin("30573", "/torrents/selectfile/%s", t.InfoHash()),
+					runPlugin("30612", "/torrents/downloadfile/%s", t.InfoHash()),
 					downloadAllAction,
-					[]string{"LOCALIZE[30308]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/move/%s", t.InfoHash()))},
-					[]string{"LOCALIZE[30714]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/recheck/%s", t.InfoHash()))},
+					runPlugin("30308", "/torrents/move/%s", t.InfoHash()),
+					runPlugin("30714", "/torrents/recheck/%s", t.InfoHash()),
 				)
 			}
 
-			item.ContextMenu = append(item.ContextMenu, []string{"LOCALIZE[30232]", fmt.Sprintf("RunPlugin(%s)", URLForXBMC("/torrents/delete/%s?confirmation=true", t.InfoHash()))})
+			item.ContextMenu = append(item.ContextMenu, runPlugin("30232", "/torrents/delete/%s?confirmation=true", t.InfoHash()))
 
 			item.IsPlayable = true
 			items = append(items, &item)
@@ -433,29 +433,57 @@ func SwitchFileTorrent(s *bittorrent.Service, download bool) gin.HandlerFunc {
 // PauseSession ...
 func PauseSession(s *bittorrent.Service) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		defer perf.ScopeTimer()()
-
-		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
 		s.Pause()
-
-		xbmcHost.Refresh()
-		ctx.String(200, "")
+		torrentsChanged(ctx)
 	}
 }
 
 // ResumeSession ...
 func ResumeSession(s *bittorrent.Service) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
+		s.Resume()
+		torrentsChanged(ctx)
+	}
+}
+
+// torrentsChanged answers after a change, and has Kodi show the list again.
+func torrentsChanged(ctx *gin.Context) {
+	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
+	xbmcHost.Refresh()
+	ctx.String(200, "")
+}
+
+// torrentAction does act with the torrent of the address. verb is for the error.
+func torrentAction(s *bittorrent.Service, verb string, act func(*bittorrent.Torrent)) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
 		defer perf.ScopeTimer()()
 
-		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
+		torrentID := ctx.Params.ByName("torrentId")
+		torrent, err := GetTorrentFromParam(s, torrentID)
+		if err != nil {
+			ctx.Error(fmt.Errorf("Unable to %s torrent with index %s", verb, torrentID))
+			return
+		}
 
-		s.Resume()
-
-		xbmcHost.Refresh()
-		ctx.String(200, "")
+		act(torrent)
+		torrentsChanged(ctx)
 	}
+}
+
+// formTorrent returns the address of the torrent in a form: of the file, which is saved first, else the link.
+func formTorrent(ctx *gin.Context) string {
+	file, header, err := ctx.Request.FormFile("file")
+	if err != nil {
+		return ctx.Request.FormValue("uri")
+	}
+	defer file.Close()
+
+	path, err := saveTorrentFile(file, header)
+	if err != nil {
+		torrentsLog.Errorf("Can't take the torrent file: %s", err)
+		return ctx.Request.FormValue("uri")
+	}
+	return path
 }
 
 // AddTorrent adds a torrent and selects what to download. With external=1, when there are several files to
@@ -466,16 +494,8 @@ func AddTorrent(s *bittorrent.Service) gin.HandlerFunc {
 
 		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 
-		uri := ctx.Request.FormValue("uri")
-		file, header, fileError := ctx.Request.FormFile("file")
+		uri := formTorrent(ctx)
 		allFiles := ctx.Request.FormValue("all")
-
-		if file != nil && header != nil && fileError == nil {
-			t, err := saveTorrentFile(file, header)
-			if err == nil && t != "" {
-				uri = t
-			}
-		}
 
 		if uri == "" {
 			torrentsLog.Errorf("Torrent file/magnet url is empty")
@@ -518,6 +538,7 @@ func AddTorrent(s *bittorrent.Service) gin.HandlerFunc {
 			torrentsLog.Infof("Selecting all files for download")
 			t.DownloadAllFiles()
 			t.SaveDBFiles()
+			t.Resume() // one that was here can be paused, also by a seeding limit
 		} else if choices, _, err := t.GetCandidateFiles(nil); ctx.Request.FormValue("external") != "" && (err != nil || len(choices) > 1) {
 			// Files already downloading stay selected if nothing is chosen
 			for _, f := range t.DownloadingFiles() {
@@ -533,6 +554,7 @@ func AddTorrent(s *bittorrent.Service) gin.HandlerFunc {
 			if err == nil && file != nil {
 				t.DownloadFile(file)
 				t.SaveDBFiles()
+				t.Resume()
 			} else {
 				torrentsLog.Errorf("File was not selected")
 			}
@@ -545,90 +567,28 @@ func AddTorrent(s *bittorrent.Service) gin.HandlerFunc {
 
 // ResumeTorrent ...
 func ResumeTorrent(s *bittorrent.Service) gin.HandlerFunc {
-	return func(ctx *gin.Context) {
-		defer perf.ScopeTimer()()
-
-		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
-		torrentID := ctx.Params.ByName("torrentId")
-		torrent, err := GetTorrentFromParam(s, torrentID)
-		if err != nil {
-			ctx.Error(fmt.Errorf("Unable to resume torrent with index %s", torrentID))
-			return
-		}
-
-		torrent.Resume()
-
-		xbmcHost.Refresh()
-		ctx.String(200, "")
-	}
+	return torrentAction(s, "resume", (*bittorrent.Torrent).Resume)
 }
 
 // MoveTorrent ...
 func MoveTorrent(s *bittorrent.Service) gin.HandlerFunc {
-	return func(ctx *gin.Context) {
-		defer perf.ScopeTimer()()
-
-		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
-		torrentID := ctx.Params.ByName("torrentId")
-		torrent, err := GetTorrentFromParam(s, torrentID)
-		if err != nil {
-			ctx.Error(fmt.Errorf("Unable to move torrent with index %s", torrentID))
-			return
-		}
-
-		torrentsLog.Infof("Marking %s to be moved...", torrent.Name())
+	return torrentAction(s, "move", func(t *bittorrent.Torrent) {
+		torrentsLog.Infof("Marking %s to be moved...", t.Name())
 		if !config.Get().CompletedMove {
 			torrentsLog.Warning("Moving finished downloads is disabled in the settings, the torrent waits until it is enabled")
 		}
-		torrent.IsMarkedToMove.Store(true)
-
-		xbmcHost.Refresh()
-		ctx.String(200, "")
-	}
+		t.IsMarkedToMove.Store(true)
+	})
 }
 
 // PauseTorrent ...
 func PauseTorrent(s *bittorrent.Service) gin.HandlerFunc {
-	return func(ctx *gin.Context) {
-		defer perf.ScopeTimer()()
-
-		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
-		torrentID := ctx.Params.ByName("torrentId")
-		torrent, err := GetTorrentFromParam(s, torrentID)
-		if err != nil {
-			ctx.Error(fmt.Errorf("Unable to pause torrent with index %s", torrentID))
-			return
-		}
-
-		torrent.Pause()
-
-		xbmcHost.Refresh()
-		ctx.String(200, "")
-	}
+	return torrentAction(s, "pause", (*bittorrent.Torrent).Pause)
 }
 
 // RecheckTorrent re-checks torrent's data
 func RecheckTorrent(s *bittorrent.Service) gin.HandlerFunc {
-	return func(ctx *gin.Context) {
-		defer perf.ScopeTimer()()
-
-		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
-		torrentID := ctx.Params.ByName("torrentId")
-		torrent, err := GetTorrentFromParam(s, torrentID)
-		if err != nil {
-			ctx.Error(fmt.Errorf("Unable to re-check torrent with index %s", torrentID))
-			return
-		}
-
-		torrent.ForceRecheck()
-
-		xbmcHost.Refresh()
-		ctx.String(200, "")
-	}
+	return torrentAction(s, "re-check", (*bittorrent.Torrent).ForceRecheck)
 }
 
 // RemoveTorrent ...
@@ -660,46 +620,18 @@ func RemoveTorrent(s *bittorrent.Service) gin.HandlerFunc {
 
 // DownloadAllTorrent ...
 func DownloadAllTorrent(s *bittorrent.Service) gin.HandlerFunc {
-	return func(ctx *gin.Context) {
-		defer perf.ScopeTimer()()
-
-		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
-		torrentID := ctx.Params.ByName("torrentId")
-		torrent, err := GetTorrentFromParam(s, torrentID)
-		if err != nil {
-			ctx.Error(fmt.Errorf("Unable to download all files for torrent with index %s", torrentID))
-			return
-		}
-
-		torrent.DownloadAllFiles()
-		torrent.SaveDBFiles()
-
-		xbmcHost.Refresh()
-		ctx.String(200, "")
-	}
+	return torrentAction(s, "download all files of", func(t *bittorrent.Torrent) {
+		t.DownloadAllFiles()
+		t.SaveDBFiles()
+	})
 }
 
 // UnDownloadAllTorrent ...
 func UnDownloadAllTorrent(s *bittorrent.Service) gin.HandlerFunc {
-	return func(ctx *gin.Context) {
-		defer perf.ScopeTimer()()
-
-		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-
-		torrentID := ctx.Params.ByName("torrentId")
-		torrent, err := GetTorrentFromParam(s, torrentID)
-		if err != nil {
-			ctx.Error(fmt.Errorf("Unable to undownload all files for torrent with index %s", torrentID))
-			return
-		}
-
-		torrent.UnDownloadAllFiles()
-		torrent.SaveDBFiles()
-
-		xbmcHost.Refresh()
-		ctx.String(200, "")
-	}
+	return torrentAction(s, "stop all files of", func(t *bittorrent.Torrent) {
+		t.UnDownloadAllFiles()
+		t.SaveDBFiles()
+	})
 }
 
 // SelectFileTorrent ...

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tmdb"
@@ -27,7 +28,7 @@ func ProviderGetMovie(ctx *gin.Context) {
 
 	tmdbID := ctx.Params.ByName("tmdbId")
 	provider := ctx.Params.ByName("provider")
-	log.Infof("Searching links for:", tmdbID)
+	log.Infof("Searching links for: %s", tmdbID)
 	movie := tmdb.GetMovieByID(tmdbID, config.Get().Language)
 	if movie == nil {
 		ctx.Error(fmt.Errorf("Unable to get movie %s", tmdbID))
@@ -37,20 +38,7 @@ func ProviderGetMovie(ctx *gin.Context) {
 
 	searcher := providers.NewAddonSearcher(xbmcHost, providers.CallbackHost(ctx, xbmcHost), provider)
 	torrents := searcher.SearchMovieLinks(movie)
-	if ctx.Query("resolve") == "true" {
-		for _, torrent := range torrents {
-			torrent.Resolve()
-		}
-	}
-	data, err := json.MarshalIndent(providerDebugResponse{
-		Payload: searcher.GetMovieSearchObject(movie),
-		Results: torrents,
-	}, "", "    ")
-	if err != nil {
-		xbmcHost.AddonFailure(provider)
-		ctx.Error(err)
-	}
-	ctx.Data(200, "application/json", data)
+	answerProvider(ctx, xbmcHost, provider, searcher.GetMovieSearchObject(movie), torrents)
 }
 
 // ProviderGetEpisode ...
@@ -65,7 +53,7 @@ func ProviderGetEpisode(ctx *gin.Context) {
 	seasonNumber, _ := strconv.Atoi(ctx.Params.ByName("season"))
 	episodeNumber, _ := strconv.Atoi(ctx.Params.ByName("episode"))
 
-	log.Infof("Searching links for TMDB Id:", showID)
+	log.Infof("Searching links for TMDB Id: %d", showID)
 
 	show := tmdb.GetShow(showID, config.Get().Language)
 	if show == nil {
@@ -88,18 +76,21 @@ func ProviderGetEpisode(ctx *gin.Context) {
 
 	searcher := providers.NewAddonSearcher(xbmcHost, providers.CallbackHost(ctx, xbmcHost), provider)
 	torrents := searcher.SearchEpisodeLinks(show, season, episode)
+	answerProvider(ctx, xbmcHost, provider, searcher.GetEpisodeSearchObject(show, season, episode), torrents)
+}
+
+// answerProvider shows what the provider was asked and what it found.
+func answerProvider(ctx *gin.Context, xbmcHost *xbmc.XBMCHost, provider string, payload any, torrents []*bittorrent.TorrentFile) {
 	if ctx.Query("resolve") == "true" {
 		for _, torrent := range torrents {
 			torrent.Resolve()
 		}
 	}
-	data, err := json.MarshalIndent(providerDebugResponse{
-		Payload: searcher.GetEpisodeSearchObject(show, season, episode),
-		Results: torrents,
-	}, "", "    ")
+	data, err := json.MarshalIndent(providerDebugResponse{Payload: payload, Results: torrents}, "", "    ")
 	if err != nil {
 		xbmcHost.AddonFailure(provider)
 		ctx.Error(err)
+		return
 	}
 	ctx.Data(200, "application/json", data)
 }
