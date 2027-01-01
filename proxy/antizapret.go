@@ -301,6 +301,18 @@ func loadConfig() (*AntizapretConfig, error) {
 	return _config, nil
 }
 
+// parsePatterns reads a part of the PAC file like `'!:': 'info', ':': 'le', 'AA': '!'`.
+func parsePatterns(s string) (patterns []PatternEntry) {
+	for _, entry := range strings.Split(s, ", ") {
+		if key, value, ok := strings.Cut(entry, ": "); ok {
+			patterns = append(patterns, PatternEntry{Key: strings.Trim(key, `'"`), Value: strings.Trim(value, `'"`)})
+		} else {
+			log.Warningf("Failed to parse pattern entry: %s", entry)
+		}
+	}
+	return
+}
+
 // fetchConfig gets the PAC file and reads the list from it.
 func fetchConfig() (*AntizapretConfig, error) {
 	// Fetch Antizapret PAC file
@@ -309,39 +321,29 @@ func fetchConfig() (*AntizapretConfig, error) {
 
 	req, err := http.NewRequest("GET", PAC_URL, nil)
 	if err != nil {
-		error_message := fmt.Sprintf("Failed to create HTTP request: %v", err)
-		log.Error(error_message)
-		return nil, errors.New(error_message)
+		return nil, fmt.Errorf("Failed to create HTTP request: %w", err)
 	}
 	req.Header.Set("User-Agent", USER_AGENT)
 	req.Header.Set("Origin", PAC_URL)
 	req.Header.Set("Referer", PAC_URL)
 
 	client := &http.Client{
-		Timeout: 30 * time.Second, // Add a timeout
-		Transport: &http.Transport{
-			DisableCompression: false,
-		},
+		Timeout:   30 * time.Second,
+		Transport: &http.Transport{DisableKeepAlives: true}, // it is used once
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		error_message := fmt.Sprintf("Fetching Antizapret PAC file failed: %v", err)
-		log.Error(error_message)
-		return nil, errors.New(error_message)
+		return nil, fmt.Errorf("Fetching Antizapret PAC file failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		error_message := fmt.Sprintf("Fetching Antizapret PAC file failed with status code: %d", resp.StatusCode)
-		log.Error(error_message)
-		return nil, errors.New(error_message)
+		return nil, fmt.Errorf("Fetching Antizapret PAC file failed with status code: %d", resp.StatusCode)
 	}
 
-	dataBytes, err := io.ReadAll(resp.Body)
+	dataBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20)) // it has a few megabytes
 	if err != nil {
-		error_message := fmt.Sprintf("Failed to read response body: %v", err)
-		log.Error(error_message)
-		return nil, errors.New(error_message)
+		return nil, fmt.Errorf("Failed to read response body: %w", err)
 	}
 	data := string(dataBytes)
 
@@ -478,33 +480,10 @@ func fetchConfig() (*AntizapretConfig, error) {
 	}
 
 	// Parse patterns_domains_lzp (first match)
-	patternsDomainsLzpContent := patternsMatches[0][1]
-	// Example: `'!:': 'info', ':': 'le', 'AA': '!'`
-	patternEntries := strings.Split(patternsDomainsLzpContent, ", ")
-	for _, entry := range patternEntries {
-		parts := strings.SplitN(entry, ": ", 2)
-		if len(parts) == 2 {
-			key := strings.Trim(parts[0], `'"`)
-			value := strings.Trim(parts[1], `'"`)
-			patternsDomainsLZP = append(patternsDomainsLZP, PatternEntry{Key: key, Value: value})
-		} else {
-			log.Warningf("Warning: Failed to parse pattern entry: %s\n", entry)
-		}
-	}
+	patternsDomainsLZP = parsePatterns(patternsMatches[0][1])
 
 	// Parse patterns_mask_lzp (second match)
-	patternsMaskLzpContent := patternsMatches[1][1]
-	patternEntries = strings.Split(patternsMaskLzpContent, ", ")
-	for _, entry := range patternEntries {
-		parts := strings.SplitN(entry, ": ", 2)
-		if len(parts) == 2 {
-			key := strings.Trim(parts[0], `'"`)
-			value := strings.Trim(parts[1], `'"`)
-			patternsMaskLZP = append(patternsMaskLZP, PatternEntry{Key: key, Value: value})
-		} else {
-			log.Warningf("Warning: Failed to parse pattern entry: %s\n", entry)
-		}
-	}
+	patternsMaskLZP = parsePatterns(patternsMatches[1][1])
 
 	// extract threePartSuffixesPattern
 	threePartSuffixesPatternMatch := reThreePartSuffixesPattern.FindStringSubmatch(data)

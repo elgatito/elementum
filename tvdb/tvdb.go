@@ -138,7 +138,7 @@ func getShow(tvdbID int, language string) (*Show, error) {
 		return nil, fmt.Errorf("TVDB answered %s for show %d", resp.Status, tvdbID)
 	}
 
-	b, err := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		return nil, err
 	}

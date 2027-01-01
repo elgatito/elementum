@@ -27,7 +27,6 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/gin-gonic/gin"
 	natpmp "github.com/jackpal/go-nat-pmp"
-	"github.com/radovskyb/watcher"
 	"github.com/shirou/gopsutil/v4/mem"
 	"github.com/zeebo/bencode"
 
@@ -98,12 +97,10 @@ type Service struct {
 	// paused is set by Pause: asking libtorrent waits for its thread, and lists need it for each torrent
 	paused atomic.Bool
 
-	UserAgent   string
-	PeerID      string
-	ListenIP    string
-	ListenIPv6  string
-	ListenPort  int
-	DisableIPv6 bool
+	UserAgent  string
+	PeerID     string
+	ListenIP   string
+	ListenIPv6 string
 
 	dialogProgressBG ui.ProgressHandle
 
@@ -1797,15 +1794,6 @@ func (s *Service) SetBufferingLimits() {
 	}
 }
 
-// GetSeedTime ...
-func (s *Service) GetSeedTime() int64 {
-	if s.config.DisableUpload {
-		return 0
-	}
-
-	return int64(s.config.SeedTimeLimit)
-}
-
 // GetBufferSize ...
 func (s *Service) GetBufferSize() int64 {
 	if s.config.BufferSize < s.config.EndBufferSize {
@@ -1817,11 +1805,6 @@ func (s *Service) GetBufferSize() int64 {
 // GetMemorySize ...
 func (s *Service) GetMemorySize() int64 {
 	return int64(config.Get().MemorySize)
-}
-
-// GetStorageType ...
-func (s *Service) GetStorageType() int {
-	return s.config.DownloadStorage
 }
 
 // ClientInfo ...
@@ -1971,14 +1954,6 @@ func (s *Service) GetTorrents() []*Torrent {
 // TorrentsLoaded reports whether the saved torrents are in the session, which takes a while after the start.
 func (s *Service) TorrentsLoaded() bool { return s.torrentsLoaded.Load() }
 
-// GetListenIP returns calculated IP for TCP/TCP6
-func (s *Service) GetListenIP(network string) string {
-	if strings.Contains(network, "6") {
-		return s.ListenIPv6
-	}
-	return s.ListenIP
-}
-
 // GetMemoryStats returns total and free memory sizes for this OS
 func (s *Service) GetMemoryStats() (int64, int64) {
 	if v, err := mem.VirtualMemory(); v != nil && err == nil {
@@ -1993,38 +1968,32 @@ func (s *Service) IsMemoryStorage() bool {
 	return s.config.DownloadStorage == config.StorageMemory
 }
 
-// watchConfig watches for libtorrent.config changes to reapply libtorrent settings
+// watchConfig applies the settings of libtorrent.config again when it changes, or is made.
 func (s *Service) watchConfig() {
-	w := watcher.New()
-
-	go func() {
-		closing := s.Closer.C()
-
-		for {
-			select {
-			case event := <-w.Event:
-				log.Infof("Watcher notify: %v", event)
-				s.configure()
-				s.applyCustomSettings()
-				go s.updateInterfaces(true)
-			case err := <-w.Error:
-				log.Errorf("Watcher error: %s", err)
-			case <-w.Closed:
-				return
-			case <-closing:
-				w.Close()
-				return
-			}
+	path := filepath.Join(config.Get().ProfilePath, "libtorrent.config")
+	changed := func() (at time.Time) {
+		if info, err := os.Stat(path); err == nil {
+			at = info.ModTime()
 		}
-	}()
-
-	filePath := filepath.Join(config.Get().ProfilePath, "libtorrent.config")
-	if err := w.Add(filePath); err != nil {
-		log.Errorf("Watcher error. Could not add file to watch: %s", err)
+		return
 	}
+	closing := s.Closer.C()
+	ticker := time.NewTicker(config.SettingsPollInterval)
+	defer ticker.Stop()
 
-	if err := w.Start(time.Millisecond * 500); err != nil {
-		log.Errorf("Error watching files: %s", err)
+	for last := changed(); ; {
+		select {
+		case <-closing:
+			return
+		case <-ticker.C:
+		}
+		if at := changed(); !at.Equal(last) {
+			last = at
+			log.Infof("Applying the changes of %s", path)
+			s.configure()
+			s.applyCustomSettings()
+			go s.updateInterfaces(true)
+		}
 	}
 }
 

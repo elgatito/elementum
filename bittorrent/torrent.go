@@ -23,8 +23,7 @@ import (
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/anacrolix/sync"
 	"github.com/dustin/go-humanize"
-	"github.com/fatih/color"
-	"github.com/valyala/bytebufferpool"
+	"github.com/op/go-logging"
 	"github.com/zeebo/bencode"
 
 	"github.com/elgatito/elementum/config"
@@ -270,27 +269,14 @@ func (t *Torrent) bufferTickerEvent() {
 		t.muBuffer.Lock()
 		defer t.muBuffer.Unlock()
 
-		piecesStatus := bytebufferpool.Get()
-		defer bytebufferpool.Put(piecesStatus)
-
-		piecesStatus.WriteString("[")
-		piecesKeys := slices.Sorted(maps.Keys(t.BufferPiecesProgress))
-
-		for _, k := range piecesKeys {
-			if piecesStatus.Len() > 1 {
-				piecesStatus.WriteString(", ")
-			}
-
-			piecesStatus.WriteString(fmt.Sprintf("%d:%d", k, int(t.BufferPiecesProgress[k]*100)))
-		}
-
-		if piecesStatus.Len() > 1 {
-			piecesStatus.WriteString("]")
+		var pieces []string
+		for _, k := range slices.Sorted(maps.Keys(t.BufferPiecesProgress)) {
+			pieces = append(pieces, fmt.Sprintf("%d:%d", k, int(t.BufferPiecesProgress[k]*100)))
 		}
 
 		seeds, seedsTotal, peers, peersTotal := t.GetConnections()
 		downSpeed, upSpeed := t.GetHumanizedSpeeds()
-		log.Infof("Buffer. Pr: %d%%, Sp: %s / %s, Con: %d/%d + %d/%d, Pi: %s", int(thisProgress), downSpeed, upSpeed, seeds, seedsTotal, peers, peersTotal, piecesStatus.String())
+		log.Infof("Buffer. Pr: %d%%, Sp: %s / %s, Con: %d/%d + %d/%d, Pi: [%s]", int(thisProgress), downSpeed, upSpeed, seeds, seedsTotal, peers, peersTotal, strings.Join(pieces, ", "))
 
 		if thisProgress > t.BufferProgress {
 			t.BufferProgress = thisProgress
@@ -683,17 +669,6 @@ func pieceDeadline(piece, i int, waited time.Duration) int {
 	return (i-piece)*100 - int(waited.Milliseconds())
 }
 
-// ClearDeadlines ...
-func (t *Torrent) ClearDeadlines() {
-	t.muAwaitingPieces.Lock()
-	t.awaitingPieces.Clear()
-	t.muAwaitingPieces.Unlock()
-
-	t.withHandle(func(th lt.TorrentHandle) {
-		th.ClearPieceDeadlines()
-	})
-}
-
 // PrioritizePieces ...
 func (t *Torrent) PrioritizePieces() {
 	// The ticker and every seek call it, and the last call must win
@@ -709,9 +684,12 @@ func (t *Torrent) PrioritizePieces() {
 
 	defer perf.ScopeTimer()()
 
-	downSpeed, upSpeed := t.GetHumanizedSpeeds()
-	seeds, seedsTotal, peers, peersTotal := t.GetConnections()
-	log.Debugf("Prioritizing pieces: %v%% / %s / %s, Con: %d/%d + %d/%d", int(t.GetProgress()), downSpeed, upSpeed, seeds, seedsTotal, peers, peersTotal)
+	isDebug := log.IsEnabledFor(logging.DEBUG) // it runs every second and on each seek
+	if isDebug {
+		downSpeed, upSpeed := t.GetHumanizedSpeeds()
+		seeds, seedsTotal, peers, peersTotal := t.GetConnections()
+		log.Debugf("Prioritizing pieces: %v%% / %s / %s, Con: %d/%d + %d/%d", int(t.GetProgress()), downSpeed, upSpeed, seeds, seedsTotal, peers, peersTotal)
+	}
 
 	t.muReaders.Lock()
 
@@ -782,41 +760,16 @@ func (t *Torrent) PrioritizePieces() {
 	// Update progress for piece completion
 	t.piecesProgress(readerProgress)
 
-	piecesStatus := bytebufferpool.Get()
-	defer bytebufferpool.Put(piecesStatus)
-
-	piecesStatus.WriteString("[")
 	piecesKeys := []int{}
 	for k, p := range readerPieces {
 		if p > 0 {
 			piecesKeys = append(piecesKeys, k)
 		}
 	}
-
-	for i, k := range piecesKeys {
-		// Should print only prioritized pieces
-		if readerPieces[k] > 1 {
-			progress := int(readerProgress[k] * 100)
-			comma := ""
-			if i > 1 && piecesKeys[i] > piecesKeys[i-1]+1 {
-				piecesStatus.WriteString("]\n[")
-			} else if piecesStatus.Len() > 1 {
-				comma = ", "
-			}
-
-			if progress >= 100 {
-				piecesStatus.WriteString(color.GreenString("%s%d:%d:%d", comma, k, readerPieces[k], progress))
-			} else if progress > 0 {
-				piecesStatus.WriteString(color.YellowString("%s%d:%d:%d", comma, k, readerPieces[k], progress))
-			} else {
-				piecesStatus.WriteString(color.RedString("%s%d:%d:%d", comma, k, readerPieces[k], progress))
-			}
+	if isDebug {
+		if status := prioritiesText(readerPieces, readerProgress); status != "" {
+			log.Debugf("Priorities: %s", status)
 		}
-	}
-
-	if piecesStatus.Len() > 1 {
-		piecesStatus.WriteString("]")
-		log.Debugf("Priorities: %s", piecesStatus.String())
 	}
 
 	if t.Closer.IsSet() {
@@ -861,6 +814,28 @@ func (t *Torrent) PrioritizePieces() {
 		th.PrioritizePieces(piecesPriorities)
 		t.lastPriorities = readerPieces
 	})
+}
+
+// prioritiesText tells the piece, priority and progress of each piece above the lowest priority, a line for each range.
+func prioritiesText(priorities []int, progress map[int]float64) string {
+	var lines []string
+	last := -1
+	for piece, priority := range priorities {
+		if priority <= 1 {
+			continue
+		}
+		text := fmt.Sprintf("%d:%d:%d", piece, priority, int(progress[piece]*100))
+		if len(lines) > 0 && piece == last+1 {
+			lines[len(lines)-1] += ", " + text
+		} else {
+			lines = append(lines, text)
+		}
+		last = piece
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "[" + strings.Join(lines, "]\n[") + "]"
 }
 
 // GetAddedTime ...
@@ -1016,32 +991,28 @@ func (t *Torrent) GetRealProgress() float64 {
 
 // DownloadFiles sets priority 1 to list of files
 func (t *Torrent) DownloadFiles(files []*File) {
-	t.withHandle(func(th lt.TorrentHandle) {
-		filePriorities := th.GetFilePriorities()
-		defer lt.DeleteStdVectorDownloadPriority(filePriorities)
-
-		for _, f := range files {
-			log.Debugf("Choosing file for download: %s", f.Path)
-
-			f.Selected = true
-			filePriorities.Set(f.Index, 1)
-		}
-
-		th.PrioritizeFiles(filePriorities)
-	})
+	t.selectFiles(files, true)
 }
 
 // UndownloadFiles sets priority 0 to list of files
 func (t *Torrent) UndownloadFiles(files []*File) {
+	t.selectFiles(files, false)
+}
+
+func (t *Torrent) selectFiles(files []*File, selected bool) {
+	priority := 0
+	if selected {
+		priority = 1
+	}
 	t.withHandle(func(th lt.TorrentHandle) {
 		filePriorities := th.GetFilePriorities()
 		defer lt.DeleteStdVectorDownloadPriority(filePriorities)
 
 		for _, f := range files {
-			log.Debugf("UnChoosing file for download: %s", f.Path)
+			log.Debugf("Download of the file %s: %v", f.Path, selected)
 
-			f.Selected = false
-			filePriorities.Set(f.Index, 0)
+			f.Selected = selected
+			filePriorities.Set(f.Index, priority)
 		}
 
 		th.PrioritizeFiles(filePriorities)
@@ -1276,7 +1247,7 @@ func (t *Torrent) Drop(removeFiles, removeData bool) {
 		if t.IsMemoryStorage() {
 			defer util.FreeMemoryGC()
 		}
-		// Runs after the deferred removal of files below
+		// Runs after the removal of files below
 		defer func() {
 			t.Service.dropping.CompareAndDelete(t.InfoHash(), t)
 			t.dropped.Set()
@@ -1311,49 +1282,37 @@ func (t *Torrent) Drop(removeFiles, removeData bool) {
 			if len(torrentFile) > 0 && strings.HasPrefix(torrentFile, config.Get().TemporaryPath) {
 				// Skip a file re-written after drop started (e.g. /history replay for Up Next), it belongs to the new playback
 				if i, err := os.Stat(torrentFile); err == nil && !i.IsDir() && i.ModTime().Before(dropStarted) {
-					log.Infof("Deleting torrent file at %s", torrentFile)
-					defer os.Remove(torrentFile)
+					removeFile("torrent", torrentFile)
 				}
 			}
 
 			// Delete InfoHash torrent file
 			infoHash := t.InfoHash()
-			savedFilePath := filepath.Join(config.Get().TorrentsPath, fmt.Sprintf("%s.torrent", infoHash))
-			if _, err := os.Stat(savedFilePath); err == nil {
-				log.Infof("Deleting saved torrent file at %s", savedFilePath)
-				defer os.Remove(savedFilePath)
-			}
+			removeFile("saved torrent", filepath.Join(config.Get().TorrentsPath, infoHash+".torrent"))
 		}
 
 		// Keep .fastresume and .parts while data stays on disk, so the torrent can be resumed later without re-hashing
 		if removeData || t.IsMemoryStorage() {
-			// Removing .fastresume file
-			if _, err := os.Stat(t.fastResumeFile); err == nil {
-				log.Infof("Deleting fast resume data at %s", t.fastResumeFile)
-				defer os.Remove(t.fastResumeFile)
-			}
-
-			// Removing .parts file
-			if _, err := os.Stat(t.partsFile); err == nil {
-				log.Infof("Deleting parts file at %s", t.partsFile)
-				defer os.Remove(t.partsFile)
-			}
+			removeFile("fast resume", t.fastResumeFile)
+			removeFile("parts", t.partsFile)
 		}
 
 		if removeFiles || t.IsMemoryStorage() {
-			// Removing .memory/.file file
-			if _, err := os.Stat(t.memoryStorageFile); err == nil {
-				log.Infof("Deleting storage type file at %s", t.memoryStorageFile)
-				defer os.Remove(t.memoryStorageFile)
-			}
-			if _, err := os.Stat(t.fileStorageFile); err == nil {
-				log.Infof("Deleting storage type file at %s", t.fileStorageFile)
-				defer os.Remove(t.fileStorageFile)
-			}
+			removeFile("storage type", t.memoryStorageFile)
+			removeFile("storage type", t.fileStorageFile)
 		}
 
 		log.Infof("Removed %s from database", t.Name())
 	}()
+}
+
+// removeFile deletes a file of a torrent, if it is there.
+func removeFile(kind, path string) {
+	if err := os.Remove(path); err == nil {
+		log.Infof("Deleted the %s file at %s", kind, path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		log.Warningf("Could not delete the %s file: %s", kind, err)
+	}
 }
 
 // Pause ...
@@ -2499,8 +2458,7 @@ func (t *Torrent) TorrentInfo(xbmcHost *xbmc.XBMCHost, w io.Writer, showTrackers
 			}
 		})
 
-		piecesStatus := bytebufferpool.Get()
-		piecesStatus.Reset()
+		var piecesStatus strings.Builder
 		piecesStatus.WriteString("        ")
 		for i := 0; i < t.pieceCount; i++ {
 			if st.Pieces.GetBit(i) {
@@ -2517,7 +2475,6 @@ func (t *Torrent) TorrentInfo(xbmcHost *xbmc.XBMCHost, w io.Writer, showTrackers
 		}
 		fmt.Fprint(w, "    Pieces:\n")
 		fmt.Fprint(w, piecesStatus.String())
-		bytebufferpool.Put(piecesStatus)
 		fmt.Fprint(w, "\n")
 	}
 }
