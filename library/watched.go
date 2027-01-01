@@ -114,7 +114,7 @@ func isAired(e *tmdb.Episode) bool {
 func KodiWatchedSetter(item tracker.Item) func(h *xbmc.XBMCHost, playcount int) {
 	if item.Type == tracker.MovieType {
 		if m, err := uid.GetMovieByTMDB(item.IDs.TMDB); err == nil && m != nil {
-			return func(h *xbmc.XBMCHost, pc int) { h.SetMovieWatched(m.ID, pc, 0, 0) }
+			return func(h *xbmc.XBMCHost, pc int) { h.SetMovieDetails(m.ID, xbmc.Watched(pc, time.Now())) }
 		}
 		return nil
 	}
@@ -146,7 +146,7 @@ func KodiWatchedSetter(item tracker.Item) func(h *xbmc.XBMCHost, playcount int) 
 					}
 				}
 			}
-			h.SetEpisodeWatched(e.ID, pc, 0, 0)
+			h.SetEpisodeDetails(e.ID, xbmc.Watched(pc, time.Now()))
 		}
 	}
 }

@@ -24,8 +24,8 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/goccy/go-json"
 	"github.com/op/go-logging"
-	"github.com/pbnjay/memory"
 	"github.com/sanity-io/litter"
+	"github.com/shirou/gopsutil/v4/mem"
 	"github.com/spf13/cast"
 	"gopkg.in/yaml.v3"
 )
@@ -260,7 +260,6 @@ type Configuration struct {
 
 	UpdateFrequency                int
 	UpdateDelay                    int
-	UpdateAutoScan                 bool
 	PlayResumeAction               int
 	PlayResumeBack                 int
 	TMDBApiKey                     string
@@ -983,21 +982,24 @@ func Reload() (ret *Configuration, err error) {
 			if newConfig.AutoMemorySizeStrategy == 0 {
 				newConfig.MemorySize = defaultAutoMemorySize
 			} else {
-				totalMemory := memory.TotalMemory()
+				var totalMemory uint64
+				if m, err := mem.VirtualMemory(); err == nil {
+					totalMemory = m.Total
+				}
 
 				pct := uint64(8)
 				if newConfig.AutoMemorySizeStrategy == 2 {
 					pct = 15
 				}
 
-				mem := totalMemory / 100 * pct
-				if mem > 0 {
-					newConfig.MemorySize = int(mem)
+				size := totalMemory / 100 * pct
+				if size > 0 {
+					newConfig.MemorySize = int(size)
 				}
 				log.Debugf("Total system memory: %s\n", humanize.Bytes(totalMemory))
 				log.Debugf("Automatically selected memory size: %s\n", humanize.Bytes(uint64(newConfig.MemorySize)))
 				if newConfig.MemorySize > maxMemorySize {
-					log.Debugf("Selected memory size (%s) is bigger than maximum for auto-select (%s), so we decrease memory size to maximum allowed: %s", humanize.Bytes(uint64(mem)), humanize.Bytes(uint64(maxMemorySize)), humanize.Bytes(uint64(maxMemorySize)))
+					log.Debugf("Selected memory size (%s) is bigger than maximum for auto-select (%s), so we decrease memory size to maximum allowed: %s", humanize.Bytes(size), humanize.Bytes(uint64(maxMemorySize)), humanize.Bytes(uint64(maxMemorySize)))
 					newConfig.MemorySize = maxMemorySize
 				}
 			}
@@ -1279,54 +1281,23 @@ func trackerProvider(settings *XbmcSettings) string {
 	return "none"
 }
 
-func (s *XbmcSettings) ToString(key string) (ret string) {
-	if _, ok := (*s)[key]; !ok {
+func (s *XbmcSettings) ToString(key string) string { return castSetting(s, key, cast.ToStringE) }
+
+func (s *XbmcSettings) ToInt(key string) int { return castSetting(s, key, cast.ToIntE) }
+
+func (s *XbmcSettings) ToInt64(key string) int64 { return castSetting(s, key, cast.ToInt64E) }
+
+func (s *XbmcSettings) ToBool(key string) bool { return castSetting(s, key, cast.ToBoolE) }
+
+func castSetting[T any](s *XbmcSettings, key string, to func(any) (T, error)) (ret T) {
+	value, ok := (*s)[key]
+	if !ok {
 		log.Errorf("Setting '%s' not found!", key)
-		return ""
+		return
 	}
-
-	var err error
-	if ret, err = cast.ToStringE((*s)[key]); err != nil {
-		log.Errorf("Error casting property '%s' with value '%s' to 'string': %s", key, (*s)[key], err)
-	}
-	return
-}
-
-func (s *XbmcSettings) ToInt(key string) (ret int) {
-	if _, ok := (*s)[key]; !ok {
-		log.Errorf("Setting '%s' not found!", key)
-		return 0
-	}
-
-	var err error
-	if ret, err = cast.ToIntE((*s)[key]); err != nil {
-		log.Errorf("Error casting property '%s' with value '%s' to 'int': %s", key, (*s)[key], err)
-	}
-	return
-}
-
-func (s *XbmcSettings) ToInt64(key string) (ret int64) {
-	if _, ok := (*s)[key]; !ok {
-		log.Errorf("Setting '%s' not found!", key)
-		return 0
-	}
-
-	var err error
-	if ret, err = cast.ToInt64E((*s)[key]); err != nil {
-		log.Errorf("Error casting property '%s' with value '%s' to 'int64': %s", key, (*s)[key], err)
-	}
-	return
-}
-
-func (s *XbmcSettings) ToBool(key string) (ret bool) {
-	if _, ok := (*s)[key]; !ok {
-		log.Errorf("Setting '%s' not found!", key)
-		return false
-	}
-
-	var err error
-	if ret, err = cast.ToBoolE((*s)[key]); err != nil {
-		log.Errorf("Error casting property '%s' with value '%s' to 'bool': %s", key, (*s)[key], err)
+	ret, err := to(value)
+	if err != nil {
+		log.Errorf("Error casting property '%s' with value '%v' to '%T': %s", key, value, ret, err)
 	}
 	return
 }
@@ -1502,20 +1473,14 @@ func isLibraryReadOnly(xbmcHost *xbmc.XBMCHost, libraryPath string) bool {
 	// so having library items under our own library path means this Kodi is the one that fills the library.
 	if libraryPath != "" && libraryPath != "." {
 		libraryKodiPath := util.GetKodiPath(libraryPath, &LibrarySubstitutions, xbmcHost.GetPlatform())
-		if hasMovies, _ := xbmcHost.VideoLibraryHasMovies(libraryKodiPath); hasMovies {
-			return false
-		}
-		if hasShows, _ := xbmcHost.VideoLibraryHasShows(libraryKodiPath); hasShows {
+		if xbmcHost.VideoLibraryHas(libraryKodiPath) {
 			return false
 		}
 	}
 
-	hasMovies, _ := xbmcHost.VideoLibraryHasMovies("")
-	hasShows, _ := xbmcHost.VideoLibraryHasShows("")
-
 	// If library DOES NOT have sources but has something - then it means library is filled on another Kodi,
 	// or outside of Kodi and we should not modify it
-	return hasMovies || hasShows
+	return xbmcHost.VideoLibraryHas("")
 }
 
 // WindowsToWSLPath converts Windows path, like "C:\Kodi\", to WSL mount path "/mnt/c/Kodi/",

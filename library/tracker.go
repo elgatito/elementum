@@ -161,82 +161,37 @@ func refreshTracker(force bool) error {
 		IsTrackerInitialized = true
 	}
 
-	run := func(f func() error) {
-		if err := f(); err != nil {
+	run := func(isDue, isChanged bool, sync func(isChanged bool) error) {
+		if (isFirstRun || isDue || isChanged) && sync(isChanged) != nil {
 			isErrored = true
 		}
 	}
+	for _, t := range []struct {
+		itemType                           int
+		hasUnsent                          bool
+		watched, collected, listed, paused tracker.Bucket
+	}{
+		{MovieType, hasMovies, tracker.MoviesWatched, tracker.MoviesCollected, tracker.MoviesWatchlisted, tracker.MoviesPaused},
+		{EpisodeType, hasEpisodes, tracker.EpisodesWatched, tracker.EpisodesCollected, tracker.ShowsWatchlisted, tracker.EpisodesPaused},
+	} {
+		run(t.hasUnsent, activities.Changed(t.watched), func(isChanged bool) error {
+			return RefreshTrackerWatched(xbmcHost, p, t.itemType, isChanged)
+		})
+		run(false, activities.Changed(t.collected), func(isChanged bool) error {
+			return RefreshTrackerCollected(p, t.itemType, isChanged)
+		})
+		// One list has the shows, their seasons and episodes
+		isListed := activities.Changed(t.listed) ||
+			t.itemType == EpisodeType && (activities.Changed(tracker.SeasonsWatchlisted) || activities.Changed(tracker.EpisodesWatchlisted))
+		run(false, isListed, func(isChanged bool) error { return syncOwnList("watchlist", t.itemType, isChanged) })
+		run(isAdded, activities.Changed(t.paused), func(isChanged bool) error {
+			return RefreshTrackerPaused(xbmcHost, p, t.itemType, isChanged)
+		})
+	}
+	run(false, activities.Changed(tracker.ShowsHidden), func(isChanged bool) error { return RefreshTrackerHidden(p, isChanged) })
 
-	// Movies
-	if isFirstRun || hasMovies || activities.Changed(tracker.MoviesWatched) {
-		run(func() error {
-			return RefreshTrackerWatched(xbmcHost, p, MovieType, activities.Changed(tracker.MoviesWatched))
-		})
-	}
-	if isFirstRun || activities.Changed(tracker.MoviesCollected) {
-		run(func() error {
-			return RefreshTrackerCollected(p, MovieType, activities.Changed(tracker.MoviesCollected))
-		})
-	}
-	if isFirstRun || activities.Changed(tracker.MoviesWatchlisted) {
-		run(func() error {
-			return RefreshTrackerWatchlisted(p, MovieType, activities.Changed(tracker.MoviesWatchlisted))
-		})
-	}
-	if isFirstRun || isAdded || activities.Changed(tracker.MoviesPaused) {
-		run(func() error {
-			return RefreshTrackerPaused(xbmcHost, p, MovieType, activities.Changed(tracker.MoviesPaused))
-		})
-	}
-	if isFirstRun || activities.Changed(tracker.MoviesHidden) {
-		run(func() error { return RefreshTrackerHidden(p, MovieType, activities.Changed(tracker.MoviesHidden)) })
-	}
-
-	// Episodes
-	if isFirstRun || hasEpisodes || activities.Changed(tracker.EpisodesWatched) {
-		run(func() error {
-			return RefreshTrackerWatched(xbmcHost, p, EpisodeType, activities.Changed(tracker.EpisodesWatched))
-		})
-	}
-	if isFirstRun || activities.Changed(tracker.EpisodesCollected) {
-		run(func() error {
-			return RefreshTrackerCollected(p, EpisodeType, activities.Changed(tracker.EpisodesCollected))
-		})
-	}
-	if isFirstRun || activities.Changed(tracker.EpisodesWatchlisted) {
-		run(func() error {
-			return RefreshTrackerWatchlisted(p, EpisodeType, activities.Changed(tracker.EpisodesWatchlisted))
-		})
-	}
-	if isFirstRun || isAdded || activities.Changed(tracker.EpisodesPaused) {
-		run(func() error {
-			return RefreshTrackerPaused(xbmcHost, p, EpisodeType, activities.Changed(tracker.EpisodesPaused))
-		})
-	}
-
-	// Shows
-	if isFirstRun || activities.Changed(tracker.ShowsWatchlisted) {
-		run(func() error {
-			return RefreshTrackerWatchlisted(p, ShowType, activities.Changed(tracker.ShowsWatchlisted))
-		})
-	}
-	if isFirstRun || activities.Changed(tracker.ShowsHidden) {
-		run(func() error { return RefreshTrackerHidden(p, ShowType, activities.Changed(tracker.ShowsHidden)) })
-	}
-
-	// Seasons
-	if isFirstRun || activities.Changed(tracker.SeasonsWatchlisted) {
-		run(func() error {
-			return RefreshTrackerWatchlisted(p, SeasonType, activities.Changed(tracker.SeasonsWatchlisted))
-		})
-	}
-	if isFirstRun || activities.Changed(tracker.SeasonsHidden) {
-		run(func() error { return RefreshTrackerHidden(p, SeasonType, activities.Changed(tracker.SeasonsHidden)) })
-	}
-
-	// Lists
 	if isFirstRun || activities.Changed(tracker.ListsUpdated) {
-		run(func() error { return RefreshTrackerLists(p, activities.Changed(tracker.ListsUpdated)) })
+		run(true, activities.Changed(tracker.ListsUpdated), func(isChanged bool) error { return RefreshTrackerLists(p, isChanged) })
 	} else {
 		syncLists(failedLists, true)
 	}
@@ -303,11 +258,6 @@ func RefreshTrackerCollected(p tracker.Provider, itemType int, isRefreshNeeded b
 	return syncOwnList("collection", itemType, isRefreshNeeded)
 }
 
-// RefreshTrackerWatchlisted ...
-func RefreshTrackerWatchlisted(p tracker.Provider, itemType int, isRefreshNeeded bool) error {
-	return syncOwnList("watchlist", itemType, isRefreshNeeded)
-}
-
 // syncOwnList syncs the watchlist or collection, which have shows for everything but movies.
 func syncOwnList(listID string, itemType int, isRefreshNeeded bool) error {
 	t := tracker.ShowType
@@ -342,112 +292,79 @@ func RefreshTrackerPaused(xbmcHost *xbmc.XBMCHost, p tracker.Provider, itemType 
 		log.Debugf("%s sync paused for '%s' finished in %s", p.Name(), ItemTypes[itemType], time.Since(started))
 	}()
 
-	l := uid.Get()
-
+	mediaType, running := tracker.EpisodeType, &uid.Get().Running.IsShows
 	if itemType == MovieType {
-		l.Running.IsMovies.Store(true)
-		defer func() {
-			l.Running.IsMovies.Store(false)
-		}()
+		mediaType, running = tracker.MovieType, &uid.Get().Running.IsMovies
+	}
+	running.Store(true)
+	defer running.Store(false)
 
-		movies, err := pr.Paused(tracker.MovieType, isRefreshNeeded)
-		if err != nil {
-			log.Warningf("TrackerSync: Got error from Paused movies: %s", err)
-			return err
-		}
-		uid.SetTrackerPaused(tracker.MovieType, movies)
-		if config.Get().LibraryReadOnly {
-			return nil
+	items, err := pr.Paused(mediaType, isRefreshNeeded)
+	if err != nil {
+		log.Warningf("TrackerSync: Got error from Paused of '%s': %s", ItemTypes[itemType], err)
+		return err
+	}
+	uid.SetTrackerPaused(mediaType, items)
+	if config.Get().LibraryReadOnly {
+		return nil
+	}
+
+	for _, i := range items {
+		if i == nil || i.IDs.TMDB == 0 || int(i.Progress) <= 0 {
+			continue
 		}
 
-		for _, m := range movies {
-			if m == nil || m.IDs.TMDB == 0 || int(m.Progress) <= 0 {
-				continue
+		var set func(details xbmc.Object)
+		if mediaType == tracker.MovieType {
+			if m, err := uid.GetMovieByTMDB(i.IDs.TMDB); err == nil {
+				set = func(details xbmc.Object) { xbmcHost.SetMovieDetails(m.UIDs.Kodi, details) }
 			}
-
-			if lm, err := uid.GetMovieByTMDB(m.IDs.TMDB); err == nil {
-				if t, ok := lastUpdates[m.Key()]; ok && !t.Before(m.PausedAt) {
-					continue
-				}
-				// Not every tracker sends runtime
-				if m.Runtime <= 0 {
-					if tm := tmdb.GetMovie(m.IDs.TMDB, config.Get().Language); tm != nil {
-						m.Runtime = tm.Runtime * 60
-					}
-				}
-				if m.Runtime <= 0 {
-					continue
-				}
-
-				lastUpdates[m.Key()] = m.PausedAt
-				xbmcHost.SetMovieProgressWithDate(lm.UIDs.Kodi, m.Runtime/100*int(m.Progress), m.Runtime, m.PausedAt)
+		} else if s, err := uid.GetShowByTMDB(i.IDs.TMDB); err == nil {
+			if e := s.GetEpisode(i.Season, i.Episode); e != nil {
+				set = func(details xbmc.Object) { xbmcHost.SetEpisodeDetails(e.UIDs.Kodi, details) }
 			}
 		}
-	} else if itemType == EpisodeType || itemType == SeasonType || itemType == ShowType {
-		l.Running.IsShows.Store(true)
-		defer func() {
-			l.Running.IsShows.Store(false)
-		}()
-
-		shows, err := pr.Paused(tracker.EpisodeType, isRefreshNeeded)
-		if err != nil {
-			log.Warningf("TrackerSync: Got error from Paused episodes: %s", err)
-			return err
-		}
-		uid.SetTrackerPaused(tracker.EpisodeType, shows)
-		if config.Get().LibraryReadOnly {
-			return nil
+		if set == nil {
+			continue
+		} else if t, ok := lastUpdates[i.Key()]; ok && !t.Before(i.PausedAt) {
+			continue
 		}
 
-		for _, s := range shows {
-			if s == nil || s.IDs.TMDB == 0 || int(s.Progress) <= 0 {
-				continue
-			}
-
-			if ls, err := uid.GetShowByTMDB(s.IDs.TMDB); err == nil {
-				e := ls.GetEpisode(s.Season, s.Episode)
-				if e == nil {
-					continue
-				} else if t, ok := lastUpdates[s.Key()]; ok && !t.Before(s.PausedAt) {
-					continue
+		// Not every tracker sends runtime
+		if i.Runtime <= 0 {
+			if mediaType == tracker.MovieType {
+				if m := tmdb.GetMovie(i.IDs.TMDB, config.Get().Language); m != nil {
+					i.Runtime = m.Runtime * 60
 				}
-				// Not every tracker sends runtime
-				if s.Runtime <= 0 {
-					if te := tmdb.GetEpisode(s.IDs.TMDB, s.Season, s.Episode, config.Get().Language); te != nil {
-						s.Runtime = te.Runtime * 60
-					}
-				}
-				if s.Runtime <= 0 {
-					continue
-				}
-
-				lastUpdates[s.Key()] = s.PausedAt
-				xbmcHost.SetEpisodeProgressWithDate(e.UIDs.Kodi, s.Runtime/100*int(s.Progress), s.Runtime, s.PausedAt)
+			} else if e := tmdb.GetEpisode(i.IDs.TMDB, i.Season, i.Episode, config.Get().Language); e != nil {
+				i.Runtime = e.Runtime * 60
 			}
 		}
+		if i.Runtime <= 0 {
+			continue
+		}
+
+		lastUpdates[i.Key()] = i.PausedAt
+		set(xbmc.Progress(i.Position(), i.Runtime, i.PausedAt))
 	}
 
 	return nil
 }
 
-// RefreshTrackerHidden ...
-func RefreshTrackerHidden(p tracker.Provider, itemType int, isRefreshNeeded bool) error {
+// RefreshTrackerHidden reads the shows the user has hidden. The tracker itself leaves out hidden movies, and seasons cannot
+// be hidden on its site.
+func RefreshTrackerHidden(p tracker.Provider, isRefreshNeeded bool) error {
 	hr, ok := p.(tracker.HiddenReader)
 	if !ok || !config.Get().TraktSyncHidden {
 		return nil
 	}
 
+	// calendar and recommendations are handled on trakt side, progress_watched should be handled manually
 	// https://trakt.docs.apiary.io/#reference/users/hidden-items/get-hidden-items
-	if itemType == ShowType {
-		// calendar and recommendations for shows are handled on trakt side, progress_watched should be handled manually
-		if _, err := hr.Hidden("progress_watched", isRefreshNeeded); err != nil {
-			log.Warningf("TrackerSync: Got error from Hidden for Watched Progress: %s", err)
-			return err
-		}
+	if _, err := hr.Hidden("progress_watched", isRefreshNeeded); err != nil {
+		log.Warningf("TrackerSync: Got error from Hidden for Watched Progress: %s", err)
+		return err
 	}
-	// Movies: calendar and recommendations are handled on trakt side, and they are the only options.
-	// Seasons: looks like website does not allow to hide seasons, so we also can ignore them.
-
 	return nil
 }
 

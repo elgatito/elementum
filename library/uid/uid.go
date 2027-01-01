@@ -96,16 +96,6 @@ func (l *Library) GetMutex(id MutexType) *sync.RWMutex {
 }
 
 // IsWatched returns watched state
-func (e *Episode) IsWatched() bool {
-	return e.UIDs != nil && e.UIDs.Playcount != 0
-}
-
-// IsWatched returns watched state
-func (s *Show) IsWatched() bool {
-	return s.UIDs != nil && s.UIDs.Playcount != 0
-}
-
-// IsWatched returns watched state
 func (m *Movie) IsWatched() bool {
 	return m.UIDs != nil && m.UIDs.Playcount != 0
 }

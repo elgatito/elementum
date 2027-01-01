@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
-	"github.com/karrick/godirwalk"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/elgatito/elementum/cache"
@@ -536,15 +535,12 @@ func RefreshEpisode(kodiID, action int) {
 	}
 	PlanShowUpdate(s.UIDs.Kodi)
 
-	defer RefreshUIDs()
-
-	l := uid.Get()
-	mu := l.GetMutex(uid.ShowsMutex)
-
 	if action == ActionSafeDelete {
+		mu := uid.Get().GetMutex(uid.ShowsMutex)
 		mu.Lock()
 		s.Episodes = without(s.Episodes, func(e *uid.Episode) bool { return e.ID == kodiID })
 		mu.Unlock()
+		RefreshUIDs()
 	}
 }
 
@@ -782,62 +778,42 @@ func findTMDBInFile(fileName string, pattern string) (id int, err error) {
 	return
 }
 
-func findTMDBIDsWithYear(entityType int, source string, id string, year int) int {
+// findOnTMDB returns what TMDB has for an ID of another source.
+func findOnTMDB(entityType uid.MediaItemType, source, id string) []*tmdb.Entity {
 	results := tmdb.Find(id, source)
-	reserveID := 0
+	if results == nil {
+		return nil
+	}
+	switch entityType {
+	case MovieType:
+		return results.MovieResults
+	case ShowType:
+		return results.TVResults
+	case EpisodeType:
+		return results.TVEpisodeResults
+	}
+	return nil
+}
 
-	if results != nil {
-		if entityType == MovieType && len(results.MovieResults) > 0 {
-			for _, e := range results.MovieResults {
-				dt, err := time.Parse(time.DateOnly, e.FirstAirDate)
-				if err != nil || year == 0 || dt.Year() == 0 {
-					reserveID = e.ID
-					continue
-				}
-				if dt.Year() == year {
-					return e.ID
-				}
-			}
-		} else if entityType == ShowType && len(results.TVResults) > 0 {
-			for _, e := range results.TVResults {
-				dt, err := time.Parse(time.DateOnly, e.FirstAirDate)
-				if err != nil || year == 0 || dt.Year() == 0 {
-					reserveID = e.ID
-					continue
-				}
-				if dt.Year() == year {
-					return e.ID
-				}
-			}
-		} else if entityType == EpisodeType && len(results.TVEpisodeResults) > 0 {
-			for _, e := range results.TVEpisodeResults {
-				dt, err := time.Parse(time.DateOnly, e.FirstAirDate)
-				if err != nil || year == 0 || dt.Year() == 0 {
-					reserveID = e.ID
-					continue
-				}
-				if dt.Year() == year {
-					return e.ID
-				}
-			}
+func findTMDBIDsWithYear(entityType uid.MediaItemType, source string, id string, year int) (reserveID int) {
+	for _, e := range findOnTMDB(entityType, source, id) {
+		if e == nil {
+			continue
+		}
+		dt, err := time.Parse(time.DateOnly, e.FirstAirDate)
+		if err != nil || year == 0 || dt.Year() == 0 {
+			reserveID = e.ID
+		} else if dt.Year() == year {
+			return e.ID
 		}
 	}
-
 	return reserveID
 }
 
 func findTMDBIDs(entityType uid.MediaItemType, source string, id string) int {
-	results := tmdb.Find(id, source)
-	if results != nil {
-		if entityType == MovieType && len(results.MovieResults) == 1 && results.MovieResults[0] != nil {
-			return results.MovieResults[0].ID
-		} else if entityType == ShowType && len(results.TVResults) == 1 && results.TVResults[0] != nil {
-			return results.TVResults[0].ID
-		} else if entityType == EpisodeType && len(results.TVEpisodeResults) == 1 && results.TVEpisodeResults[0] != nil {
-			return results.TVEpisodeResults[0].ID
-		}
+	if found := findOnTMDB(entityType, source, id); len(found) == 1 && found[0] != nil {
+		return found[0].ID
 	}
-
 	return 0
 }
 
@@ -855,116 +831,73 @@ func RefreshLocal() error {
 		util.FreeMemoryGC()
 	}()
 
-	refreshLocalMovies()
-	refreshLocalShows()
+	if config.Get().LibraryEnabled {
+		refreshLocal(MovieType, MoviesLibraryPath(), movieRegexp)
+		refreshLocal(ShowType, ShowsLibraryPath(), showRegexp)
+	}
 
 	return nil
 }
 
-func refreshLocalMovies() {
-	if !config.Get().LibraryEnabled {
-		return
-	}
-
-	moviesLibraryPath := MoviesLibraryPath()
-	if _, err := os.Stat(moviesLibraryPath); err != nil {
-		return
-	}
-
+// refreshLocal makes the items active that have .strm files of ours in the folder. link finds the TMDB ID in them.
+func refreshLocal(mediaType int, dir string, link *regexp.Regexp) {
 	defer perf.ScopeTimer()()
 
 	begin := time.Now()
 	addon := []byte(config.Get().Info.ID)
-	files := searchStrm(moviesLibraryPath)
-	IDs := map[int]bool{}
-	for _, f := range files {
-		fileContent, err := os.ReadFile(f)
-		if err != nil || len(fileContent) == 0 || !bytes.Contains(fileContent, addon) {
+	ids := map[int]bool{}
+	for _, f := range searchStrm(dir) {
+		content, err := os.ReadFile(f)
+		if err != nil || !bytes.Contains(content, addon) {
 			continue
 		}
-
-		if matches := movieRegexp.FindSubmatch(fileContent); len(matches) > 1 {
-			id, _ := strconv.Atoi(string(matches[1]))
-			IDs[id] = true
-		}
-	}
-
-	if len(IDs) == 0 {
-		return
-	}
-
-	for id := range IDs {
-		updateDBItem(id, StateActive, MovieType, 0)
-	}
-	log.Debugf("Finished updating %d local movies in %s", len(IDs), time.Since(begin))
-}
-
-func refreshLocalShows() {
-	if !config.Get().LibraryEnabled {
-		return
-	}
-
-	showsLibraryPath := ShowsLibraryPath()
-	if _, err := os.Stat(showsLibraryPath); err != nil {
-		return
-	}
-
-	defer perf.ScopeTimer()()
-
-	begin := time.Now()
-	addon := []byte(config.Get().Info.ID)
-	files := searchStrm(showsLibraryPath)
-	IDs := map[int]bool{}
-	for _, f := range files {
-		fileContent, err := os.ReadFile(f)
-		if err != nil || len(fileContent) == 0 || !bytes.Contains(fileContent, addon) {
-			continue
-		}
-
-		if matches := showRegexp.FindSubmatch(fileContent); len(matches) > 1 {
-			showID, _ := strconv.Atoi(string(matches[1]))
-
-			if !wasRemoved(showID, ShowType) {
-				IDs[showID] = true
+		if matches := link.FindSubmatch(content); len(matches) > 1 {
+			if id, _ := strconv.Atoi(string(matches[1])); id != 0 && !ids[id] && !wasRemoved(id, mediaType) {
+				ids[id] = true
 			}
 		}
 	}
-
-	if len(IDs) == 0 {
+	if len(ids) == 0 {
 		return
 	}
 
-	for id := range IDs {
-		updateDBItem(id, StateActive, ShowType, id)
+	if err := updateBatchDBItem(slices.Collect(maps.Keys(ids)), StateActive, mediaType, 0); err != nil {
+		log.Warningf("Could not save the items of %s: %s", dir, err)
+		return
 	}
-	log.Debugf("Finished updating %d local shows in %s", len(IDs), time.Since(begin))
+	log.Debugf("Finished updating %d local items of %s in %s", len(ids), dir, time.Since(begin))
 }
 
+// searchStrm returns one .strm file of each folder, no need to get all of them. Links are followed.
 func searchStrm(dir string) []string {
-	defer perf.ScopeTimer()()
+	return searchStrmIn(dir, map[string]bool{})
+}
 
-	ret := []string{}
-	foundDirs := map[string]struct{}{}
-
-	godirwalk.Walk(dir, &godirwalk.Options{
-		FollowSymbolicLinks: true,
-		Callback: func(osPathname string, de *godirwalk.Dirent) error {
-			if !strings.HasSuffix(osPathname, ".strm") {
-				return nil
+// searchStrmIn goes to each target of a link once: links can make a circle.
+func searchStrmIn(dir string, linked map[string]bool) (ret []string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		log.Debugf("Could not read the folder %s: %s", dir, err)
+	}
+	isFound := false
+	for _, e := range entries {
+		path, isDir := filepath.Join(dir, e.Name()), e.IsDir()
+		if e.Type()&os.ModeSymlink != 0 {
+			target, err := filepath.EvalSymlinks(path)
+			if err != nil || linked[target] {
+				continue
 			}
-
-			// Make sure we return only one file per directory, no need to get all of them
-			dir := filepath.Dir(osPathname)
-			if _, ok := foundDirs[dir]; ok {
-				return nil
+			if info, err := os.Stat(target); err == nil && info.IsDir() {
+				isDir, linked[target] = true, true
 			}
-
-			foundDirs[dir] = struct{}{}
-			ret = append(ret, osPathname)
-			return nil
-		},
-	})
-
+		}
+		if isDir {
+			ret = append(ret, searchStrmIn(path, linked)...)
+		} else if !isFound && strings.HasSuffix(path, ".strm") {
+			isFound = true
+			ret = append(ret, path)
+		}
+	}
 	return ret
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
+	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/util/reqapi"
 )
@@ -116,4 +117,70 @@ func TestUnchangedStateIsNotSaved(t *testing.T) {
 	if writes(save(StateActive)) == 0 || !IsInLibrary(98001, ShowType) {
 		t.Error("the show is not back")
 	}
+}
+
+// Two movies of one folder outside of the library were written to the same file, named like the folder.
+func TestPathOfMovieKodiHas(t *testing.T) {
+	l := useKodi(t, twoShows)
+	config.Get().LibraryPath = t.TempDir()
+	l.Movies = []*uid.Movie{
+		{File: "/mine/A.strm", UIDs: &uid.UniqueIDs{TMDB: 1}},
+		{File: "/mine/B.strm", UIDs: &uid.UniqueIDs{TMDB: 2}},
+		{File: "/mine/C.mkv", UIDs: &uid.UniqueIDs{TMDB: 3}},
+	}
+	l.Shows = []*uid.Show{{UIDs: &uid.UniqueIDs{TMDB: 4}, Episodes: []*uid.Episode{{File: "/tv/a.mkv"}, {File: "/tv/Show/1.strm"}, {File: "/tv/Other/2.strm"}}}}
+	for id, want := range map[int][2]string{1: {"/mine", "A"}, 2: {"/mine", "B"}, 3: {filepath.Join(MoviesLibraryPath(), "T (2001)"), "T (2001)"}} {
+		movie := &tmdb.Movie{OriginalTitle: "T", ReleaseDate: "2001-02-03"}
+		movie.ID = id
+		if dir, name := GetMovieLibraryPath(movie); dir != want[0] || name != want[1] {
+			t.Errorf("movie %d: %s %s, want %v", id, dir, name, want)
+		}
+	}
+	show := &tmdb.Show{}
+	show.ID = 4
+	if dir, name := GetShowLibraryPath(show); dir != "/tv/Show" || name != "Show" {
+		t.Errorf("show: %s %s", dir, name)
+	}
+}
+
+func TestSearchStrm(t *testing.T) {
+	dir, linked := t.TempDir(), t.TempDir()
+	for _, f := range []string{"A/1.strm", "A/2.strm", "A/Extras/3.strm", "B/movie.mkv", "C/4.strm"} {
+		os.MkdirAll(filepath.Join(dir, filepath.Dir(f)), 0755)
+		os.WriteFile(filepath.Join(dir, f), nil, 0644)
+	}
+	os.WriteFile(filepath.Join(linked, "5.strm"), nil, 0644)
+	os.Symlink(linked, filepath.Join(dir, "D"))
+	os.Symlink("/nowhere", filepath.Join(dir, "E"))
+	for _, l := range []string{"F", "G", "H"} {
+		os.Symlink(linked, filepath.Join(linked, l)) // circles
+	}
+	var got []string
+	for _, f := range searchStrm(dir) {
+		f, _ = filepath.Rel(dir, f)
+		got = append(got, f)
+	}
+	if want := []string{"A/1.strm", "A/Extras/3.strm", "C/4.strm", "D/5.strm"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestWaitForPaths(t *testing.T) {
+	useKodi(t, twoShows)
+	path := filepath.Join(t.TempDir(), "drive")
+	config.Get().LibraryPath = path
+	os.WriteFile(path, nil, 0644)
+	if err := checkLibraryPath(); err == nil {
+		t.Error("a file is taken for the library")
+	}
+	os.Remove(path)
+	time.AfterFunc(50*time.Millisecond, func() { os.Mkdir(path, 0755) })
+	if !waitForPaths(10*time.Millisecond) || !isDir(MoviesLibraryPath()) || !isDir(ShowsLibraryPath()) {
+		t.Error("the library is not used after its drive was mounted")
+	}
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }

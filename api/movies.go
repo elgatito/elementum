@@ -108,15 +108,9 @@ func MovieLibrary(ctx *gin.Context) {
 		return
 	}
 
-	movies, err := xbmcHost.VideoLibraryGetElementumMovies()
-	if err != nil || movies == nil {
+	ids, err := xbmcHost.ElementumMovies()
+	if err != nil {
 		return
-	}
-	var ids []int
-	for _, m := range movies.Movies {
-		if id, err := strconv.Atoi(m.UniqueIDs.Elementum); err == nil {
-			ids = append(ids, id)
-		}
 	}
 	showMovies(ctx, func(language string, page, perPage int, opts ...tmdb.ListOption) ([]*tmdb.Movie, int) {
 		return tmdb.MoviesByID(pageIDs(ids, page, perPage), language, opts...), len(ids)

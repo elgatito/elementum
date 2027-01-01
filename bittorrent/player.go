@@ -1200,7 +1200,7 @@ func (btp *Player) UpdateWatched() {
 		if btp.p.ContentType == movieType {
 			watched = &tracker.Item{Type: tracker.MovieType, IDs: tracker.IDs{TMDB: btp.p.TMDBId}}
 			if btp.p.KodiID != 0 && btp.xbmcHost != nil {
-				btp.xbmcHost.SetMovieWatched(btp.p.KodiID, 1, 0, 0)
+				btp.xbmcHost.SetMovieDetails(btp.p.KodiID, xbmc.Watched(1, time.Now()))
 			}
 		} else if btp.p.ContentType == episodeType {
 			watched = &tracker.Item{
@@ -1211,7 +1211,7 @@ func (btp *Player) UpdateWatched() {
 				EpisodeTMDB: btp.p.TMDBId,
 			}
 			if btp.p.KodiID != 0 && btp.xbmcHost != nil {
-				btp.xbmcHost.SetEpisodeWatched(btp.p.KodiID, 1, 0, 0)
+				btp.xbmcHost.SetEpisodeDetails(btp.p.KodiID, xbmc.Watched(1, time.Now()))
 			}
 		}
 
@@ -1225,11 +1225,12 @@ func (btp *Player) UpdateWatched() {
 			btp.p.Resume.Total = btp.p.VideoDuration
 		}
 
-		if btp.xbmcHost != nil {
+		if btp.p.KodiID != 0 && btp.xbmcHost != nil {
+			progress := xbmc.Progress(int(btp.p.WatchedTime), int(btp.p.VideoDuration), time.Now())
 			if btp.p.ContentType == movieType {
-				btp.xbmcHost.SetMovieProgress(btp.p.KodiID, int(btp.p.WatchedTime), int(btp.p.VideoDuration))
+				btp.xbmcHost.SetMovieDetails(btp.p.KodiID, progress)
 			} else if btp.p.ContentType == episodeType {
-				btp.xbmcHost.SetEpisodeProgress(btp.p.KodiID, int(btp.p.WatchedTime), int(btp.p.VideoDuration))
+				btp.xbmcHost.SetEpisodeDetails(btp.p.KodiID, progress)
 			}
 		}
 	}
@@ -1457,16 +1458,6 @@ func (btp *Player) findNextFile() {
 	btp.next.bufferSize = preBufferSize + postBufferSize
 
 	log.Infof("Next file prepared: %#v", btp.next.f.Path)
-}
-
-// InitAudio ...
-func (btp *Player) InitAudio() {
-	if btp.p.DoneAudio || btp.chosenFile == nil {
-		return
-	}
-
-	btp.addFilesOfVideo(util.HasAudioExt)
-	btp.p.DoneAudio = true
 }
 
 // addFilesOfVideo gives Kodi the subtitles or audio tracks of the torrent that have the name of the video in theirs, like

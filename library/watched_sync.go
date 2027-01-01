@@ -495,20 +495,16 @@ func (s *watchedStates) toKodi(xbmcHost *xbmc.XBMCHost, videos []kodiVideo, isRe
 		if at.IsZero() {
 			at = time.Now()
 		}
-		playcount, answer := 0, ""
-		switch {
-		case watched && v.mediaType == MovieType:
-			playcount = v.playcount + 1
-			answer = xbmcHost.SetMovieWatchedWithDate(v.uids.Kodi, playcount, 0, 0, at.Local())
-		case watched:
-			playcount = 1
-			answer = xbmcHost.SetEpisodeWatchedWithDate(v.uids.Kodi, playcount, 0, 0, at.Local())
-		case v.mediaType == MovieType:
-			answer = xbmcHost.SetMoviePlaycount(v.uids.Kodi, 0)
-		default:
-			answer = xbmcHost.SetEpisodePlaycount(v.uids.Kodi, 0)
+		set, playcount := xbmcHost.SetEpisodeDetails, 1
+		if v.mediaType == MovieType {
+			set, playcount = xbmcHost.SetMovieDetails, v.playcount+1
 		}
-		if answer != "OK" {
+		details := xbmc.Watched(playcount, at)
+		if !watched {
+			playcount = 0
+			details = xbmc.Playcount(0, time.Now())
+		}
+		if answer := set(v.uids.Kodi, details); answer != "OK" {
 			log.Warningf("Kodi did not mark %v as watched: %v, the next sync tries again", v.watchedKey, watched)
 			if failures++; failures == 3 {
 				return

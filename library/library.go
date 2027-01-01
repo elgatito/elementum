@@ -57,36 +57,6 @@ const (
 	ActionSafeDelete
 )
 
-const (
-	// TVDBScraper ...
-	TVDBScraper = iota
-	// TMDBScraper ...
-	TMDBScraper
-	// TraktScraper ...
-	TraktScraper
-	// IMDBScraper ...
-	IMDBScraper
-)
-
-const (
-	// Active ...
-	Active = iota
-	// Deleted ...
-	Deleted
-)
-const (
-	// Delete ...
-	Delete = iota
-	// Update ...
-	Update
-	// Batch ...
-	Batch
-	// BatchDelete ...
-	BatchDelete
-	// DeleteTorrent ...
-	DeleteTorrent
-)
-
 var (
 	ItemTypes = []string{
 		"Movie",
@@ -146,12 +116,7 @@ func InitKodi() {
 		return
 	}
 
-	if err := checkMoviesPath(); err != nil {
-		ui.Toast(err.Error())
-		return
-	}
-	if err := checkShowsPath(); err != nil {
-		ui.Toast(err.Error())
+	if !waitForPaths(time.Minute) {
 		return
 	}
 
@@ -179,13 +144,9 @@ func InitKodi() {
 			updateDelay = 5
 		}
 		go func() {
-			time.Sleep(time.Duration(updateDelay) * time.Second)
-			closing := closer.C()
-
 			select {
-			case <-closing:
-				return
-			default:
+			case <-closer.C():
+			case <-time.After(time.Duration(updateDelay) * time.Second):
 				PlanTrackerUpdate()
 				PlanKodiShowsUpdate()
 			}
@@ -319,50 +280,62 @@ func checkLibraryPath() error {
 		log.Warningf("Library path is not initialized")
 		return errors.New("LOCALIZE[30220]")
 	}
-	if fileInfo, err := os.Stat(libraryPath); err != nil {
-		if fileInfo == nil {
-			log.Warningf("Library path is invalid")
-			return errors.New("Invalid library path")
-		}
-		if !fileInfo.IsDir() {
-			log.Warningf("Library path is not a directory")
-			return errors.New("Library path is not a directory")
-		}
-
-		log.Warningf("Error getting Library path: %v", err)
-		return err
+	if info, err := os.Stat(libraryPath); err != nil {
+		log.Warningf("Library path is invalid: %s", err)
+		return errors.New("Invalid library path")
+	} else if !info.IsDir() {
+		log.Warningf("Library path is not a directory")
+		return errors.New("Library path is not a directory")
 	}
 	return nil
 }
 
-func checkMoviesPath() error {
+func checkMoviesPath() error { return checkPath(MoviesLibraryPath()) }
+
+func checkShowsPath() error { return checkPath(ShowsLibraryPath()) }
+
+// checkPath makes a folder of the library, if the library is there.
+func checkPath(path string) error {
 	if err := checkLibraryPath(); err != nil {
 		return err
 	}
+	return makeDir(path, false)
+}
 
-	moviesLibraryPath := MoviesLibraryPath()
-	if _, err := os.Stat(moviesLibraryPath); errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(moviesLibraryPath, 0755); err != nil {
+// makeDir makes a folder that is not there. With force one that is there gets a new time, for Kodi to scan it.
+func makeDir(path string, force bool) error {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(path, 0755); err != nil {
 			log.Error(err)
 			return err
 		}
+	} else if force {
+		now := time.Now()
+		os.Chtimes(path, now, now)
 	}
 	return nil
 }
 
-func checkShowsPath() error {
-	if err := checkLibraryPath(); err != nil {
-		return err
-	}
-
-	showsLibraryPath := ShowsLibraryPath()
-	if _, err := os.Stat(showsLibraryPath); errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(showsLibraryPath, 0755); err != nil {
-			log.Error(err)
-			return err
+// waitForPaths returns when the folders of the library are there: a drive can be mounted after Elementum has started.
+// It returns false if Elementum is closed before.
+func waitForPaths(retry time.Duration) bool {
+	for isFirst := true; ; isFirst = false {
+		err := checkMoviesPath()
+		if err == nil {
+			err = checkShowsPath()
+		}
+		if err == nil {
+			return true
+		}
+		if isFirst {
+			ui.Toast(err.Error())
+		}
+		select {
+		case <-closer.C():
+			return false
+		case <-time.After(retry):
 		}
 	}
-	return nil
 }
 
 //
@@ -388,17 +361,8 @@ func writeMovieStrm(tmdbID string, force bool) error {
 	}
 
 	moviePath, movieStrm := GetMovieLibraryPath(movie)
-	if movieStrm == "" {
-		return errors.New("Can't find movie path")
-	}
-
-	if _, err := os.Stat(moviePath); errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(moviePath, 0755); err != nil {
-			log.Error(err)
-			return err
-		}
-	} else if force {
-		os.Chtimes(moviePath, time.Now().Local(), time.Now().Local())
+	if err := makeDir(moviePath, force); err != nil {
+		return err
 	}
 
 	movieStrmPath := filepath.Join(moviePath, fmt.Sprintf("%s.strm", movieStrm))
@@ -491,17 +455,8 @@ func writeShowStrm(showID int, force bool) error {
 	}
 
 	showPath, showStrm := GetShowLibraryPath(show)
-	if showStrm == "" {
-		return errors.New("Can't find show path")
-	}
-
-	if _, err := os.Stat(showPath); errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(showPath, 0755); err != nil {
-			log.Error(err)
-			return err
-		}
-	} else if force {
-		os.Chtimes(showPath, time.Now().Local(), time.Now().Local())
+	if err := makeDir(showPath, force); err != nil {
+		return err
 	}
 
 	if config.Get().LibraryNFOShows {
@@ -879,12 +834,21 @@ func CloseLibrary() {
 }
 
 // ClearPageCache deletes cached page listings
-func ClearPageCache(xbmcHost *xbmc.XBMCHost) {
-	cacheDB := database.GetCache()
-	if cacheDB != nil {
-		cacheDB.DeleteWithPrefix(database.CommonBucket, []byte("page."))
+func ClearPageCache(xbmcHost *xbmc.XBMCHost) { clearCache(xbmcHost, "page.") }
+
+// ClearTraktCache deletes cached trakt data
+func ClearTraktCache(xbmcHost *xbmc.XBMCHost) { clearCache(xbmcHost, cache.TraktKey) }
+
+// ClearTmdbCache deletes cached tmdb data
+func ClearTmdbCache(xbmcHost *xbmc.XBMCHost) { clearCache(xbmcHost, cache.TMDBKey) }
+
+func clearCache(xbmcHost *xbmc.XBMCHost, prefix string) {
+	if cacheDB := database.GetCache(); cacheDB != nil {
+		cacheDB.DeleteWithPrefix(database.CommonBucket, []byte(prefix))
 	}
-	xbmcHost.Refresh()
+	if xbmcHost != nil {
+		xbmcHost.Refresh()
+	}
 }
 
 // ClearCacheKey deletes specific key
@@ -895,28 +859,6 @@ func ClearCacheKey(key string) {
 		if err := cacheDB.Delete(database.CommonBucket, key); err != nil {
 			log.Debugf("Error removing key from cache: %#v", err)
 		}
-	}
-}
-
-// ClearTraktCache deletes cached trakt data
-func ClearTraktCache(xbmcHost *xbmc.XBMCHost) {
-	cacheDB := database.GetCache()
-	if cacheDB != nil {
-		cacheDB.DeleteWithPrefix(database.CommonBucket, []byte(cache.TraktKey))
-	}
-	if xbmcHost != nil {
-		xbmcHost.Refresh()
-	}
-}
-
-// ClearTmdbCache deletes cached tmdb data
-func ClearTmdbCache(xbmcHost *xbmc.XBMCHost) {
-	cacheDB := database.GetCache()
-	if cacheDB != nil {
-		cacheDB.DeleteWithPrefix(database.CommonBucket, []byte(cache.TMDBKey))
-	}
-	if xbmcHost != nil {
-		xbmcHost.Refresh()
 	}
 }
 
@@ -1232,106 +1174,57 @@ func GetMoviePathTitle(movie *tmdb.Movie) string {
 	if movie == nil {
 		return ""
 	}
-
-	movieName := movie.OriginalTitle
 	if config.Get().StrmLanguage != "" && movie.Title != "" {
-		movieName = movie.Title
+		return titleWithYear(movie.Title, movie.ReleaseDate)
 	}
-
-	return util.ToFileName(fmt.Sprintf("%s (%s)", movieName, strings.Split(movie.ReleaseDate, "-")[0]))
+	return titleWithYear(movie.OriginalTitle, movie.ReleaseDate)
 }
 
+// GetMovieLibraryPath returns the folder of a movie and the name of its file, without the extension. Those of a movie that
+// Kodi has already are its own, to avoid having duplicates: the folder can have other movies too.
 func GetMovieLibraryPath(movie *tmdb.Movie) (moviePath, movieStrm string) {
-	// If this movie already uses any directory - we should write there, to avoid having duplicates
-	paths := getMoviePathsByTMDB(movie.ID)
-	if len(paths) != 0 {
-		for path := range paths {
-			moviePath = path
-			break
+	if m, err := uid.GetMovieByTMDB(movie.ID); err == nil {
+		if f := localStrm(m.File); f != "" {
+			return filepath.Dir(f), strings.TrimSuffix(filepath.Base(f), ".strm")
 		}
 	}
-
 	movieStrm = GetMoviePathTitle(movie)
-	if movieStrm == "" {
-		return "", ""
-	}
-
-	if moviePath == "" {
-		moviePath = filepath.Join(MoviesLibraryPath(), movieStrm)
-	} else {
-		movieStrm = filepath.Base(strings.ReplaceAll(moviePath, "\\", "/"))
-	}
-
-	return
+	return filepath.Join(MoviesLibraryPath(), movieStrm), movieStrm
 }
 
 func GetShowPathTitle(show *tmdb.Show) string {
 	if show == nil {
 		return ""
 	}
-
-	showName := show.OriginalName
 	if config.Get().StrmLanguage != "" && show.Name != "" {
-		showName = show.Name
+		return titleWithYear(show.Name, show.FirstAirDate)
 	}
-
-	return util.ToFileName(fmt.Sprintf("%s (%s)", showName, strings.Split(show.FirstAirDate, "-")[0]))
+	return titleWithYear(show.OriginalName, show.FirstAirDate)
 }
 
+// GetShowLibraryPath returns the folder of a show and its name, which the files of the episodes begin with. For a show that
+// Kodi has already it is the folder of its first episode, to avoid having duplicates.
 func GetShowLibraryPath(show *tmdb.Show) (showPath, showStrm string) {
-	// If this show already uses any directory - we should write there, to avoid having duplicates
-	paths := getShowPathsByTMDB(show.ID)
-	if len(paths) != 0 {
-		for path := range paths {
-			showPath = path
-			break
+	kodiShow, _ := uid.GetShowByTMDB(show.ID)
+	for _, e := range episodeFiles(kodiShow) {
+		if f := localStrm(e); f != "" {
+			showPath = filepath.Dir(f)
+			return showPath, filepath.Base(showPath)
 		}
 	}
-
 	showStrm = GetShowPathTitle(show)
-	if showStrm == "" {
-		return "", ""
-	}
-
-	if showPath == "" {
-		showPath = filepath.Join(ShowsLibraryPath(), showStrm)
-	} else {
-		showStrm = filepath.Base(strings.ReplaceAll(showPath, "\\", "/"))
-	}
-
-	return
+	return filepath.Join(ShowsLibraryPath(), showStrm), showStrm
 }
 
-func getMoviePathsByTMDB(id int) (ret map[string]bool) {
-	ret = map[string]bool{}
-
-	if m, err := uid.GetMovieByTMDB(id); err == nil {
-		if m != nil && m.File != "" && !util.IsNetworkPath(m.File) && strings.HasSuffix(m.File, ".strm") {
-			filePath := util.GetRealPath(m.File, &config.LibrarySubstitutions)
-			if util.IsValidPath(filePath) {
-				ret[filepath.Dir(filePath)] = true
-			}
-		}
+// localStrm returns the path of a file of Kodi on this machine, empty if it is not a .strm or cannot be reached here.
+func localStrm(file string) string {
+	if !strings.HasSuffix(file, ".strm") || util.IsNetworkPath(file) {
+		return ""
 	}
-
-	return
-}
-
-func getShowPathsByTMDB(id int) (ret map[string]bool) {
-	ret = map[string]bool{}
-
-	if s, err := uid.GetShowByTMDB(id); err == nil {
-		for _, e := range s.Episodes {
-			if e != nil && e.File != "" && !util.IsNetworkPath(e.File) && strings.HasSuffix(e.File, ".strm") {
-				filePath := util.GetRealPath(e.File, &config.LibrarySubstitutions)
-				if util.IsValidPath(filePath) {
-					ret[filepath.Dir(filePath)] = true
-				}
-			}
-		}
+	if file = util.GetRealPath(file, &config.LibrarySubstitutions); !util.IsValidPath(file) {
+		return ""
 	}
-
-	return
+	return file
 }
 
 // titleWithYear is the name of the folder that a movie or show has in the library.
@@ -1345,6 +1238,9 @@ func episodeFiles(s *uid.Show) (files []string) {
 	if s == nil {
 		return nil
 	}
+	mu := uid.Get().GetMutex(uid.ShowsMutex)
+	mu.RLock()
+	defer mu.RUnlock()
 	for _, e := range s.Episodes {
 		if e != nil {
 			files = append(files, e.File)
@@ -1359,10 +1255,7 @@ func episodeFiles(s *uid.Show) (files []string) {
 func strmFiles(inKodi []string, library string, names ...string) (files, folders []string) {
 	root, _ := os.Stat(library)
 	for _, f := range inKodi {
-		if !strings.HasSuffix(f, ".strm") || util.IsNetworkPath(f) {
-			continue
-		}
-		if f = util.GetRealPath(f, &config.LibrarySubstitutions); !util.IsValidPath(f) {
+		if f = localStrm(f); f == "" {
 			continue
 		}
 		files = append(files, f)

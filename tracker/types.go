@@ -82,6 +82,9 @@ type PausedItem struct {
 	PausedAt time.Time `json:"paused_at"`
 }
 
+// Position is where the playback was paused, in seconds.
+func (i *PausedItem) Position() int { return int(float64(i.Runtime) * i.Progress / 100) }
+
 // List is a user list on a tracker.
 type List struct {
 	ID        string    `json:"id"`

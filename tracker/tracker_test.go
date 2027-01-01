@@ -7,8 +7,6 @@ import (
 	"github.com/elgatito/elementum/cache"
 )
 
-func movie(tmdb int) *Item { return &Item{Type: MovieType, IDs: IDs{TMDB: tmdb}} }
-
 func TestItemKey(t *testing.T) {
 	for _, c := range []struct {
 		item *Item

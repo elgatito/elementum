@@ -76,17 +76,9 @@ func TVLibrary(ctx *gin.Context) {
 		return
 	}
 
-	shows, err := xbmcHost.VideoLibraryGetElementumShows()
-	if err != nil || shows == nil {
-		return
+	if ids, err := xbmcHost.ElementumShows(); err == nil {
+		showShowIDs(ctx, ids)
 	}
-	var ids []int
-	for _, s := range shows.Shows {
-		if id, err := strconv.Atoi(s.UniqueIDs.Elementum); err == nil {
-			ids = append(ids, id)
-		}
-	}
-	showShowIDs(ctx, ids)
 }
 
 // showShowIDs shows the page of a list whose ids are known.

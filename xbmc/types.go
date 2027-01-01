@@ -20,28 +20,6 @@ type View struct {
 	lang string // of the request, see NewViewFor
 }
 
-// GUIIconOverlay ...
-type GUIIconOverlay int
-
-const (
-	// IconOverlayNone ...
-	IconOverlayNone GUIIconOverlay = iota
-	// IconOverlayRAR ...
-	IconOverlayRAR
-	// IconOverlayZip ...
-	IconOverlayZip
-	// IconOverlayLocked ...
-	IconOverlayLocked
-	// IconOverlayHasTrainer ...
-	IconOverlayHasTrainer
-	// IconOverlayTrained ...
-	IconOverlayTrained
-	// IconOverlayWatched ...
-	IconOverlayWatched
-	// IconOverlayHD ...
-	IconOverlayHD
-)
-
 var (
 	// KodiVersion saves Kodi platform
 	KodiVersion = 0
@@ -110,43 +88,42 @@ type ListItemInfo struct {
 	Date  string `json:"date,omitempty"`
 
 	// Video Values
-	Genre         []string       `json:"genre,omitempty"`
-	Country       []string       `json:"country,omitempty"`
-	Year          int            `json:"year,omitempty"`
-	Episode       int            `json:"episode,omitempty"`
-	Season        int            `json:"season,omitempty"`
-	Top250        int            `json:"top250,omitempty"`
-	TrackNumber   int            `json:"tracknumber,omitempty"`
-	Rating        float32        `json:"rating,omitempty"`
-	PlayCount     int            `json:"playcount,omitempty"`
-	Overlay       GUIIconOverlay `json:"overlay,omitempty"`
-	Director      []string       `json:"director,omitempty"`
-	MPAA          string         `json:"mpaa,omitempty"`
-	Plot          string         `json:"plot,omitempty"`
-	PlotOutline   string         `json:"plotoutline,omitempty"`
-	Title         string         `json:"title,omitempty"`
-	OriginalTitle string         `json:"originaltitle,omitempty"`
-	SortTitle     string         `json:"sorttitle,omitempty"`
-	Duration      int            `json:"duration,omitempty"`
-	Studio        []string       `json:"studio,omitempty"`
-	TagLine       string         `json:"tagline,omitempty"`
-	Writer        []string       `json:"writer,omitempty"`
-	TVShowTitle   string         `json:"tvshowtitle,omitempty"`
-	Premiered     string         `json:"premiered,omitempty"`
-	Status        string         `json:"status,omitempty"`
-	Code          string         `json:"code,omitempty"`
-	Aired         string         `json:"aired,omitempty"`
-	Credits       []string       `json:"credits,omitempty"`
-	LastPlayed    string         `json:"lastplayed,omitempty"`
-	Album         string         `json:"album,omitempty"`
-	Artist        []string       `json:"artist,omitempty"`
-	Votes         string         `json:"votes,omitempty"`
-	Trailer       string         `json:"trailer,omitempty"`
-	DateAdded     string         `json:"dateadded,omitempty"`
-	DBID          int            `json:"dbid,omitempty"`
-	DBTYPE        string         `json:"dbtype,omitempty"`
-	Mediatype     string         `json:"mediatype,omitempty"`
-	IMDBNumber    string         `json:"imdbnumber,omitempty"`
+	Genre         []string `json:"genre,omitempty"`
+	Country       []string `json:"country,omitempty"`
+	Year          int      `json:"year,omitempty"`
+	Episode       int      `json:"episode,omitempty"`
+	Season        int      `json:"season,omitempty"`
+	Top250        int      `json:"top250,omitempty"`
+	TrackNumber   int      `json:"tracknumber,omitempty"`
+	Rating        float32  `json:"rating,omitempty"`
+	PlayCount     int      `json:"playcount,omitempty"`
+	Director      []string `json:"director,omitempty"`
+	MPAA          string   `json:"mpaa,omitempty"`
+	Plot          string   `json:"plot,omitempty"`
+	PlotOutline   string   `json:"plotoutline,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	OriginalTitle string   `json:"originaltitle,omitempty"`
+	SortTitle     string   `json:"sorttitle,omitempty"`
+	Duration      int      `json:"duration,omitempty"`
+	Studio        []string `json:"studio,omitempty"`
+	TagLine       string   `json:"tagline,omitempty"`
+	Writer        []string `json:"writer,omitempty"`
+	TVShowTitle   string   `json:"tvshowtitle,omitempty"`
+	Premiered     string   `json:"premiered,omitempty"`
+	Status        string   `json:"status,omitempty"`
+	Code          string   `json:"code,omitempty"`
+	Aired         string   `json:"aired,omitempty"`
+	Credits       []string `json:"credits,omitempty"`
+	LastPlayed    string   `json:"lastplayed,omitempty"`
+	Album         string   `json:"album,omitempty"`
+	Artist        []string `json:"artist,omitempty"`
+	Votes         string   `json:"votes,omitempty"`
+	Trailer       string   `json:"trailer,omitempty"`
+	DateAdded     string   `json:"dateadded,omitempty"`
+	DBID          int      `json:"dbid,omitempty"`
+	DBTYPE        string   `json:"dbtype,omitempty"`
+	Mediatype     string   `json:"mediatype,omitempty"`
+	IMDBNumber    string   `json:"imdbnumber,omitempty"`
 
 	// Music Values
 	Lyrics string `json:"lyrics,omitempty"`
@@ -192,12 +169,6 @@ type ListItemCastMember struct {
 	Role      string `json:"role,omitempty"`
 	Thumbnail string `json:"thumbnail,omitempty"`
 	Order     int    `json:"order"`
-}
-
-// ContextMenuItem ...
-type ContextMenuItem struct {
-	Label  string `json:"label"`
-	Action string `json:"action"`
 }
 
 // StreamInfo ...
@@ -269,11 +240,6 @@ type VideoLibrarySeasons struct {
 	Seasons []*VideoLibrarySeasonItem `json:"seasons"`
 }
 
-// VideoLibrarySeason ...
-type VideoLibrarySeason struct {
-	Episode *VideoLibrarySeasonItem `json:"seasondetails"`
-}
-
 // VideoLibrarySeasonItem ...
 type VideoLibrarySeasonItem struct {
 	ID        int       `json:"seasonid"`
@@ -288,11 +254,6 @@ type VideoLibrarySeasonItem struct {
 // VideoLibraryEpisodes ...
 type VideoLibraryEpisodes struct {
 	Episodes []*VideoLibraryEpisodeItem `json:"episodes"`
-}
-
-// VideoLibraryEpisode ...
-type VideoLibraryEpisode struct {
-	Episode *VideoLibraryEpisodeItem `json:"episodedetails"`
 }
 
 // VideoLibraryEpisodeItem ...
@@ -370,7 +331,7 @@ func (s *KodiTime) UnmarshalJSON(b []byte) (err error) {
 		return
 	}
 
-	t, err := time.Parse("2006-01-02 15:04:05", str)
+	t, err := time.Parse(time.DateTime, str)
 	if err != nil {
 		log.Debugf("Error parsing date '%s': %s", str, err)
 	}

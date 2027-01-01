@@ -1,6 +1,7 @@
 package library
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -178,5 +180,66 @@ func TestMovieWithoutTMDBStaysInLibrary(t *testing.T) {
 	l.add("a", tracker.IDs{TMDB: 9201})
 	if syncTracker(t); !hasFile(9200) || !hasFile(9201) {
 		t.Errorf("in the library: the old movie %v, the new one %v", hasFile(9200), hasFile(9201))
+	}
+}
+
+// pausedTracker also has a paused movie and episode, and counts the reads of the watchlist.
+type pausedTracker struct {
+	*listTracker
+	watchlists []tracker.MediaType
+}
+
+func (p *pausedTracker) Watchlist(t tracker.MediaType, _ bool) ([]*tracker.Item, error) {
+	p.watchlists = append(p.watchlists, t)
+	return nil, nil
+}
+
+func (p *pausedTracker) Paused(t tracker.MediaType, _ bool) ([]*tracker.PausedItem, error) {
+	i := &tracker.PausedItem{Item: tracker.Item{Type: t, IDs: tracker.IDs{TMDB: 9101}}, Progress: 50.5, Runtime: 7200, PausedAt: time.Unix(1700000000, 0)}
+	if t == tracker.EpisodeType {
+		i.Season, i.Episode = 1, 2
+	}
+	return []*tracker.PausedItem{i}, nil
+}
+
+// A full sync reads each watchlist once, and a paused item goes to Kodi once.
+func TestFullSync(t *testing.T) {
+	l, _ := listWorld(t)
+	p := &pausedTracker{listTracker: l}
+	tracker.Register(p)
+	config.Get().TraktSyncPlaybackProgress = true
+	lib := uid.Get()
+	lib.Movies = []*uid.Movie{{ID: 31, UIDs: &uid.UniqueIDs{Kodi: 31, TMDB: 9101}}}
+	lib.Shows = []*uid.Show{{ID: 41, UIDs: &uid.UniqueIDs{Kodi: 41, TMDB: 9101}, Episodes: []*uid.Episode{{ID: 42, Season: 1, Episode: 2, UIDs: &uid.UniqueIDs{Kodi: 42}}}}}
+
+	var mu sync.Mutex
+	var sent []string
+	xbmc.XBMCJSONRPCPort = fakeKodi(t, func(req kodiRequest) any {
+		if strings.HasPrefix(req.Method, "VideoLibrary.Set") {
+			var d struct {
+				MovieID, EpisodeID int
+				Resume             struct{ Position, Total int }
+			}
+			if err := json.Unmarshal(req.Params, &d); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			sent = append(sent, fmt.Sprintf("%s %d %d/%d", req.Method, d.MovieID+d.EpisodeID, d.Resume.Position, d.Resume.Total))
+			mu.Unlock()
+		}
+		return "OK"
+	})
+
+	for range 2 {
+		IsTrackerInitialized = false
+		syncTracker(t)
+	}
+	if want := []tracker.MediaType{tracker.MovieType, tracker.ShowType}; !slices.Equal(p.watchlists[:len(p.watchlists)/2], want) {
+		t.Errorf("watchlists read: %v, want %v for each sync", p.watchlists, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"VideoLibrary.SetMovieDetails 31 3636/7200", "VideoLibrary.SetEpisodeDetails 42 3636/7200"}; !slices.Equal(sent, want) {
+		t.Errorf("sent to Kodi: %q, want %q", sent, want)
 	}
 }
