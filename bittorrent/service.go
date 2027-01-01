@@ -1001,7 +1001,7 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 	log.Infof("Setting save path to %s", savePath)
 	torrentParams.SetSavePath(savePath)
 
-	skipPriorities := false
+	hasResumeData := false
 	if options.DownloadStorage != config.StorageMemory {
 		log.Infof("Checking for fast resume data in %s.fastresume", infoHash)
 		fastResumeFile := filepath.Join(s.config.TorrentsPath, fmt.Sprintf("%s.fastresume", infoHash))
@@ -1018,26 +1018,20 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 			if missing != "" && options.FirstTime {
 				log.Infof("Downloading anew, moved file is not there: %s", missing)
 			} else {
-				fastResumeVector := lt.NewStdVectorChar()
-				defer lt.DeleteStdVectorChar(fastResumeVector)
-				for _, c := range fastResumeData {
-					fastResumeVector.Add(c)
-				}
 				// currently we don't need to merge trackers from resume data
 				// but we can with smth like torrentParams.SetFlags(uint64(lt.AddTorrentParamsFlagMergeResumeTrackers))
-				torrentParams.SetResumeData(fastResumeVector)
+				torrentParams.SetResumeData(string(fastResumeData))
 
-				skipPriorities = true
+				hasResumeData = true
 				if missing != "" {
 					log.Warningf("Torrent stays paused, its moved file is not there: %s", missing)
 					options.Paused = true
-					torrentParams.SetFlags(torrentParams.GetFlags()&^lt.GetTorrentFlagsAutoManaged() | lt.GetTorrentFlagsPaused())
 				}
 			}
 		}
 	}
 
-	if !skipPriorities {
+	if !hasResumeData {
 		// Setting default priorities to 0 to avoid downloading non-wanted files
 		filesPriorities := lt.NewStdVectorDownloadPriority()
 		defer lt.DeleteStdVectorDownloadPriority(filesPriorities)
@@ -1045,6 +1039,10 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 			filesPriorities.Add(0)
 		}
 		torrentParams.SetFilePriorities(filesPriorities)
+	}
+
+	if options.Paused { // libtorrent itself starts one that is "auto managed"
+		torrentParams.SetFlags(torrentParams.GetFlags()&^lt.GetTorrentFlagsAutoManaged() | lt.GetTorrentFlagsPaused())
 	}
 
 	// The removal of the same torrent still runs in the background, and would take the new one with its files
@@ -1067,7 +1065,8 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 		return nil, errors.New(errorCode.Message().(string))
 	}
 
-	if !options.Paused {
+	// One loaded at the start stays as it was left: the user or a seeding limit can have paused it
+	if !options.Paused && (options.FirstTime || !hasResumeData) {
 		th.Resume()
 	}
 

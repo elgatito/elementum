@@ -578,3 +578,50 @@ func TestSaveMetainfoReplacesAnEmptyFile(t *testing.T) {
 		}
 	}
 }
+
+// Torrents come back after a restart as they were left, or paused if that is set. libtorrent used to start the latter itself.
+func TestPausedAfterRestart(t *testing.T) {
+	cfg := &config.Configuration{DownloadPath: t.TempDir(), TorrentsPath: t.TempDir()}
+	tor := seedingTorrent(t, cfg, "a.mkv")
+	s, resume := tor.Service, filepath.Join(cfg.TorrentsPath, tor.InfoHash()+".fastresume")
+	uri := filepath.Join(t.TempDir(), "saved.torrent")
+	if err := os.WriteFile(uri, tor.GetMetadata(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		name                        string
+		leftPaused, load, firstTime bool
+		want                        bool
+	}{
+		{name: "left running"},
+		{name: "left running, loaded paused", load: true, want: true},
+		{name: "left paused", leftPaused: true, want: true},
+		{name: "left paused, added again by the user", leftPaused: true, firstTime: true},
+	} {
+		saved := "6:pausedi0e"
+		if tor.Resume(); c.leftPaused {
+			tor.Pause()
+			saved = "6:pausedi1e"
+		}
+		waitFor(t, c.name+": resume data", func() bool {
+			tor.withHandle(func(th lt.TorrentHandle) { th.SaveResumeData() })
+			b, _ := os.ReadFile(resume)
+			return bytes.Contains(b, []byte(saved))
+		})
+		s.RemoveTorrent(ui.For(nil), tor, RemoveOptions{ForceDrop: true, ForceKeepTorrentData: true})
+		var err error
+		if tor, err = s.AddTorrent(nil, AddOptions{URI: uri, DownloadStorage: config.StorageFile, Paused: c.load, FirstTime: c.firstTime}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(1500 * time.Millisecond) // libtorrent decides each second what to start
+		tor.UpdateStatus(0)
+		ts := tor.GetStatus()
+		if ts.Paused != c.want {
+			t.Errorf("%s: paused %v, auto managed %v", c.name, ts.Paused, ts.AutoManaged)
+		}
+		if c.load && ts.NeedSaveResume {
+			t.Errorf("%s: the pause would be saved, and stay when the setting is turned off", c.name)
+		}
+	}
+}

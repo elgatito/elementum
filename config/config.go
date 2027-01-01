@@ -736,7 +736,7 @@ func Reload() (ret *Configuration, err error) {
 		UploadRateLimit:             settings.ToInt("max_upload_rate") * 1024,
 		DownloadRateLimit:           settings.ToInt("max_download_rate") * 1024,
 		AutoloadTorrents:            settings.ToBool("autoload_torrents"),
-		AutoloadTorrentsPaused:      settings.ToBool("autoload_torrents_paused"),
+		AutoloadTorrentsPaused:      settings.ToBool("load_torrents_paused"), // autoload_torrents_paused had no effect, but settings files have it on
 		SpoofUserAgent:              settings.ToInt("spoof_user_agent"),
 		LimitAfterBuffering:         settings.ToBool("limit_after_buffering"),
 		DownloadFileStrategy:        settings.ToInt("download_file_strategy"),
