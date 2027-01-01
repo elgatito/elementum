@@ -678,25 +678,23 @@ func RemoveMovie(tmdbID int, purge bool) (*tmdb.Movie, []string, error) {
 		return nil, nil, errors.New("Can't resolve movie")
 	}
 
-	paths := getMoviePaths(movie)
+	var inKodi []string
+	if m, err := uid.GetMovieByTMDB(movie.ID); err == nil && m != nil {
+		inKodi = append(inKodi, m.File)
+	}
+	files, folders := strmFiles(inKodi, MoviesLibraryPath(), titleWithYear(movie.Title, movie.ReleaseDate), titleWithYear(movie.OriginalTitle, movie.ReleaseDate))
 
-	if len(paths) == 0 {
+	if len(files) == 0 && len(folders) == 0 {
 		log.Warningf("Cannot find directories with strm files")
 		return movie, nil, errors.New("LOCALIZE[30282]")
 	}
-	ret := []string{}
-	for path := range paths {
-		if err := os.RemoveAll(path); err != nil {
-			log.Error(err)
-			return movie, nil, err
-		}
-
-		ret = append(ret, path)
-		log.Warningf("Directory %s removed from disk", path)
+	paths, err := removeStrm(files, folders)
+	if err != nil {
+		return movie, nil, err
 	}
 
 	log.Warningf("%s removed from library", movie.GetTitle())
-	return movie, ret, nil
+	return movie, paths, nil
 }
 
 // RemoveShow removes show from the library
@@ -719,26 +717,21 @@ func RemoveShow(tmdbID string, purge bool) (*tmdb.Show, []string, error) {
 		return nil, nil, errors.New("Unable to find show to remove")
 	}
 
-	paths := getShowPaths(show)
+	kodiShow, _ := uid.GetShowByTMDB(show.ID)
+	files, folders := strmFiles(episodeFiles(kodiShow), ShowsLibraryPath(), titleWithYear(show.Name, show.FirstAirDate), titleWithYear(show.OriginalName, show.FirstAirDate))
 
-	if len(paths) == 0 {
+	if len(files) == 0 && len(folders) == 0 {
 		log.Warningf("Cannot find directories with strm files")
 		return show, nil, errors.New("LOCALIZE[30282]")
 	}
-	ret := []string{}
-	for path := range paths {
-		if err := os.RemoveAll(path); err != nil {
-			log.Error(err)
-			return show, nil, err
-		}
-
-		ret = append(ret, path)
-		log.Warningf("Directory %s removed from disk", path)
+	paths, err := removeStrm(files, folders)
+	if err != nil {
+		return show, nil, err
 	}
 
 	log.Warningf("%s removed from library", show.GetName())
 
-	return show, ret, nil
+	return show, paths, nil
 }
 
 //
@@ -1341,42 +1334,107 @@ func getShowPathsByTMDB(id int) (ret map[string]bool) {
 	return
 }
 
-func getMoviePaths(movie *tmdb.Movie) map[string]bool {
-	paths := getMoviePathsByTMDB(movie.ID)
-	if len(paths) != 0 {
-		return paths
-	}
-
-	titles := []string{movie.Title, movie.OriginalTitle}
-	for _, t := range titles {
-		movieStrm := util.ToFileName(fmt.Sprintf("%s (%s)", t, strings.Split(movie.ReleaseDate, "-")[0]))
-		moviePath := filepath.Join(MoviesLibraryPath(), movieStrm)
-
-		if _, err := os.Stat(moviePath); err == nil {
-			paths[moviePath] = true
-		}
-	}
-
-	return paths
+// titleWithYear is the name of the folder that a movie or show has in the library.
+func titleWithYear(title, date string) string {
+	year, _, _ := strings.Cut(date, "-")
+	return util.ToFileName(fmt.Sprintf("%s (%s)", title, year))
 }
 
-func getShowPaths(show *tmdb.Show) map[string]bool {
-	paths := getShowPathsByTMDB(show.ID)
-	if len(paths) != 0 {
-		return paths
+// episodeFiles returns the files that Kodi has for a show, which can be nil.
+func episodeFiles(s *uid.Show) (files []string) {
+	if s == nil {
+		return nil
 	}
-
-	titles := []string{show.Name, show.OriginalName}
-	for _, t := range titles {
-		showStrm := util.ToFileName(fmt.Sprintf("%s (%s)", t, strings.Split(show.FirstAirDate, "-")[0]))
-		showPath := filepath.Join(ShowsLibraryPath(), showStrm)
-
-		if _, err := os.Stat(showPath); err == nil {
-			paths[showPath] = true
+	for _, e := range s.Episodes {
+		if e != nil {
+			files = append(files, e.File)
 		}
 	}
+	return files
+}
 
-	return paths
+// strmFiles returns the .strm files to remove for a movie or show, and its own folders in the library. In these it is all of
+// the files, as Kodi may not know the new ones yet. Any other folder can have those of other items, so there it is only the
+// ones that Kodi has for it. names are its folders in the library, for when Kodi has none.
+func strmFiles(inKodi []string, library string, names ...string) (files, folders []string) {
+	root, _ := os.Stat(library)
+	for _, f := range inKodi {
+		if !strings.HasSuffix(f, ".strm") || util.IsNetworkPath(f) {
+			continue
+		}
+		if f = util.GetRealPath(f, &config.LibrarySubstitutions); !util.IsValidPath(f) {
+			continue
+		}
+		files = append(files, f)
+		dir := filepath.Dir(f)
+		if slices.Contains(folders, dir) {
+			continue
+		}
+		// Kodi can have another path to the same library, like /sdcard for /storage/emulated/0
+		if parent, _ := os.Stat(filepath.Dir(dir)); os.SameFile(root, parent) {
+			folders = append(folders, dir)
+		}
+	}
+	if len(files) == 0 {
+		for _, name := range names {
+			dir := filepath.Join(library, name)
+			if _, err := os.Stat(dir); err == nil {
+				folders = append(folders, dir)
+			}
+		}
+	}
+	for _, dir := range folders {
+		strms, _ := filesOnly(dir, ".strm")
+		files = append(files, strms...)
+	}
+	slices.Sort(files)
+	return slices.Compact(files), folders
+}
+
+// filesOnly returns the files of a folder with the extension, and whether it has nothing else.
+func filesOnly(dir, ext string) (files []string, only bool) {
+	entries, err := os.ReadDir(dir)
+	only = err == nil
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ext {
+			only = false
+			continue
+		}
+		files = append(files, filepath.Join(dir, e.Name()))
+	}
+	return
+}
+
+// removeStrm removes .strm files with their .nfo, and returns the folders they were in. A folder is removed when nothing
+// else is left in it: a downloaded movie can be moved into the same folder, and one outside of the library can have any
+// files. folders are the library's own, where a .nfo that is left is of no use.
+func removeStrm(files, folders []string) ([]string, error) {
+	for _, f := range files {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Error(err)
+			return nil, err
+		}
+		os.Remove(strings.TrimSuffix(f, ".strm") + ".nfo")
+	}
+	for _, dir := range folders {
+		if nfos, only := filesOnly(dir, ".nfo"); only {
+			for _, f := range nfos {
+				os.Remove(f)
+			}
+		}
+	}
+	dirs := slices.Clone(folders)
+	for _, f := range files {
+		if dir := filepath.Dir(f); !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, dir := range dirs {
+		if os.Remove(dir) == nil { // only an empty one
+			log.Warningf("Directory %s removed from disk", dir)
+		}
+	}
+	return dirs, nil
 }
 
 func GetDuplicateStats() (movies, shows, episodes int, err error) {
@@ -1554,13 +1612,9 @@ func removeMovieDuplicates(xbmcHost *xbmc.XBMCHost) (int, error) {
 		strmPath := util.GetRealPath(m.File, &config.LibrarySubstitutions)
 		log.Debugf("Removing duplicate movie '%s' from '%s'", m.Title, strmPath)
 
-		// Downloaded movie can be moved into the same folder, so remove only our files and the folder if it is empty
-		if err := os.Remove(strmPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Error(err)
+		if _, err := removeStrm([]string{strmPath}, nil); err != nil {
 			continue
 		}
-		os.Remove(strings.TrimSuffix(strmPath, ".strm") + ".nfo")
-		os.Remove(filepath.Dir(strmPath))
 
 		xbmcHost.VideoLibraryCleanDirectory(m.File, "movies", false)
 		xbmcHost.VideoLibraryRemoveMovie(m.XbmcUIDs.Kodi)
@@ -1583,12 +1637,9 @@ func removeShowDuplicates(xbmcHost *xbmc.XBMCHost) (int, error) {
 			continue
 		}
 
-		dir := filepath.Dir(util.GetRealPath(s.Episodes[0].File, &config.LibrarySubstitutions))
-		log.Debugf("Removing duplicate show '%s' from '%s'", s.Title, dir)
+		log.Debugf("Removing duplicate show '%s' from '%s'", s.Title, filepath.Dir(s.Episodes[0].File))
 
-		// Remove strm file with parent folder from disk
-		if err := os.RemoveAll(dir); err != nil {
-			log.Error(err)
+		if _, err := removeStrm(strmFiles(episodeFiles(s), ShowsLibraryPath())); err != nil {
 			continue
 		}
 
@@ -1618,9 +1669,7 @@ func removeEpisodeDuplicates(xbmcHost *xbmc.XBMCHost) (int, error) {
 
 		log.Debugf("Removing duplicate episode '%s' from '%s'", e.Title, e.File)
 
-		// Remove strm file with parent folder from disk
-		if err := os.RemoveAll(util.GetRealPath(e.File, &config.LibrarySubstitutions)); err != nil {
-			log.Error(err)
+		if _, err := removeStrm([]string{util.GetRealPath(e.File, &config.LibrarySubstitutions)}, nil); err != nil {
 			continue
 		}
 
