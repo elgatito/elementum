@@ -6,8 +6,8 @@ github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03
 github.com/DataDog/zstd v1.4.1/go.mod h1:1jcaCB/ufaK+sKp1NBhlGmpz41jOoPQ35bpF36t7BBo=
 github.com/DataDog/zstd v1.5.2 h1:vUG4lAyuPCXO0TLbXvPv7EB7cNK1QV/luu55UHLrrn8=
 github.com/DataDog/zstd v1.5.2/go.mod h1:g4AWEaM3yOg3HYfnJ3YIawPnVdXJh9QME85blwSAmyw=
-github.com/ElementumOrg/libtorrent-go v0.0.0-20270101080259-6c0dbf6586e9 h1:hBUzcyeCAx+3YwTpyFxl29lFFej6lBPvdnQ6s53J9Zo=
-github.com/ElementumOrg/libtorrent-go v0.0.0-20270101080259-6c0dbf6586e9/go.mod h1:Urb4+OyY04DAsgUXTPyYSX+/whqllzxHuSpHUL26+nw=
+github.com/ElementumOrg/libtorrent-go v0.0.0-20270101160230-48abbad98b0a h1:NeEc/6HXopz14BCW3XXnl+XKbq7OoFOHt9J8ubKvSYY=
+github.com/ElementumOrg/libtorrent-go v0.0.0-20270101160230-48abbad98b0a/go.mod h1:Urb4+OyY04DAsgUXTPyYSX+/whqllzxHuSpHUL26+nw=
 github.com/RaveNoX/go-jsoncommentstrip v1.0.0/go.mod h1:78ihd09MekBnJnxpICcwzCMzGrKSKYe4AqU6PDYYpjk=
 github.com/RoaringBitmap/roaring v0.4.7/go.mod h1:8khRDP4HmeXns4xIj9oGrKSz7XTQiJx2zgh7AcNke4w=
 github.com/RoaringBitmap/roaring v0.4.17/go.mod h1:D3qVegWTmfCaX4Bl5CrBE9hfrSrrXIr8KVNvRsDi1NI=
