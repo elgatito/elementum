@@ -307,3 +307,8 @@ It is better to use usual binary, without sanitizer, and add backup disable opti
 Release of a binary part of Elementum means compiling binaries for all platforms and putting them into <https://github.com/elgatito/elementum-binaries> repository (if we run on the git tag).
 
 Release is done with `release.sh` script.
+
+## License
+
+Elementum is licensed under the [GNU General Public License v3.0](LICENSE). Versions up to 0.1.125 were published under the
+[MIT license](LICENSE-MIT), its notice stays valid for their code.
