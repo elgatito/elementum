@@ -32,7 +32,7 @@ func ContextPlaySelector(s *bittorrent.Service) gin.HandlerFunc {
 		mediaAction := "forcelinks"
 		if media == "movie" && config.Get().ChooseStreamAutoMovie {
 			mediaAction = "forceplay"
-		} else if (media == "episode" || media == "season") && config.Get().ChooseStreamAutoShow {
+		} else if (media == "episode" || media == "season" || media == "tvshow") && config.Get().ChooseStreamAutoShow {
 			mediaAction = "forceplay"
 		} else if kodiID == 0 && config.Get().ChooseStreamAutoSearch {
 			mediaAction = "forceplay"
@@ -82,8 +82,17 @@ func ContextPlaySelector(s *bittorrent.Service) gin.HandlerFunc {
 			}
 		} else if media == "tvshow" {
 			if s := uid.GetLibraryShow(kodiID); s != nil && s.UIDs.TMDB != 0 {
-				ctx.Redirect(302, URLQuery(URLForXBMC("/show/%d/%s/%s%s", s.UIDs.TMDB, mediaAction, url.PathEscape(s.Title), urlAdd)))
-				return
+				if mediaAction == "watched" || mediaAction == "unwatched" {
+					ctx.Redirect(302, URLQuery(URLForXBMC("/show/%d/%s/%s", s.UIDs.TMDB, mediaAction, url.PathEscape(s.Title))))
+					return
+				}
+				// Torrents are searched for an episode, so a show plays the next one
+				if show := tmdb.GetShow(s.UIDs.TMDB, config.Get().Language); show != nil {
+					season, episode := show.NextEpisode()
+					title := fmt.Sprintf("%s S%02dE%02d", s.Title, season, episode)
+					ctx.Redirect(302, URLQuery(URLForXBMC("/show/%d/season/%d/episode/%d/%s/%s%s", s.UIDs.TMDB, season, episode, mediaAction, url.PathEscape(title), urlAdd)))
+					return
+				}
 			}
 		}
 

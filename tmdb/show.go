@@ -455,6 +455,29 @@ func (show *Show) EpisodesTillSeason(season int) int {
 	return ret
 }
 
+// NextEpisode returns the first aired episode that is not watched, without specials. When all are watched, it is the first
+// one of the show.
+func (show *Show) NextEpisode() (season, episode int) {
+	seasons := slices.DeleteFunc(slices.Clone(show.Seasons), func(s *Season) bool { return s == nil || s.Season <= 0 })
+	slices.SortFunc(seasons, func(a, b *Season) int { return cmp.Compare(a.Season, b.Season) })
+
+	for _, s := range seasons {
+		// One that is still running can have new episodes since it was watched
+		if bool(playcount.GetWatchedSeasonByTMDB(show.ID, s.Season)) && show.IsSeasonAired(s.Season) {
+			continue
+		}
+		for _, e := range show.EnsureSeason(s.Season).Episodes {
+			if e != nil && e.isAired() && !bool(playcount.GetWatchedEpisodeByTMDB(show.ID, s.Season, e.EpisodeNumber)) {
+				return s.Season, e.EpisodeNumber
+			}
+		}
+	}
+	if len(seasons) > 0 {
+		return seasons[0].Season, 1
+	}
+	return 1, 1
+}
+
 // GetSeasonByRealNumber returns season object corresponding to real season number.
 func (show *Show) GetSeasonByRealNumber(season int) *Season {
 	if len(show.Seasons) <= 0 {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
@@ -191,6 +192,50 @@ func TestAssignWithoutID(t *testing.T) {
 		routes.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != want || w.Header().Get("Location") != "" {
 			t.Errorf("%s: %d %s", path, w.Code, w.Header().Get("Location"))
+		}
+	}
+}
+
+// A whole show of the Kodi library plays its next episode. The address it had never existed.
+func TestContextPlayShow(t *testing.T) {
+	stubKodi(t, http.NotFound)
+	tmdbAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/season/") {
+			fmt.Fprint(w, `{"season_number": 1, "episodes": [{"episode_number": 1, "name": "E", "overview": "o", "air_date": "2001-01-01"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"id": 7002, "name": "S", "overview": "o", "seasons": [{"season_number": 1, "episode_count": 1}]}`)
+	}))
+	t.Cleanup(tmdbAPI.Close)
+	reqapi.TMDBAPI.Endpoint = tmdbAPI.URL
+	oldShows := uid.Get().Shows
+	uid.Get().Shows = []*uid.Show{{Title: "S", UIDs: &uid.UniqueIDs{Kodi: 5, TMDB: 7002}}}
+	t.Cleanup(func() { uid.Get().Shows = oldShows })
+	routes := gin.New()
+	known := Routes(&bittorrent.Service{}, nil).Routes()
+
+	routes.GET("/context/media/:media/:kodiID/:action", ContextPlaySelector(nil))
+	for _, c := range []struct {
+		action, want string
+		auto         bool
+	}{
+		{"play", "/show/7002/season/1/episode/1/forcelinks/S%20S01E01", false},
+		{"play", "/show/7002/season/1/episode/1/forceplay/S%20S01E01", true},
+		{"play?custom=1", "/show/7002/season/1/episode/1/forcelinks/S%20S01E01?custom=1", false},
+		{"download", "/show/7002/season/1/episode/1/download/S%20S01E01", true},
+		{"watched", "/show/7002/watched/S", true},
+	} {
+		config.Get().ChooseStreamAutoShow = c.auto
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, httptest.NewRequest("GET", "/context/media/tvshow/5/"+c.action, nil))
+		got := strings.TrimSuffix(strings.TrimPrefix(w.Header().Get("Location"), "plugin://test"), "?") // URLQuery always adds one
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", c.action, got, c.want)
+		}
+	}
+	for _, path := range []string{"/show/:showId/season/:season/episode/:episode/forcelinks/*ident", "/show/:showId/watched/*ident"} {
+		if !slices.ContainsFunc(known, func(r gin.RouteInfo) bool { return r.Path == path }) {
+			t.Errorf("no route %s", path)
 		}
 	}
 }
