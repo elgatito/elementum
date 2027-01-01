@@ -835,7 +835,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 
 		if btp.t.IsRarArchive.Load() && progress >= 100 {
 			if btp.chosenFile == nil {
-				btp.setRateLimiting(true)
+				btp.s.RestoreLimits()
 				btp.bufferEvents.Broadcast(nil)
 				return false, fmt.Errorf("File not chosen")
 			}
@@ -845,7 +845,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 
 			if _, err := os.Stat(destPath); err == nil {
 				btp.findExtracted(destPath)
-				btp.setRateLimiting(true)
+				btp.s.RestoreLimits()
 				btp.bufferEvents.Broadcast(nil)
 				return false, fmt.Errorf("File already exists")
 			}
@@ -901,7 +901,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 			}
 
 			btp.findExtracted(destPath)
-			btp.setRateLimiting(true)
+			btp.s.RestoreLimits()
 			btp.bufferEvents.Broadcast(nil)
 			return true, nil
 		}
@@ -912,7 +912,7 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 		}
 		if !btp.t.IsBuffering.Load() && btp.t.HasMetadata() && btp.t.GetState() != StatusChecking {
 			btp.bufferEvents.Broadcast(nil)
-			btp.setRateLimiting(true)
+			btp.s.RestoreLimits()
 			return true, nil
 		}
 	}
@@ -1137,7 +1137,7 @@ func (btp *Player) kodiPlayback() bool {
 func (btp *Player) playbackEnded() {
 	log.Info("Stopped playback")
 	btp.SaveStoredResume()
-	btp.setRateLimiting(false)
+	btp.s.setLimits(0, 0)
 	go func() {
 		if btp.queued != nil {
 			<-btp.queued // External: the final scrobble goes after the queued ones
@@ -1304,27 +1304,6 @@ func (btp *Player) GetIdent() {
 
 	if btp.p.KodiID == 0 {
 		log.Debugf("Can't find %s for these parameters: %+v", btp.p.ContentType, btp.p)
-	}
-}
-
-func (btp *Player) setRateLimiting(enable bool) {
-	if btp.s.config.LimitAfterBuffering {
-		btp.s.applySettings(func(settings lt.SettingsPack) {
-			if enable {
-				if btp.s.config.DownloadRateLimit > 0 {
-					log.Infof("Buffer filled, rate limiting download to %s", humanize.Bytes(uint64(btp.s.config.DownloadRateLimit)))
-					settings.SetInt("download_rate_limit", btp.s.config.DownloadRateLimit)
-				}
-				if btp.s.config.UploadRateLimit > 0 {
-					log.Infof("Buffer filled, rate limiting upload to %s", humanize.Bytes(uint64(btp.s.config.UploadRateLimit)))
-					settings.SetInt("upload_rate_limit", btp.s.config.UploadRateLimit)
-				}
-			} else {
-				log.Info("Resetting rate limiting")
-				settings.SetInt("download_rate_limit", 0)
-				settings.SetInt("upload_rate_limit", 0)
-			}
-		})
 	}
 }
 

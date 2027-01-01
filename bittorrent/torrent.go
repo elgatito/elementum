@@ -418,37 +418,6 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 	preBufferStart, preBufferEnd, preBufferOffset, preBufferSize := t.getBufferSize(file.Offset, 0, startBufferSize)
 	postBufferStart, postBufferEnd, postBufferOffset, postBufferSize := t.getBufferSize(file.Offset, file.Size-endBufferSize, endBufferSize)
 
-	// TODO: Remove this piece of buffer adjustment?
-	// if config.Get().AutoAdjustBufferSize && preBufferEnd-preBufferStart < 10 {
-	// 	_, free := t.Service.GetMemoryStats()
-	// 	autodetectStart := 10
-	// 	// If this file is only a part of big torrent with big pieces -
-	// 	// we don't need that much to buffer. As it will take a lot of time.
-	// 	if t.pieceLength > 0 && file.Size/t.pieceLength <= 300 {
-	// 		autodetectStart = 6
-	// 	}
-
-	// 	// Let's try to
-	// 	var newBufferSize int64
-	// 	for i := autodetectStart; i >= 4; i -= 2 {
-	// 		mem := int64(i) * t.pieceLength
-
-	// 		if mem < startBufferSize {
-	// 			break
-	// 		}
-	// 		if free == 0 || !t.Service.IsMemoryStorage() || (mem*2)-startBufferSize < free {
-	// 			newBufferSize = mem
-	// 			break
-	// 		}
-	// 	}
-
-	// 	if newBufferSize > 0 {
-	// 		startBufferSize = newBufferSize
-	// 		preBufferStart, preBufferEnd, preBufferOffset, preBufferSize = t.getBufferSize(file.Offset, 0, startBufferSize)
-	// 		log.Infof("Adjusting buffer size to %s, to have at least %d pieces ready!", humanize.Bytes(uint64(startBufferSize)), preBufferEnd-preBufferStart+1)
-	// 	}
-	// }
-
 	if t.IsMemoryStorage() {
 		// Try to increase memory size to at most 25 pieces to have more comfortable playback.
 		// Also check for free memory to avoid spending too much!

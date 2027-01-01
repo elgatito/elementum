@@ -3,6 +3,8 @@ package bittorrent
 import (
 	"encoding/binary"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	natpmp "github.com/jackpal/go-nat-pmp"
 
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util/ip"
 )
 
@@ -55,7 +58,7 @@ func TestSessionListens(t *testing.T) {
 }
 
 func TestSessionReloadAndClose(t *testing.T) {
-	s := &Service{}
+	s := &Service{config: &config.Configuration{LimitAfterBuffering: true, DownloadRateLimit: 4000, UploadRateLimit: 3000}}
 	s.q = NewQueue(s)
 
 	if !s.setSessionSettings(testSettings(1000)) {
@@ -71,15 +74,20 @@ func TestSessionReloadAndClose(t *testing.T) {
 		t.Fatal("reload replaced the session")
 	}
 
-	s.SetUploadLimit(3000)
-	var download, upload int
-	s.withSession(func(sh lt.SessionHandle) {
-		pack := sh.GetSettings()
-		defer lt.DeleteSettingsPack(pack)
-		download, upload = pack.GetInt("download_rate_limit"), pack.GetInt("upload_rate_limit")
-	})
-	if download != 2000 || upload != 3000 {
-		t.Fatalf("session has download %d, upload %d, want 2000, 3000", download, upload)
+	for _, c := range []struct {
+		name             string
+		do               func()
+		download, upload int
+	}{
+		{"reloaded", func() {}, 2000, 0},
+		{"buffered", s.RestoreLimits, 4000, 3000},
+		{"buffering again", s.SetBufferingLimits, 0, 3000},
+		{"ended", func() { s.setLimits(0, 0) }, 0, 0},
+	} {
+		c.do()
+		if got := sessionInts(s, "download_rate_limit", "upload_rate_limit"); !slices.Equal(got, []int{c.download, c.upload}) {
+			t.Errorf("%s: download and upload limits %v, want %d, %d", c.name, got, c.download, c.upload)
+		}
 	}
 
 	s.Closer.Set()
@@ -92,10 +100,54 @@ func TestSessionReloadAndClose(t *testing.T) {
 	if s.setSessionSettings(testSettings(0)) || s.SessionGlobal != nil {
 		t.Fatal("session was created after close")
 	}
-	s.SetDownloadLimit(1)
+	s.RestoreLimits()
 	s.Pause()
 	if s.IsPaused() {
 		t.Fatal("closed session reported as paused")
+	}
+}
+
+func sessionInts(s *Service, names ...string) (ret []int) {
+	s.withSession(func(sh lt.SessionHandle) {
+		pack := sh.GetSettings()
+		defer lt.DeleteSettingsPack(pack)
+		for _, name := range names {
+			ret = append(ret, pack.GetInt(name))
+		}
+	})
+	return
+}
+
+// What the user chose wins over a profile, and libtorrent.config over both, also when it is read again.
+func TestUserSettingsWin(t *testing.T) {
+	old := *config.Get()
+	t.Cleanup(func() { config.Update(func(c *config.Configuration) { *c = old }) })
+	dir := t.TempDir()
+	config.Update(func(c *config.Configuration) { c.LibtorrentProfile, c.ProfilePath = profileHighSpeed, dir })
+	custom := "# active_seeds=1\nactive_downloads = -1 # all\nalert_queue_size=\"1234\";\nenable_incoming_utp=true\nnonsense\n"
+	if err := os.WriteFile(filepath.Join(dir, "libtorrent.config"), []byte(custom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Service{config: &config.Configuration{TorrentsPath: dir, ListenInterfaces: "127.0.0.1", ConnectionsLimit: 33, ConnTrackerLimit: 7,
+		UseLibtorrentConfig: true, DisableDHT: true, DisableLSD: true, DisableUPNP: true, DisableTCP: true, DisableUTP: true}}
+	s.q = NewQueue(s)
+	defer s.CloseSession()
+	defer s.Closer.Set()
+	for range 2 {
+		s.configure()
+		s.startServices()
+		got := sessionInts(s, "connections_limit", "connection_speed", "active_downloads", "alert_queue_size")
+		if want := []int{33, 7, -1, 1234}; !slices.Equal(got, want) {
+			t.Errorf("the session has %v, want %v", got, want)
+		}
+		s.withSession(func(sh lt.SessionHandle) {
+			pack := sh.GetSettings()
+			defer lt.DeleteSettingsPack(pack)
+			if pack.GetBool("enable_incoming_tcp") || !pack.GetBool("enable_incoming_utp") || pack.GetInt("active_seeds") == 1 {
+				t.Error("TCP is on, uTP of the file is off, or a comment was applied")
+			}
+		})
 	}
 }
 
@@ -296,5 +348,30 @@ func TestMapPortsRenewalKeepsPort(t *testing.T) {
 	s.mapPorts(map[string]net.IP{local: net.IPv4zero}, false)
 	if value, ok := s.mappedPorts.Load(local); !ok || value.(PortMapping).Port != 57612 {
 		t.Fatalf("mapping after renewal: %v, want port 57612", value)
+	}
+}
+
+type progressHost struct {
+	ui.Host
+	shown, closed int
+}
+
+func (h *progressHost) Progress(ui.Progress) ui.ProgressHandle { h.shown++; return h }
+func (h *progressHost) Update(int, string, string)             {}
+func (h *progressHost) Canceled() bool                         { return false }
+func (h *progressHost) Close()                                 { h.closed++ }
+
+// The progress goes away when a video starts, it does not stay on the screen as it was.
+func TestProgressDuringPlayback(t *testing.T) {
+	s, h := &Service{config: &config.Configuration{DisableBgProgressPlayback: true}}, &progressHost{}
+	active := []*activeTorrent{{torrentName: "a", progress: 10}}
+	s.updateProgressDialog(h, active, 0, 0, 0)
+	if h.shown != 1 || h.closed != 0 {
+		t.Fatalf("without a video: shown %d times, closed %d", h.shown, h.closed)
+	}
+	s.players = []*Player{{}}
+	s.updateProgressDialog(h, active, 0, 0, 0)
+	if h.shown != 1 || h.closed != 1 {
+		t.Errorf("with a video: shown %d times, closed %d", h.shown, h.closed)
 	}
 }

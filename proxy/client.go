@@ -92,17 +92,17 @@ func Reload() {
 	}
 
 	var proxy proxyFunc
-	if config.Get().ProxyUseHTTP {
-		if config.Get().ProxyURL != "" {
+	if config.Get().ProxyURL != "" {
+		if config.Get().ProxyUseHTTP {
 			// With an error each request fails: none may go around the proxy
 			proxyURL, err := url.Parse(config.Get().ProxyURL)
 			proxy = func(*http.Request) (*url.URL, error) { return proxyURL, err }
 			log.Debugf("Sending requests through the proxy %s:%d", config.Get().ProxyHost, config.Get().ProxyPort)
-		} else if config.Get().AntizapretEnabled {
-			go antizapretProxy.Update()
-			proxy = antizapretProxy.ProxyURL
-			log.Debugf("Sending requests to blocked sites through the proxy of Antizapret")
 		}
+	} else if config.Get().AntizapretEnabled { // without the user's proxy, whose switches are greyed out then
+		go antizapretProxy.Update()
+		proxy = antizapretProxy.ProxyURL
+		log.Debugf("Sending requests to blocked sites through the proxy of Antizapret")
 	}
 	directProxy.Store(&proxy)
 	resetTransports()

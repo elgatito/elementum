@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/util/reqapi"
+	"github.com/elgatito/elementum/xbmc"
+	"github.com/elgatito/elementum/xbmc/xbmctest"
 )
 
 func serve(t *testing.T, h http.HandlerFunc) string {
@@ -120,6 +123,41 @@ func TestMoviePayload(t *testing.T) {
 		var got []SearchPayload
 		if err := appendMoviePayloads(map[string]string{"VideoPlayer.Title": "The Matrix", "VideoPlayer.Year": "1999", "VideoPlayer.IMDBNumber": number}, &got); err != nil || len(got) != 1 || got[0].IMDBId != want {
 			t.Errorf("%q: %+v, %v", number, got, err)
+		}
+	}
+}
+
+// The language of Kodi is asked for only when the user did not choose another one.
+func TestPayloadLanguages(t *testing.T) {
+	serve(t, http.NotFound)
+	oldPort, oldExPort := xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort
+	t.Cleanup(func() { xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort = oldPort, oldExPort })
+	port := xbmctest.Serve(t, func(r xbmctest.Request) any {
+		if r.Method != "ConvertLanguage" {
+			return map[string]string{}
+		}
+		for name, code := range map[string]string{"Ukrainian": "uk", "English": "en", `"it"`: "it"} {
+			if strings.Contains(string(r.Params), name) {
+				return code
+			}
+		}
+		return ""
+	})
+	xbmc.XBMCJSONRPCPort, xbmc.XBMCExJSONRPCPort = port, port
+
+	for _, c := range []struct {
+		auto   bool
+		chosen string
+		want   string
+	}{
+		{true, "it", "uk,en"},
+		{false, "it", "it"},
+		{false, "pt-BR", "pt-br"},
+	} {
+		config.Update(func(conf *config.Configuration) { conf.OSDBAutoLanguage, conf.OSDBLanguage = c.auto, c.chosen })
+		got, _ := GetPayloads(&xbmc.XBMCHost{Host: "127.0.0.1"}, "film", []string{"English"}, "Ukrainian", 0, "")
+		if len(got) != 1 || got[0].Languages != c.want {
+			t.Errorf("%+v: %+v", c, got)
 		}
 	}
 }

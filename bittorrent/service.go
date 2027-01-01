@@ -3,6 +3,7 @@ package bittorrent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -436,17 +436,8 @@ func (s *Service) configure() {
 		settings.SetInt("max_queued_disk_bytes", s.config.DiskCacheSize)
 	}
 
-	if s.config.ConnectionsLimit > 0 {
-		settings.SetInt("connections_limit", s.config.ConnectionsLimit)
-	} else {
-		settings.SetInt("connections_limit", getPlatformSpecificConnectionLimit())
-	}
-
-	if s.config.ConnTrackerLimitAuto || s.config.ConnTrackerLimit == 0 {
-		settings.SetInt("connection_speed", 250)
-	} else {
-		settings.SetInt("connection_speed", s.config.ConnTrackerLimit)
-	}
+	settings.SetInt("connections_limit", getPlatformSpecificConnectionLimit())
+	settings.SetInt("connection_speed", 250)
 
 	if !s.config.LimitAfterBuffering {
 		if s.config.DownloadRateLimit > 0 {
@@ -460,11 +451,6 @@ func (s *Service) configure() {
 			settings.SetInt("choking_algorithm", int(lt.SettingsPackRateBasedChoker))
 		}
 	}
-
-	// TODO: Enable when it's working!
-	// if s.config.DisableUpload {
-	// 	s.Session.AddUploadExtension()
-	// }
 
 	if !s.config.SeedForever {
 		if s.config.ShareRatioLimit > 0 {
@@ -530,7 +516,7 @@ func (s *Service) configure() {
 
 		// Proxy files downloads
 		settings.SetBool("proxy_peer_connections", config.Get().ProxyUseDownload)
-		settings.SetBool("proxy_hostnames", config.Get().ProxyUseDownload)
+		settings.SetBool("proxy_hostnames", config.Get().ProxyUseDownload || config.Get().ProxyUseTracker)
 
 		// Proxy Tracker connections
 		settings.SetBool("proxy_tracker_connections", config.Get().ProxyUseTracker)
@@ -624,19 +610,17 @@ func (s *Service) configure() {
 	}
 
 	// After the profile, which has other values for some
+	if s.config.ConnectionsLimit > 0 {
+		settings.SetInt("connections_limit", s.config.ConnectionsLimit)
+	}
+	if !s.config.ConnTrackerLimitAuto && s.config.ConnTrackerLimit > 0 {
+		settings.SetInt("connection_speed", s.config.ConnTrackerLimit)
+	}
 	if s.IsMemoryStorage() {
 		setMemoryStorageSettings(settings)
 	}
 
-	if !s.setSessionSettings(settings) {
-		return
-	}
-
-	if !s.config.LimitAfterBuffering {
-		s.RestoreLimits()
-	}
-
-	s.applyCustomSettings()
+	s.setSessionSettings(settings)
 }
 
 // setMemoryStorageSettings sets what a playback from memory hangs without, as memory drops pieces that are needed again.
@@ -745,6 +729,7 @@ func (s *Service) startServices() {
 			settings.SetBool("enable_upnp", true)
 		}
 	})
+	s.applyCustomSettings()
 }
 
 // proxyForced is true when all the traffic has to go through the proxy
@@ -914,8 +899,6 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 		torrentParams.SetMemoryStorage(withPlayedBuffer(s.GetMemorySize()))
 	}
 
-	torrentParams.SetMaxConnections(getPlatformSpecificConnectionLimit())
-
 	var err error
 	var th lt.TorrentHandle
 	var infoHash string
@@ -1040,6 +1023,9 @@ func (s *Service) AddTorrent(xbmcHost *xbmc.XBMCHost, options AddOptions) (_ *To
 		}
 		torrentParams.SetFilePriorities(filesPriorities)
 	}
+
+	// After the resume data, which has the limit it was saved with
+	torrentParams.SetMaxConnections(cmp.Or(max(s.config.ConnectionsLimit, 0), getPlatformSpecificConnectionLimit()))
 
 	if options.Paused { // libtorrent itself starts one that is "auto managed"
 		torrentParams.SetFlags(torrentParams.GetFlags()&^lt.GetTorrentFlagsAutoManaged() | lt.GetTorrentFlagsPaused())
@@ -1571,10 +1557,8 @@ func (s *Service) closeProgressDialog() {
 // updateProgressDialog shows total progress and each active torrent in turn, returns the next torrent to show
 func (s *Service) updateProgressDialog(host ui.Host, activeTorrents []*activeTorrent, totalDownloadRate, totalUploadRate float64, showNext int) int {
 	totalActive := len(activeTorrents)
-	if totalActive == 0 {
-		if !s.config.DisableBgProgress || (s.config.DisableBgProgressPlayback && s.anyPlayerIsPlaying()) {
-			s.closeProgressDialog()
-		}
+	if totalActive == 0 || s.config.DisableBgProgress || (s.config.DisableBgProgressPlayback && s.anyPlayerIsPlaying()) {
+		s.closeProgressDialog()
 		return showNext
 	}
 
@@ -1598,62 +1582,39 @@ func (s *Service) updateProgressDialog(host ui.Host, activeTorrents []*activeTor
 		showNext++
 	}
 
-	if !s.config.DisableBgProgress && (!s.config.DisableBgProgressPlayback || !s.anyPlayerIsPlaying()) {
-		// Created only with somebody to show it to, so a Kodi or client that connects later still gets it
-		dialog := s.dialogProgressBG.Load()
-		if c, ok := host.(ui.Connector); dialog == nil && (!ok || c.Connected()) {
-			progress := host.Progress(ui.Progress{Title: "Elementum", Background: true})
-			dialog = &progress
-			s.dialogProgressBG.Store(dialog)
-		}
-		if dialog != nil {
-			(*dialog).Update(showProgress, "Elementum", showTorrent)
-		}
+	// Created only with somebody to show it to, so a Kodi or client that connects later still gets it
+	dialog := s.dialogProgressBG.Load()
+	if c, ok := host.(ui.Connector); dialog == nil && (!ok || c.Connected()) {
+		progress := host.Progress(ui.Progress{Title: "Elementum", Background: true})
+		dialog = &progress
+		s.dialogProgressBG.Store(dialog)
+	}
+	if dialog != nil {
+		(*dialog).Update(showProgress, "Elementum", showTorrent)
 	}
 
 	return showNext
 }
 
-// SetDownloadLimit ...
-func (s *Service) SetDownloadLimit(i int) {
-	s.applySettings(func(settings lt.SettingsPack) {
-		settings.SetInt("download_rate_limit", i)
-	})
-}
-
-// SetUploadLimit ...
-func (s *Service) SetUploadLimit(i int) {
-	s.applySettings(func(settings lt.SettingsPack) {
-		settings.SetInt("upload_rate_limit", i)
-	})
-}
-
-// RestoreLimits ...
-func (s *Service) RestoreLimits() {
-	if s.config.DownloadRateLimit > 0 {
-		s.SetDownloadLimit(s.config.DownloadRateLimit)
-		log.Infof("Rate limiting download to %s", humanize.Bytes(uint64(s.config.DownloadRateLimit)))
-	} else {
-		s.SetDownloadLimit(0)
+// setLimits is for "Limit rates after initial buffering only". Without it the limits stay as configure set them.
+func (s *Service) setLimits(download, upload int) {
+	if !s.config.LimitAfterBuffering {
+		return
 	}
-
-	// if s.config.DisableUpload {
-	// 	s.SetUploadLimit(1)
-	// 	log.Infof("Rate limiting upload to %d byte, due to disabled upload", 1)
-	// } else if s.config.UploadRateLimit > 0 {
-	if s.config.UploadRateLimit > 0 {
-		s.SetUploadLimit(s.config.UploadRateLimit)
-		log.Infof("Rate limiting upload to %s", humanize.Bytes(uint64(s.config.UploadRateLimit)))
-	} else {
-		s.SetUploadLimit(0)
-	}
+	s.applySettings(func(settings lt.SettingsPack) {
+		settings.SetInt("download_rate_limit", max(download, 0))
+		settings.SetInt("upload_rate_limit", max(upload, 0))
+	})
+	log.Infof("Rate limits, 0 is none: download %s, upload %s", humanize.Bytes(uint64(max(download, 0))), humanize.Bytes(uint64(max(upload, 0))))
 }
 
-// SetBufferingLimits ...
+// RestoreLimits sets the limits of the settings once a video is buffered.
+func (s *Service) RestoreLimits() { s.setLimits(s.config.DownloadRateLimit, s.config.UploadRateLimit) }
+
+// SetBufferingLimits lifts the download limit while a video buffers.
 func (s *Service) SetBufferingLimits() {
 	if s.config.LimitAfterBuffering {
-		s.SetDownloadLimit(0)
-		log.Info("Resetting rate limited download for buffering")
+		s.applySettings(func(settings lt.SettingsPack) { settings.SetInt("download_rate_limit", 0) })
 	}
 }
 
@@ -1853,8 +1814,10 @@ func (s *Service) watchConfig() {
 		if at := changed(); !at.Equal(last) {
 			last = at
 			log.Infof("Applying the changes of %s", path)
+			s.reconfiguring.Lock()
 			s.configure()
-			s.applyCustomSettings()
+			s.startServices()
+			s.reconfiguring.Unlock()
 			go s.updateInterfaces(true)
 		}
 	}
@@ -1898,24 +1861,13 @@ func (s *Service) readCustomSettings() map[string]string {
 	}
 	defer f.Close()
 
-	reReplace := regexp.MustCompile(`[^_\d\w=]`)
-	reFind := regexp.MustCompile(`([_\d\w=]+)=(\w+)`)
+	const around = " \t\"';,"
 	scan := bufio.NewScanner(f)
 	for scan.Scan() {
-		l := scan.Text()
-
-		l = strings.ReplaceAll(l, " ", "")
-		if strings.HasPrefix(l, "#") {
-			continue
+		line, _, _ := strings.Cut(scan.Text(), "#")
+		if name, value, ok := strings.Cut(line, "="); ok {
+			ret[strings.Trim(name, around)] = strings.Trim(value, around)
 		}
-
-		l = reReplace.ReplaceAllString(l, "")
-		res := reFind.FindStringSubmatch(l)
-		if len(res) < 3 {
-			continue
-		}
-
-		ret[res[1]] = res[2]
 	}
 
 	return ret

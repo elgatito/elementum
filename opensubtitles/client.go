@@ -332,7 +332,7 @@ func GetPayloads(xbmcHost *xbmc.XBMCHost, searchString string, languages []strin
 	// First of all, we get Subtitles language settings from Kodi
 	// (there is a separate setting for that) in Player settings.
 	if !config.Get().OSDBAutoLanguage && config.Get().OSDBLanguage != "" {
-		languages = []string{config.Get().OSDBLanguage}
+		languages, preferredLanguage = []string{config.Get().OSDBLanguage}, ""
 	}
 
 	// If there is preferred language - we should use it
@@ -357,6 +357,8 @@ func GetPayloads(xbmcHost *xbmc.XBMCHost, searchString string, languages []strin
 	for i, lang := range languages {
 		if lang == "Portuguese (Brazil)" {
 			languages[i] = "pt-br"
+		} else if len(lang) == 5 && lang[2] == '-' { // a code of OpenSubtitles, Kodi has none with a region
+			languages[i] = strings.ToLower(lang)
 		} else {
 			languages[i] = xbmcHost.ConvertLanguage(lang, xbmc.Iso639_1)
 		}

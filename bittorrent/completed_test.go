@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"net/http"
@@ -589,6 +590,7 @@ func TestPausedAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	limit := getPlatformSpecificConnectionLimit()
 	for _, c := range []struct {
 		name                        string
 		leftPaused, load, firstTime bool
@@ -607,8 +609,10 @@ func TestPausedAfterRestart(t *testing.T) {
 		waitFor(t, c.name+": resume data", func() bool {
 			tor.withHandle(func(th lt.TorrentHandle) { th.SaveResumeData() })
 			b, _ := os.ReadFile(resume)
-			return bytes.Contains(b, []byte(saved))
+			return bytes.Contains(b, []byte(saved)) && bytes.Contains(b, fmt.Appendf(nil, "15:max_connectionsi%de", limit))
 		})
+		limit += 50 // of the user, it wins over the saved one
+		cfg.ConnectionsLimit = limit
 		s.RemoveTorrent(ui.For(nil), tor, RemoveOptions{ForceDrop: true, ForceKeepTorrentData: true})
 		var err error
 		if tor, err = s.AddTorrent(nil, AddOptions{URI: uri, DownloadStorage: config.StorageFile, Paused: c.load, FirstTime: c.firstTime}); err != nil {

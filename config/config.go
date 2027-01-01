@@ -157,7 +157,6 @@ type Configuration struct {
 	AutoMemorySizeStrategy      int
 	MemorySize                  int
 	MemoryPlayedBuffer          int
-	AutoAdjustBufferSize        bool
 	MinCandidateSize            int64
 	MinCandidateShowSize        int64
 	BufferTimeout               int
@@ -179,7 +178,6 @@ type Configuration struct {
 	SeedTimeRatioLimit int
 	SeedTimeLimit      int
 
-	DisableUpload            bool
 	DisableLSD               bool
 	DisableDHT               bool
 	DisableTCP               bool
@@ -197,7 +195,6 @@ type Configuration struct {
 	DiskCacheSize            int
 	UseLibtorrentConfig      bool
 	UseLibtorrentLogging     bool
-	UseLibtorrentDeadlines   bool
 	UseLibtorrentPauseResume bool
 	LibtorrentProfile        int
 	MagnetResolveTimeout     int
@@ -322,9 +319,8 @@ type Configuration struct {
 	CompletedShowsPath  string
 	CompletedRename     bool
 
-	LocalOnlyClient bool
-	LocalDiscovery  bool
-	LogLevel        int
+	LocalDiscovery bool
+	LogLevel       int
 
 	ServerMode bool
 }
@@ -727,7 +723,6 @@ func Reload() (ret *Configuration, err error) {
 		MemorySize:                  settings.ToInt("memory_size") * 1024 * 1024,
 		MemoryPlayedBuffer:          settings.ToInt("memory_played_buffer"),
 		AutoKodiBufferSize:          settings.ToBool("auto_kodi_buffer_size"),
-		AutoAdjustBufferSize:        settings.ToBool("auto_adjust_buffer_size"),
 		MinCandidateSize:            int64(settings.ToInt("min_candidate_size") * 1024 * 1024),
 		MinCandidateShowSize:        int64(settings.ToInt("min_candidate_show_size") * 1024 * 1024),
 		BufferTimeout:               settings.ToInt("buffer_timeout"),
@@ -791,7 +786,6 @@ func Reload() (ret *Configuration, err error) {
 		ShareRatioLimit:             settings.ToInt("share_ratio_limit"),
 		SeedTimeRatioLimit:          settings.ToInt("seed_time_ratio_limit"),
 		SeedTimeLimit:               settings.ToInt("seed_time_limit") * 3600,
-		DisableUpload:               settings.ToBool("disable_upload"),
 		DisableLSD:                  settings.ToBool("disable_lsd"),
 		DisableDHT:                  settings.ToBool("disable_dht"),
 		DisableTCP:                  settings.ToBool("disable_tcp"),
@@ -809,7 +803,6 @@ func Reload() (ret *Configuration, err error) {
 		DiskCacheSize:               settings.ToInt("disk_cache_size") * 1024 * 1024,
 		UseLibtorrentConfig:         settings.ToBool("use_libtorrent_config"),
 		UseLibtorrentLogging:        settings.ToBool("use_libtorrent_logging"),
-		UseLibtorrentDeadlines:      settings.ToBool("use_libtorrent_deadline"),
 		UseLibtorrentPauseResume:    settings.ToBool("use_libtorrent_pauseresume"),
 		LibtorrentProfile:           settings.ToInt("libtorrent_profile"),
 		MagnetResolveTimeout:        settings.ToInt("magnet_resolve_timeout"),
@@ -934,9 +927,8 @@ func Reload() (ret *Configuration, err error) {
 		CompletedShowsPath:  WindowsToWSLPath(settings.ToString("completed_shows_path")),
 		CompletedRename:     settings.ToBool("completed_rename"),
 
-		LocalOnlyClient: settings.ToBool("local_only_client"),
-		LocalDiscovery:  settings.ToBool("local_discovery"),
-		LogLevel:        settings.ToInt("log_level"),
+		LocalDiscovery: settings.ToBool("local_discovery"),
+		LogLevel:       settings.ToInt("log_level"),
 
 		ServerMode: serverMode,
 	}
@@ -1008,8 +1000,7 @@ func Reload() (ret *Configuration, err error) {
 
 	loadTrackerCredentials(settings, newConfig.TrackerCredentials)
 
-	// Set default Trakt Frequency
-	if newConfig.TraktToken != "" && newConfig.TraktSyncFrequencyMin == 0 {
+	if newConfig.TraktSyncFrequencyMin == 0 {
 		newConfig.TraktSyncFrequencyMin = defaultTraktSyncFrequencyMin
 	}
 
@@ -1021,10 +1012,6 @@ func Reload() (ret *Configuration, err error) {
 	// Collect proxy settings
 	if newConfig.ProxyEnabled && newConfig.ProxyHost != "" {
 		newConfig.ProxyURL = proxyURL(&newConfig)
-	}
-	// Do not download torrent's data through Antizapret proxy
-	if newConfig.AntizapretEnabled {
-		newConfig.ProxyUseDownload = false
 	}
 
 	// Reading Kodi's advancedsettings file for MemorySize variable to avoid waiting for playback

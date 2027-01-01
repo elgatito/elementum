@@ -223,6 +223,18 @@ func TestReloadFromFileNoKodi(t *testing.T) {
 	if WriteBackOnlyChange() {
 		t.Fatal("a non-token change was treated as write-back only")
 	}
+
+	// Torrents stay in the proxy of the user when Antizapret was left on. The sync has a pause with any tracker.
+	b, _ = os.ReadFile(Args.ConfigPath)
+	write(t, Args.ConfigPath, strings.NewReplacer(`"proxy_enabled": false`, `"proxy_enabled": true`, `"proxy_host": ""`, `"proxy_host": "192.0.2.1"`,
+		`"antizapret_enabled": false`, `"antizapret_enabled": true`, `"trakt_token": "T1"`, `"trakt_token": ""`,
+		`"trakt_sync_frequency_min": 5`, `"trakt_sync_frequency_min": 0`).Replace(string(b)))
+	if c, err = Reload(); err != nil || !c.AntizapretEnabled || c.ProxyURL == "" || c.TraktToken != "" {
+		t.Fatalf("the settings were not read: %v", err)
+	}
+	if !c.ProxyUseDownload || c.TraktSyncFrequencyMin != defaultTraktSyncFrequencyMin {
+		t.Errorf("torrents use the proxy: %v, the trackers are asked each %d minutes", c.ProxyUseDownload, c.TraktSyncFrequencyMin)
+	}
 }
 
 func TestConcurrentSetSetting(t *testing.T) {
