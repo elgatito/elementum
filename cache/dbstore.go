@@ -32,7 +32,7 @@ func NewDBStore() *DBStore {
 func (c *DBStore) SetBytes(key string, value []byte, expires time.Duration) (err error) {
 	defer perf.ScopeTimer()()
 
-	if c == nil || c.db == nil || c.db.IsClosed {
+	if c == nil || c.db == nil || c.db.IsClosed.Load() {
 		return errors.New("database is closed")
 	}
 	if config.Args.DisableCache || config.Args.DisableCacheSet {
@@ -61,7 +61,7 @@ func (c *DBStore) SetBytes(key string, value []byte, expires time.Duration) (err
 func (c *DBStore) Set(key string, value any, expires time.Duration) (err error) {
 	defer perf.ScopeTimer()()
 
-	if c == nil || c.db == nil || c.db.IsClosed {
+	if c == nil || c.db == nil || c.db.IsClosed.Load() {
 		return errors.New("database is closed")
 	}
 	if config.Args.DisableCache || config.Args.DisableCacheSet {
@@ -159,7 +159,7 @@ func (c *DBStore) Get(key string, value any) (err error) {
 
 // GetBytes gets []byte from cache instance
 func (c *DBStore) GetBytes(key string) (ret []byte, err error) {
-	if c == nil || c.db == nil || c.db.IsClosed {
+	if c == nil || c.db == nil || c.db.IsClosed.Load() {
 		return nil, errors.New("database is closed")
 	}
 	if config.Args.DisableCache || config.Args.DisableCacheGet {

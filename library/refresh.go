@@ -54,11 +54,10 @@ func RefreshOnScan() error {
 // RefreshKodi runs Kodi library refresh
 func RefreshKodi() error {
 	l := uid.Get()
-	if l.Running.IsKodi.Load() {
+	if !l.Running.IsKodi.CompareAndSwap(false, true) {
 		return nil
 	}
 
-	l.Running.IsKodi.Store(true)
 	l.Pending.IsKodi.Store(false)
 	if xbmcHost, err := xbmc.GetLocalXBMCHost(); xbmcHost != nil && err == nil {
 		scanKodi(xbmcHost)
@@ -150,12 +149,11 @@ func RefreshMovies() error {
 	}
 
 	l := uid.Get()
-	if l.Running.IsMovies.Load() || !canReadKodi(xbmcHost) {
+	if !canReadKodi(xbmcHost) || !l.Running.IsMovies.CompareAndSwap(false, true) {
 		return nil
 	}
 
 	l.Pending.IsMovies.Store(false)
-	l.Running.IsMovies.Store(true)
 
 	defer func() {
 		RefreshUIDs()
@@ -264,12 +262,11 @@ func RefreshShows() error {
 	}
 
 	l := uid.Get()
-	if l.Running.IsShows.Load() || !canReadKodi(xbmcHost) {
+	if !canReadKodi(xbmcHost) || !l.Running.IsShows.CompareAndSwap(false, true) {
 		return nil
 	}
 
 	l.Pending.IsShows.Store(false)
-	l.Running.IsShows.Store(true)
 
 	defer func() {
 		RefreshUIDs()

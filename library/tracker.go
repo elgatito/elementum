@@ -113,8 +113,10 @@ func refreshTracker(force bool) error {
 		return nil
 	}
 
+	if !l.Running.IsTracker.CompareAndSwap(false, true) { // started at the same moment from the menu
+		return nil
+	}
 	l.Pending.IsTracker.Store(false)
-	l.Running.IsTracker.Store(true)
 	defer func() {
 		l.Running.IsTracker.Store(false)
 	}()

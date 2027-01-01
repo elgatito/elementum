@@ -13,6 +13,8 @@ const (
 	statusRefreshDuration = 1 * time.Second
 	// The same for a torrent that does nothing: each request waits for libtorrent's thread, and there can be hundreds
 	idleRefreshDuration = 5 * time.Second
+	// How long the seeding time and the traffic of a torrent stay unsaved when nothing else changes, see resumeState
+	countersSaveInterval = 5 * time.Minute
 )
 
 // TorrentStatus is a Go copy of libtorrent's torrent_status.
@@ -180,6 +182,30 @@ func (t *Torrent) isIdle() bool {
 	st := t.GetStatus()
 	return (st.Paused || st.IsFinished) && st.NumPeers == 0 && st.DownloadRate == 0 && st.UploadRate == 0 &&
 		!st.MovingStorage && !t.IsBuffering.Load() && !t.IsPlaying()
+}
+
+// resumeState is what a torrent needs after a restart. libtorrent saves the time and the traffic too, and calls that a
+// change each second: the files of all torrents that seed would be rewritten for as long as Elementum runs.
+type resumeState struct {
+	savePath               string
+	state                  int
+	paused, autoManaged    bool
+	totalDone, totalWanted int64
+}
+
+// needsResumeSave reports whether to save the resume data now, and expects that it is done. Only onSaveResumeDataWriter asks.
+func (t *Torrent) needsResumeSave(now time.Time) bool {
+	st := t.GetStatus()
+	// Nothing reads that of a memory storage
+	if t.IsMemoryStorage() || !st.HasMetadata || !st.NeedSaveResume {
+		return false
+	}
+	state := resumeState{st.SavePath, st.State, st.Paused, st.AutoManaged, st.TotalDone, st.TotalWanted}
+	if state == t.savedResume && now.Sub(t.savedResumeAt) < countersSaveInterval {
+		return false
+	}
+	t.savedResume, t.savedResumeAt = state, now
+	return true
 }
 
 // prioritizeLoop follows the readers of what is played. One loop for all: with a timer in each of hundreds of torrents

@@ -430,7 +430,7 @@ func (d *Database) compact() (err error) {
 
 // stop ends the maintenance and gives running tasks a moment to finish.
 func (d *Database) stop() {
-	d.IsClosed = true
+	d.IsClosed.Store(true)
 	d.quit <- struct{}{}
 	time.Sleep(100 * time.Millisecond)
 }

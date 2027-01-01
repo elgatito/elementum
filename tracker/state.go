@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -52,8 +53,8 @@ func GetActivities(p Provider, source string) (*ActivityState, error) {
 
 // Save stores the current activities as the base for the next comparison.
 func (s *ActivityState) Save() error {
-	if s.Current == nil {
-		return nil
+	if s.Current == nil || (s.HasPrevious() && maps.EqualFunc(s.Current.Buckets, s.Previous.Buckets, time.Time.Equal)) {
+		return nil // each opened page asks for it
 	}
 	return cache.NewDBStore().Set(s.key, s.Current, StateExpire)
 }

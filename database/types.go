@@ -2,6 +2,7 @@ package database
 
 import (
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/sync"
@@ -16,7 +17,7 @@ type Database struct {
 	// itself, and reads don't wait for a write.
 	mu sync.RWMutex
 
-	IsClosed  bool
+	IsClosed  atomic.Bool
 	isCaching bool
 
 	quit chan struct{}

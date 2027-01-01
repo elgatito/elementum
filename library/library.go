@@ -73,7 +73,8 @@ var (
 
 	cacheStore *cache.DBStore
 
-	initialized atomic.Bool
+	initialized  atomic.Bool
+	isJobStarted atomic.Bool // by startPending
 
 	resolveRegexp = regexp.MustCompile(`^plugin://plugin.video.elementum.*?(\d+)(\W|$)`)
 
@@ -181,29 +182,10 @@ func InitKodi() {
 
 	closing := closer.C()
 
-	l := uid.Get()
 	for {
 		select {
 		case <-watcherTicker.C:
-			if !initialized.Load() || l.Running.IsAny() {
-				continue
-			} else if l.Pending.IsKodi.Load() {
-				go RefreshKodi()
-			} else if l.Pending.IsTracker.Load() {
-				go RefreshTracker()
-			} else if l.Pending.IsOverall.Load() && isSyncEnabled() { // before those below, which it includes
-				go Refresh()
-			} else if l.Pending.IsMovies.Load() {
-				go RefreshMovies()
-			} else if l.Pending.IsMovie.Load() {
-				go refreshPendingMovies()
-			} else if l.Pending.IsShows.Load() {
-				go RefreshShows()
-			} else if l.Pending.IsEpisodes.Load() {
-				go RefreshEpisodes()
-			} else if l.Pending.IsKodiShows.Load() {
-				go updateLibraryShows(xbmcHost)
-			}
+			startPending(xbmcHost)
 		case <-updateTicker.C:
 			if config.Get().UpdateFrequency > 0 && config.Get().LibraryEnabled && config.Get().LibrarySyncEnabled {
 				// Waits for the end of playback, if synchronization is disabled during it
@@ -215,6 +197,36 @@ func InitKodi() {
 			return
 		}
 	}
+}
+
+// startPending starts the next planned job, if there is none at work. A job counts as running only once Kodi has told whether
+// it plays something: with a slow one the same job was started each second, and all of them read the whole library.
+func startPending(xbmcHost *xbmc.XBMCHost) {
+	l := uid.Get()
+	if !initialized.Load() || !l.Pending.IsAny() || l.Running.IsAny() || !isJobStarted.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer isJobStarted.Store(false)
+		switch {
+		case l.Pending.IsKodi.Load():
+			RefreshKodi()
+		case l.Pending.IsTracker.Load():
+			RefreshTracker()
+		case l.Pending.IsOverall.Load() && isSyncEnabled(): // before those below, which it includes
+			Refresh()
+		case l.Pending.IsMovies.Load():
+			RefreshMovies()
+		case l.Pending.IsMovie.Load():
+			refreshPendingMovies()
+		case l.Pending.IsShows.Load():
+			RefreshShows()
+		case l.Pending.IsEpisodes.Load():
+			RefreshEpisodes()
+		case l.Pending.IsKodiShows.Load():
+			updateLibraryShows(xbmcHost)
+		}
+	}()
 }
 
 // MoviesLibraryPath contains calculated path for saving Movies strm files
@@ -234,12 +246,11 @@ func updateLibraryShows(xbmcHost *xbmc.XBMCHost) error {
 		l.Pending.IsKodiShows.Store(false)
 		l.Running.IsKodiShows.Store(false)
 		return nil
-	} else if l.Running.IsKodiShows.Load() || !canReadKodi(xbmcHost) {
+	} else if !canReadKodi(xbmcHost) || !l.Running.IsKodiShows.CompareAndSwap(false, true) {
 		return nil
 	}
 
 	l.Pending.IsKodiShows.Store(false)
-	l.Running.IsKodiShows.Store(true)
 
 	defer func() {
 		l.Running.IsKodiShows.Store(false)

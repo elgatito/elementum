@@ -2,6 +2,7 @@ package library
 
 import (
 	"encoding/json"
+	"maps"
 	"sync"
 	"time"
 
@@ -121,7 +122,7 @@ func SyncJellyfinWatched() {
 		xbmcHost, _ := xbmc.GetLocalXBMCHost()
 		syncKodiWatched(xbmcHost, append(kodiMovies(), kodiEpisodes()...), time.Time{})
 	}
-	if db != nil {
+	if db != nil && !maps.Equal(next, prev) {
 		if b, err := json.Marshal(next); err == nil {
 			if err := db.SetBytes(database.CommonBucket, jellyfinPlayedKey, b); err != nil {
 				log.Warningf("Could not store the Jellyfin watched state: %s", err)

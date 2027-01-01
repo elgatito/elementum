@@ -24,6 +24,9 @@ type Programme struct {
 	Title, Text string
 }
 
+// guideFill is how full the pages of a guide are. Nothing is added later, and half full ones make a file of twice the size.
+const guideFill = 0.9
+
 // A guide is kept on disk, as a database that is open only while a request reads it: they have hundreds of thousands
 // of programmes, and most of the time nobody watches TV.
 var (
@@ -81,6 +84,7 @@ func convertGuide(file, out string, now time.Time) (err error) {
 	if err != nil {
 		return err
 	}
+	programmes.FillPercent = guideFill
 	type name struct{ name, id string }
 	var names []name
 	known, pending, first := false, 0, now.AddDate(0, 0, -1)
@@ -151,6 +155,7 @@ func convertGuide(file, out string, now time.Time) (err error) {
 					return err
 				}
 				programmes = tx.Bucket(programmesBucket)
+				programmes.FillPercent = guideFill
 			}
 		}
 	}

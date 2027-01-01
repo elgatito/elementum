@@ -160,3 +160,34 @@ func TestStatusOfVideoWithoutDuration(t *testing.T) {
 		t.Errorf("status is %q", line)
 	}
 }
+
+// A torrent that seeds is changed for libtorrent each second, by its counters: all files were written again each 15 seconds.
+func TestSeedingIsRarelySaved(t *testing.T) {
+	tor, now := &Torrent{DownloadStorage: config.StorageFile}, time.Now()
+	st := TorrentStatus{HasMetadata: true, NeedSaveResume: true, State: int(lt.TorrentStatusSeeding), TotalDone: 10, TotalWanted: 10}
+	save := func(what string, want bool) {
+		t.Helper()
+		copied := st
+		tor.status.Store(&copied)
+		if got := tor.needsResumeSave(now); got != want {
+			t.Errorf("%s: saved = %v", what, got)
+		}
+	}
+	save("first time", true)
+	st.SeedingTime, st.AllTimeUpload = 15, 1000
+	save("only the counters", false)
+	st.TotalWanted = 20
+	save("one more file is chosen", true)
+	st.TotalDone = 11
+	save("new piece", true)
+	st.Paused = true
+	save("paused", true)
+	st.NeedSaveResume = false
+	now = now.Add(countersSaveInterval)
+	save("nothing", false)
+	st.NeedSaveResume = true
+	save("counters after a while", true)
+	tor.DownloadStorage = config.StorageMemory
+	st.Paused = false
+	save("memory", false)
+}

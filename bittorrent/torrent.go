@@ -55,6 +55,8 @@ type Torrent struct {
 	infoHash       string
 	readers        map[int64]*TorrentFSEntry
 	lastPriorities []int // piece priorities set last
+	savedResume    resumeState
+	savedResumeAt  time.Time
 	trackers       sync.Map
 
 	awaitingPieces   *roaring.Bitmap

@@ -170,7 +170,7 @@ func (h *XBMCHost) InfoLabels(labels ...string) map[string]string {
 // InfoBooleans tells which of Kodi's boolean conditions are true. All are missing if there is no answer.
 func (h *XBMCHost) InfoBooleans(conditions ...string) (ret map[string]bool) {
 	if !h.askKodi("XBMC.GetInfoBooleans", &ret, Args{conditions}) {
-		h.executeJSONRPCEx("GetInfoBooleans", &ret, Args{conditions})
+		h.executeJSONRPCExTimeout("GetInfoBooleans", &ret, Args{conditions}, jsonRPCTimeout)
 	}
 	return
 }
@@ -304,7 +304,7 @@ func (h *XBMCHost) PlayerIsPlaying() bool {
 		return states[isPlaying]
 	}
 	retVal := 0
-	h.executeJSONRPCEx("Player_IsPlaying", &retVal, nil)
+	h.executeJSONRPCExTimeout("Player_IsPlaying", &retVal, nil, jsonRPCTimeout)
 	return retVal != 0
 }
 

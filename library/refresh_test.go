@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library/playcount"
@@ -249,5 +250,40 @@ func TestRefreshChangedMovies(t *testing.T) {
 	Refresh()
 	if l.Pending.IsOverall.Load() || l.Pending.IsMovies.Load() || !slices.Contains(asked, "VideoLibrary.GetMovies") {
 		t.Errorf("after the playback: planned %v, asked for %v", l.Pending.IsOverall.Load(), asked)
+	}
+}
+
+// Kodi answers slowly while it starts or scans. The same job was started each second then.
+func TestSlowKodiIsReadOnce(t *testing.T) {
+	var reads atomic.Int32
+	answer := make(chan struct{})
+	l := useKodi(t, func(req kodiRequest) any {
+		switch req.Method {
+		case "VideoLibrary.GetMovies":
+			reads.Add(1)
+			return kodiItem{"movies": []kodiItem{}, "limits": kodiItem{"total": 0}}
+		case "XBMC.GetInfoBooleans":
+			<-answer
+			return kodiItem{}
+		}
+		return "OK"
+	})
+	config.Get().LibrarySyncPlaybackEnabled = false
+	initialized.Store(true)
+	defer initialized.Store(false)
+
+	l.Pending.IsMovies.Store(true)
+	for range 3 {
+		startPending(xbmc.XBMCLocalHost)
+		time.Sleep(20 * time.Millisecond)
+	}
+	close(answer)
+	for deadline := time.Now().Add(5 * time.Second); l.Pending.IsMovies.Load() || l.Running.IsAny() || isJobStarted.Load(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the job does not end")
+		}
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("the movies were read %d times", n)
 	}
 }
