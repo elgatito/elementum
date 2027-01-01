@@ -116,14 +116,18 @@ GO_BUILD_TAGS =
 GO_LDFLAGS += -s -w -X $(GO_PKG)/util/ident.Version=$(GIT_VERSION)
 GO_EXTRALDFLAGS =
 
+# Leave out what is not used: gin's MessagePack codec, and a function of its validator that makes the linker keep every exported method.
+# 14 MB less
+SIZE_TAGS = nomsgpack,validator_novalidatefn
+
 ifeq ($(IS_CLIENT), yes)
 	BUILD_PATH = build/client
 else ifeq ($(IS_SHARED), no)
 	BUILD_PATH = build/$(TARGET_OS)_$(TARGET_ARCH)
-	BUILD_MODE = -tags binary,go_json
+	BUILD_MODE = -tags binary,go_json,$(SIZE_TAGS)
 else
 	BUILD_PATH = build/$(TARGET_OS)_$(TARGET_ARCH)
-	BUILD_MODE = -buildmode=c-shared -tags shared,go_json
+	BUILD_MODE = -buildmode=c-shared -tags shared,go_json,$(SIZE_TAGS)
 endif
 
 ANDROID_PLATFORMS = \
@@ -300,7 +304,7 @@ endif
 
 # Tests run natively, so only in the linux-x64 image (cross-compiled targets cannot execute them)
 test: force $(BUNDLED)
-	$(DOCKER) run --rm -v $(GOPATH):/go -e GOPATH=/go -e GOCACHE=/go-cache -e CGO_CPPFLAGS=-DBUILD_IMAGE=$(call image_id,linux-x64) -e GOWORK=off -v $(shell pwd):/go/src/$(GO_PKG) -v $(shell go env GOCACHE):/go-cache -u `stat -c "%u:%g" $(shell go env GOCACHE)` --ulimit memlock=67108864 -w /go/src/$(GO_PKG) $(DOCKER_IMAGE):linux-x64 $(GO) test -tags binary,go_json ./...
+	$(DOCKER) run --rm -v $(GOPATH):/go -e GOPATH=/go -e GOCACHE=/go-cache -e CGO_CPPFLAGS=-DBUILD_IMAGE=$(call image_id,linux-x64) -e GOWORK=off -v $(shell pwd):/go/src/$(GO_PKG) -v $(shell go env GOCACHE):/go-cache -u `stat -c "%u:%g" $(shell go env GOCACHE)` --ulimit memlock=67108864 -w /go/src/$(GO_PKG) $(DOCKER_IMAGE):linux-x64 $(GO) test -tags binary,go_json,$(SIZE_TAGS) ./...
 
 docker: force
 	$(DOCKER) run --rm -v $(GOPATH):/go -e GOPATH=/go -e GOCACHE=/go-cache -e CGO_CPPFLAGS=-DBUILD_IMAGE=$(call image_id,$(TARGET_OS)-$(TARGET_ARCH)) -e GOWORK=off -v $(shell pwd):/go/src/$(GO_PKG) -v $(shell go env GOCACHE):/go-cache -u `stat -c "%u:%g" $(shell go env GOCACHE)` --ulimit memlock=67108864 -w /go/src/$(GO_PKG) $(DOCKER_IMAGE):$(TARGET_OS)-$(TARGET_ARCH)

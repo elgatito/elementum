@@ -91,7 +91,7 @@ fi
 
 source $LOCAL_ENV/.env
 
-TAGS="binary,go_json"
+TAGS="binary,go_json,nomsgpack,validator_novalidatefn"
 
 # This will run with local go using libtorrent-go/local-env/ locally copied dependencies compilation.
 export LOCAL_ENV=$LOCAL_ENV
@@ -114,7 +114,7 @@ then
   manage
 elif [ "${DEST_ACTION}" == "library" ]
 then
-  TAGS="shared,go_json"
+  TAGS="shared,go_json,nomsgpack,validator_novalidatefn"
   set -e
   test go build -ldflags="-w -X github.com/elgatito/elementum/util/ident.Version=${GIT_VERSION}" -tags $TAGS -buildmode=c-shared -o /var/tmp/${DEST_LIBRARY} .
   test chmod +x /var/tmp/elementum*
