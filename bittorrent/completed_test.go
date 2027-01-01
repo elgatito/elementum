@@ -88,6 +88,10 @@ func TestSeedLimitReached(t *testing.T) {
 
 	for i, c := range cases {
 		s := &Service{config: &c.cfg}
+		if got := s.seedLimitReached(c.tor, &c.ts, 100); got != "" {
+			t.Errorf("case %d: got %q with no file chosen", i, got)
+		}
+		c.ts.TotalWanted = 1
 		if got := s.seedLimitReached(c.tor, &c.ts, 100); got != c.want {
 			t.Errorf("case %d: got %q, want %q", i, got, c.want)
 		}

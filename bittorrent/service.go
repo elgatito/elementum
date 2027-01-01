@@ -1675,7 +1675,8 @@ func (s *Service) onDownloadProgress() {
 
 // seedLimitReached returns the reason a finished torrent should stop seeding, or empty string if no limit is reached
 func (s *Service) seedLimitReached(t *Torrent, ts *TorrentStatus, progress int) string {
-	if t.IsMemoryStorage() || s.config.SeedForever {
+	// With no file chosen yet libtorrent calls it finished, and a paused one would not start when a file is chosen
+	if t.IsMemoryStorage() || s.config.SeedForever || ts.TotalWanted == 0 {
 		return ""
 	}
 
