@@ -153,3 +153,24 @@ func TestAssignTorrentChecksTheItem(t *testing.T) {
 		}
 	}
 }
+
+func TestAddTorrentRefuses(t *testing.T) {
+	add := func(body string) bool {
+		return badRequest(func(c *gin.Context) {
+			c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+			Server{}.AddTorrent(c)
+		})
+	}
+	const magnet = `"magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10"`
+	for _, b := range []string{
+		``, `{`, `{}`, `{"uri": ""}`, `{"uri": "http://example.com/a.torrent"}`, `{"uri": "file:///etc/passwd"}`, `{"uri": "/etc/passwd"}`,
+		`{"uri": ` + magnet + `, "item": {"media_type": "show", "tmdb_id": 1}}`,
+		`{"uri": ` + magnet + `, "item": {"media_type": "movie"}}`,
+		`{"uri": ` + magnet + `, "item": {"media_type": "episode", "tmdb_id": 1}}`,
+		`{"uri": ` + magnet + `, "item": {"media_type": "episode", "tmdb_id": 1, "season": 1, "episode": 0}}`,
+	} {
+		if !add(b) {
+			t.Error(b)
+		}
+	}
+}

@@ -628,6 +628,30 @@ func (e TorrentMediaType) Valid() bool {
 	}
 }
 
+// Defines values for TorrentAddedStatus.
+const (
+	TorrentAddedStatusChooseFiles TorrentAddedStatus = "choose_files"
+	TorrentAddedStatusDownloading TorrentAddedStatus = "downloading"
+	TorrentAddedStatusExists      TorrentAddedStatus = "exists"
+	TorrentAddedStatusResolving   TorrentAddedStatus = "resolving"
+)
+
+// Valid indicates whether the value is a known member of the TorrentAddedStatus enum.
+func (e TorrentAddedStatus) Valid() bool {
+	switch e {
+	case TorrentAddedStatusChooseFiles:
+		return true
+	case TorrentAddedStatusDownloading:
+		return true
+	case TorrentAddedStatusExists:
+		return true
+	case TorrentAddedStatusResolving:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TorrentItemMediaType.
 const (
 	TorrentItemMediaTypeEpisode TorrentItemMediaType = "episode"
@@ -2061,6 +2085,26 @@ type Torrent struct {
 // TorrentMediaType Set together with tmdb_id.
 type TorrentMediaType string
 
+// TorrentAdded defines model for TorrentAdded.
+type TorrentAdded struct {
+	// InfoHash Lower-case.
+	//
+	// Example: 08ada5a7a6183aae1e09d831df6748d566095a10
+	InfoHash string `json:"info_hash"`
+
+	// Status - `downloading`: added, and files are chosen.
+	// - `choose_files`: added, nothing is chosen: several files fit, or it is an archive.
+	// - `resolving`: no metadata of the magnet after 20 s; it goes on in the background until `magnet_resolve_timeout`.
+	// - `exists`: it was in the list before, nothing was changed.
+	Status TorrentAddedStatus `json:"status"`
+}
+
+// TorrentAddedStatus - `downloading`: added, and files are chosen.
+// - `choose_files`: added, nothing is chosen: several files fit, or it is an archive.
+// - `resolving`: no metadata of the magnet after 20 s; it goes on in the background until `magnet_resolve_timeout`.
+// - `exists`: it was in the list before, nothing was changed.
+type TorrentAddedStatus string
+
 // TorrentFile defines model for TorrentFile.
 type TorrentFile struct {
 	Download bool `json:"download"`
@@ -2099,6 +2143,16 @@ type TorrentItem struct {
 
 // TorrentItemMediaType defines model for TorrentItem.MediaType.
 type TorrentItemMediaType string
+
+// TorrentNew defines model for TorrentNew.
+type TorrentNew struct {
+	// AllFiles Download all files instead of choosing.
+	AllFiles *bool        `json:"all_files,omitempty"`
+	Item     *TorrentItem `json:"item,omitempty"`
+
+	// Uri A magnet, or a `uri` of the item's stream search.
+	Uri string `json:"uri"`
+}
 
 // TorrentState defines model for TorrentState.
 type TorrentState string
@@ -2796,6 +2850,9 @@ type RunSettingActionJSONRequestBody = SettingAction
 // SetAppLanguageJSONRequestBody defines body for SetAppLanguage for application/json ContentType.
 type SetAppLanguageJSONRequestBody = AppLanguage
 
+// AddTorrentJSONRequestBody defines body for AddTorrent for application/json ContentType.
+type AddTorrentJSONRequestBody = TorrentNew
+
 // SetTorrentFileJSONRequestBody defines body for SetTorrentFile for application/json ContentType.
 type SetTorrentFileJSONRequestBody = TorrentFileChange
 
@@ -2963,6 +3020,9 @@ type ServerInterface interface {
 	// ListTorrents Active torrents (the same ones Kodi's torrent list shows)
 	// (GET /torrents)
 	ListTorrents(c *gin.Context)
+	// AddTorrent Add a torrent and download it
+	// (POST /torrents)
+	AddTorrent(c *gin.Context)
 	// PauseAllTorrents Pause all torrents
 	// (POST /torrents/pause)
 	PauseAllTorrents(c *gin.Context)
@@ -4847,6 +4907,19 @@ func (siw *ServerInterfaceWrapper) ListTorrents(c *gin.Context) {
 	siw.Handler.ListTorrents(c)
 }
 
+// AddTorrent operation middleware
+func (siw *ServerInterfaceWrapper) AddTorrent(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AddTorrent(c)
+}
+
 // PauseAllTorrents operation middleware
 func (siw *ServerInterfaceWrapper) PauseAllTorrents(c *gin.Context) {
 
@@ -5761,6 +5834,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/hls/:token/:file", wrapper.GetHls)
 	router.POST(options.BaseURL+"/playback/:id/progress", wrapper.ReportPlaybackProgress)
 	router.GET(options.BaseURL+"/torrents", wrapper.ListTorrents)
+	router.POST(options.BaseURL+"/torrents", wrapper.AddTorrent)
 	router.POST(options.BaseURL+"/torrents/pause", wrapper.PauseAllTorrents)
 	router.POST(options.BaseURL+"/torrents/resume", wrapper.ResumeAllTorrents)
 	router.GET(options.BaseURL+"/torrents/:info_hash/files", wrapper.ListTorrentFiles)

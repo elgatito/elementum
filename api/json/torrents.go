@@ -1,9 +1,11 @@
 package jsonapi
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
+	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/ui"
 )
@@ -148,12 +151,126 @@ func (Server) RecheckTorrent(c *gin.Context, hash InfoHashParam) {
 	torrentAction(c, hash, (*bittorrent.Torrent).ForceRecheck)
 }
 
-// AssignTorrent also changes what the torrent is known to be for, which its files are played, listed and moved by.
-func (Server) AssignTorrent(c *gin.Context, hash InfoHashParam) {
-	b := body[TorrentItem](c)
+// addWait is how long AddTorrent waits for a magnet's metadata before it answers.
+const addWait = 20 * time.Second
+
+// AddTorrent adds a torrent to download, as api.AddTorrent does for Kodi and the Web UI.
+func (Server) AddTorrent(c *gin.Context) {
+	b := body[TorrentNew](c)
 	if b == nil {
 		return
 	}
+	var cached []*bittorrent.TorrentFile
+	if i := b.Item; i != nil {
+		if f := checkItem(i); f != nil {
+			fail(c, f)
+			return
+		}
+		switch {
+		case i.MediaType == TorrentItemMediaTypeMovie:
+			cached, _ = providers.GetCachedTorrents(strconv.Itoa(i.TmdbId))
+		case i.Episode != nil:
+			cached, _ = providers.GetCachedTorrents(providers.EpisodeCacheKey(i.TmdbId, *i.Season, *i.Episode))
+		}
+	}
+	uri, hash, ok := playableURI(b.Uri, cached, config.Get().TemporaryPath)
+	if !ok {
+		fail(c, bad("uri must be a magnet or a result of the item's stream search"))
+		return
+	}
+	if sessions.bts.GetTorrentByHash(hash) != nil {
+		c.JSON(http.StatusCreated, TorrentAdded{InfoHash: hash, Status: TorrentAddedStatusExists})
+		return
+	}
+	if config.Get().DownloadPath == "." {
+		fail(c, bad("the download folder is not set"))
+		return
+	}
+	var id int
+	var item database.BTItem
+	if b.Item != nil {
+		if id, item = assignedItem(b.Item); id == 0 {
+			fail(c, tmdbNotFound)
+			return
+		}
+	}
+
+	// Its own goroutine: a client that leaves does not stop the download it asked for
+	type result struct {
+		added TorrentAdded
+		err   error
+	}
+	done := make(chan result, 1)
+	go func(bts *bittorrent.Service) {
+		added, err := addTorrent(bts, uri, id, item, b.AllFiles != nil && *b.AllFiles)
+		if err != nil {
+			log.Errorf("Could not add torrent: %s", err)
+		}
+		done <- result{added, err}
+	}(sessions.bts)
+
+	select {
+	case r := <-done:
+		if r.err != nil {
+			fail(c, failed(http.StatusInternalServerError, ErrorCodeInternalError, "could not add the torrent"))
+			return
+		}
+		c.JSON(http.StatusCreated, r.added)
+	case <-time.After(addWait):
+		c.JSON(http.StatusCreated, TorrentAdded{InfoHash: hash, Status: TorrentAddedStatusResolving})
+	case <-c.Request.Context().Done():
+	}
+}
+
+// addTorrent adds the torrent to file storage and chooses what of it to download; id 0 when it is for nothing known.
+func addTorrent(bts *bittorrent.Service, uri string, id int, item database.BTItem, allFiles bool) (TorrentAdded, error) {
+	t, err := bts.AddTorrent(nil, bittorrent.AddOptions{URI: uri, DownloadStorage: config.StorageFile, FirstTime: true, AddedTime: time.Now()})
+	if err != nil {
+		return TorrentAdded{}, err
+	}
+	// A removal or the shutdown ends the wait for metadata without an error
+	if t.Closer.IsSet() || !t.HasMetadata() {
+		return TorrentAdded{}, errors.New("closed before its metadata came")
+	}
+	hash := t.InfoHash()
+	// Before the files are chosen, which are saved to this entry
+	if err := database.GetStorm().UpdateBTItem(hash, id, item.Type, []string{}, t.Name(), item.ShowID, item.Season, item.Episode); err != nil {
+		log.Errorf("Could not save torrent %s: %s", hash, err)
+	}
+	t.FetchDBItem()
+	if id != 0 {
+		bts.LinkTorrent(id, hash, t.GetMetadata())
+	}
+
+	status := TorrentAddedStatusDownloading
+	if allFiles {
+		t.DownloadAllFiles()
+	} else {
+		// External never asks, and Background keeps the torrent when the player closes
+		params := bittorrent.PlayerParams{
+			External: true, Background: true, ContentType: item.Type, TMDBId: id, ShowID: item.ShowID, Season: item.Season, Episode: item.Episode,
+			OriginalIndex: -1, FileIndex: -1, NextOriginalIndex: -1, NextFileIndex: -1, MinSize: -1, KodiPosition: -1,
+		}
+		player := bittorrent.NewPlayer(bts, params, nil)
+		player.SetTorrent(t)
+		if file, _, err := t.ChooseFile(player, ui.For(nil)); err == nil && file != nil {
+			t.DownloadFile(file)
+		} else {
+			log.Infof("No file of %s is chosen: %v", t.Name(), err)
+			status = TorrentAddedStatusChooseFiles
+			// Resume data of an earlier download keeps its files selected
+			for _, f := range t.DownloadingFiles() {
+				f.Selected = true
+			}
+		}
+		player.Close()
+	}
+	t.SaveDBFiles()
+	return TorrentAdded{InfoHash: hash, Status: status}, nil
+}
+
+// checkItem validates what a torrent is said to be for.
+func checkItem(b *TorrentItem) *failure {
 	episode := b.MediaType == TorrentItemMediaTypeEpisode
 	f := checkParams(nil, nil, b.MediaType)
 	switch {
@@ -165,6 +282,16 @@ func (Server) AssignTorrent(c *gin.Context, hash InfoHashParam) {
 	case episode && b.Episode != nil && *b.Episode < 1:
 		f = bad("episode must be 1 or more")
 	}
+	return f
+}
+
+// AssignTorrent also changes what the torrent is known to be for, which its files are played, listed and moved by.
+func (Server) AssignTorrent(c *gin.Context, hash InfoHashParam) {
+	b := body[TorrentItem](c)
+	if b == nil {
+		return
+	}
+	f := checkItem(b)
 	var t *bittorrent.Torrent
 	if f == nil {
 		t, f = findTorrent(hash)

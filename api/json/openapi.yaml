@@ -1018,6 +1018,26 @@ paths:
                 items: { $ref: "#/components/schemas/Torrent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [torrents]
+      operationId: addTorrent
+      summary: Add a torrent and download it
+      description: Files are stored on disk, and one is chosen when Elementum can tell which.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TorrentNew" }
+      responses:
+        "201":
+          description: Added, or it was in the list before
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TorrentAdded" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
 
   /torrents/pause:
     post:
@@ -2621,6 +2641,26 @@ components:
         tmdb_id: { type: integer, minimum: 1, description: Of the movie or the show. }
         season: { type: integer, minimum: 0, description: "Required for an episode; 0 is specials." }
         episode: { type: integer, minimum: 1, description: The whole season when left out. }
+    TorrentNew:
+      type: object
+      required: [uri]
+      properties:
+        uri: { type: string, description: "A magnet, or a `uri` of the item's stream search." }
+        item: { $ref: "#/components/schemas/TorrentItem" }
+        all_files: { type: boolean, description: Download all files instead of choosing. }
+    TorrentAdded:
+      type: object
+      required: [info_hash, status]
+      properties:
+        info_hash: { type: string, description: Lower-case., example: "08ada5a7a6183aae1e09d831df6748d566095a10" }
+        status:
+          type: string
+          enum: [downloading, choose_files, resolving, exists]
+          description: |
+            - `downloading`: added, and files are chosen.
+            - `choose_files`: added, nothing is chosen: several files fit, or it is an archive.
+            - `resolving`: no metadata of the magnet after 20 s; it goes on in the background until `magnet_resolve_timeout`.
+            - `exists`: it was in the list before, nothing was changed.
     TorrentState:
       type: string
       enum: [queued, checking, finding, downloading, finished, seeding, allocating, stalled, paused, buffering, playing]
