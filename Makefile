@@ -287,18 +287,23 @@ prepare: force
 prepare_windows:
 	# $(GO) get -u -x github.com/yusufpapurcu/wmi
 
+# Go does not see that the C++ libraries of an image have changed, and links what it compiled for the old ones. With the image's ID
+# in a flag it compiles again. An image that is not here yet is pulled first, as `docker run` would.
+image_id = $$($(DOCKER) image inspect $(DOCKER_IMAGE):$(1) >/dev/null 2>&1 || $(DOCKER) pull -q $(DOCKER_IMAGE):$(1) >&2; \
+	$(DOCKER) image inspect -f '{{.Id}}' $(DOCKER_IMAGE):$(1))
+
 build: force
 ifeq ($(TARGET_OS), windows)
 	# GOOS=windows $(GO) get -u -x github.com/yusufpapurcu/wmi
 endif
-	$(DOCKER) run --rm -v $(GOPATH):/go -e GOPATH=/go -e GOCACHE=/go-cache -e GOWORK=off -v $(shell pwd):/go/src/$(GO_PKG) -v $(shell go env GOCACHE):/go-cache -u `stat -c "%u:%g" $(shell go env GOCACHE)` --ulimit memlock=67108864 -w /go/src/$(GO_PKG) $(DOCKER_IMAGE):$(TARGET_OS)-$(TARGET_ARCH) make dist TARGET_OS=$(TARGET_OS) TARGET_ARCH=$(TARGET_ARCH) TARGET_SHARED=$(TARGET_SHARED) GIT_VERSION=$(GIT_VERSION) IS_RACE=$(IS_RACE)
+	$(DOCKER) run --rm -v $(GOPATH):/go -e GOPATH=/go -e GOCACHE=/go-cache -e CGO_CPPFLAGS=-DBUILD_IMAGE=$(call image_id,$(TARGET_OS)-$(TARGET_ARCH)) -e GOWORK=off -v $(shell pwd):/go/src/$(GO_PKG) -v $(shell go env GOCACHE):/go-cache -u `stat -c "%u:%g" $(shell go env GOCACHE)` --ulimit memlock=67108864 -w /go/src/$(GO_PKG) $(DOCKER_IMAGE):$(TARGET_OS)-$(TARGET_ARCH) make dist TARGET_OS=$(TARGET_OS) TARGET_ARCH=$(TARGET_ARCH) TARGET_SHARED=$(TARGET_SHARED) GIT_VERSION=$(GIT_VERSION) IS_RACE=$(IS_RACE)
 
 # Tests run natively, so only in the linux-x64 image (cross-compiled targets cannot execute them)
 test: force $(BUNDLED)
-	$(DOCKER) run --rm -v $(GOPATH):/go -e GOPATH=/go -e GOCACHE=/go-cache -e GOWORK=off -v $(shell pwd):/go/src/$(GO_PKG) -v $(shell go env GOCACHE):/go-cache -u `stat -c "%u:%g" $(shell go env GOCACHE)` --ulimit memlock=67108864 -w /go/src/$(GO_PKG) $(DOCKER_IMAGE):linux-x64 $(GO) test -tags binary,go_json ./...
+	$(DOCKER) run --rm -v $(GOPATH):/go -e GOPATH=/go -e GOCACHE=/go-cache -e CGO_CPPFLAGS=-DBUILD_IMAGE=$(call image_id,linux-x64) -e GOWORK=off -v $(shell pwd):/go/src/$(GO_PKG) -v $(shell go env GOCACHE):/go-cache -u `stat -c "%u:%g" $(shell go env GOCACHE)` --ulimit memlock=67108864 -w /go/src/$(GO_PKG) $(DOCKER_IMAGE):linux-x64 $(GO) test -tags binary,go_json ./...
 
 docker: force
-	$(DOCKER) run --rm -v $(GOPATH):/go -e GOPATH=/go -e GOCACHE=/go-cache -e GOWORK=off -v $(shell pwd):/go/src/$(GO_PKG) -v $(shell go env GOCACHE):/go-cache -u `stat -c "%u:%g" $(shell go env GOCACHE)` --ulimit memlock=67108864 -w /go/src/$(GO_PKG) $(DOCKER_IMAGE):$(TARGET_OS)-$(TARGET_ARCH)
+	$(DOCKER) run --rm -v $(GOPATH):/go -e GOPATH=/go -e GOCACHE=/go-cache -e CGO_CPPFLAGS=-DBUILD_IMAGE=$(call image_id,$(TARGET_OS)-$(TARGET_ARCH)) -e GOWORK=off -v $(shell pwd):/go/src/$(GO_PKG) -v $(shell go env GOCACHE):/go-cache -u `stat -c "%u:%g" $(shell go env GOCACHE)` --ulimit memlock=67108864 -w /go/src/$(GO_PKG) $(DOCKER_IMAGE):$(TARGET_OS)-$(TARGET_ARCH)
 
 strip: force
 	# Temporary disable strip
