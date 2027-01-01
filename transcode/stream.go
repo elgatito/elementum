@@ -317,6 +317,7 @@ func (r *run) next(ctx context.Context, n int) ([]byte, error) {
 			return nil, ErrClosed
 		case len(r.chunks) > 0 && r.chunks[0].segment == n:
 			c := r.chunks[0]
+			r.chunks[0] = chunk{} // else the array keeps the data
 			r.chunks = r.chunks[1:]
 			r.size -= len(c.data)
 			r.changed.Broadcast()

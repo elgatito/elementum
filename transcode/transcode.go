@@ -116,6 +116,9 @@ func avError(ret C.int) error {
 	return errors.New(C.GoString(&b[0]))
 }
 
+// maxDuration in seconds is for what a damaged or evil file tells: each segment of it takes memory.
+const maxDuration = 48 * 3600
+
 // Probe reads what is in a file, mostly from its start and its end. The reader has to end with ctx.
 func Probe(ctx context.Context, r io.ReadSeeker) (*Media, error) {
 	s, err := open(r, func() bool { return ctx.Err() != nil })
@@ -133,7 +136,7 @@ func (s *source) probe() (*Media, error) {
 	if ret < 0 {
 		return nil, avError(ret)
 	}
-	m := &Media{Container: C.GoString(&c.format[0]), Duration: float64(c.duration)}
+	m := &Media{Container: C.GoString(&c.format[0]), Duration: min(float64(c.duration), maxDuration)}
 	if name := containers[m.Container]; name != "" {
 		m.Container = name
 	}

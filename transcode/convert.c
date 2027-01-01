@@ -726,7 +726,7 @@ static int convert_some(tc_job *job, int parts, AVPacket **pkts, int n, AVFrame 
 		more = av_fifo_read(c.v.pkts, &p, 1) >= 0;
 		TRY(avcodec_send_packet(dec, p));
 		av_packet_free(&p);
-		while (count < TRIAL && (frames[count] = av_frame_alloc()) && avcodec_receive_frame(dec, frames[count]) >= 0) count++;
+		while (count < TRIAL && (frames[count] || (frames[count] = av_frame_alloc())) && avcodec_receive_frame(dec, frames[count]) >= 0) count++;
 	}
 	ret = count;
 end:
@@ -813,6 +813,7 @@ int tc_convert(tc_job *j, uintptr_t run)
 	int ret = 0;
 	AVFormatContext *sound = j->sound ? j->sound : j->film;
 	conv c = {.j = j, .run = run, .next = j->first + 1, .next_key = j->first + 1, .sound_time = -1, .level = j->level};
+	if (j->video >= j->film->nb_streams || j->audio >= (int)sound->nb_streams) return AVERROR_STREAM_NOT_FOUND; // the file has changed
 	AVPacket *pkt = av_packet_alloc();
 	c.vin = j->film->streams[j->video];
 	c.ain = j->audio >= 0 ? sound->streams[j->audio] : NULL;

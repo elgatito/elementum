@@ -53,7 +53,7 @@ typedef struct {
 int tc_open(AVFormatContext **in, uintptr_t src);
 void tc_close(AVFormatContext **in);
 int tc_probe(AVFormatContext *in, tc_media *m);
-int tc_subtitles(AVFormatContext *in, int stream, uintptr_t run);
+int tc_subtitles(AVFormatContext *in, uintptr_t run);
 void tc_lines(AVCodecContext *dec, AVPacket *pkt, int stream, double start, uintptr_t run);
 int tc_convert(tc_job *job, uintptr_t run);
 void tc_init(void);

@@ -45,7 +45,9 @@ int tc_open(AVFormatContext **in, uintptr_t src)
 		return ret;
 	}
 	if (!strcmp((*in)->iformat->name, "avi")) (*in)->flags |= AVFMT_FLAG_GENPTS; // it has decode times only
-	if ((ret = avformat_find_stream_info(*in, NULL)) < 0) tc_close(in);
+	ret = avformat_find_stream_info(*in, NULL);
+	if (ret >= 0) ret = (*in)->pb->error; // reading was stopped or failed, and streams may be missing: FFmpeg does not tell
+	if (ret < 0) tc_close(in);
 	return ret;
 }
 
@@ -129,14 +131,13 @@ int tc_probe(AVFormatContext *in, tc_media *m)
 	return 0;
 }
 
-int tc_subtitles(AVFormatContext *in, int stream, uintptr_t run)
+int tc_subtitles(AVFormatContext *in, uintptr_t run)
 {
-	int ret;
+	int ret, stream = 0;
 	AVPacket *pkt = av_packet_alloc();
 	AVCodecContext *dec = avcodec_alloc_context3(NULL);
-	if (stream < 0) stream = av_find_best_stream(in, AVMEDIA_TYPE_SUBTITLE, -1, -1, NULL, 0);
 	if (!pkt || !dec) ret = AVERROR(ENOMEM);
-	else if (stream < 0) ret = stream;
+	else if (!in->nb_streams) ret = AVERROR_STREAM_NOT_FOUND;
 	else if ((ret = avcodec_parameters_to_context(dec, in->streams[stream]->codecpar)) >= 0) {
 		dec->pkt_timebase = in->streams[stream]->time_base;
 		ret = avcodec_open2(dec, avcodec_find_decoder(dec->codec_id), NULL);

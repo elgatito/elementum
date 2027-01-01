@@ -393,6 +393,79 @@ func TestProbe(t *testing.T) {
 	}
 }
 
+// FFmpeg opens a film that it could read only the start of, without the streams that come later. The next request must open
+// it again.
+func TestUnreadable(t *testing.T) {
+	film, err := os.ReadFile("testdata/film.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := 0; end < len(film); end += 44000 {
+		failed := false
+		r := readSeeker{bytes.NewReader(film), func(at int64) error {
+			if at > int64(end) {
+				failed = true
+				return io.ErrUnexpectedEOF
+			}
+			return nil
+		}}
+		if f, err := open(r, func() bool { return false }); err == nil {
+			if f.close(); failed {
+				t.Errorf("opened with %d bytes", end)
+			}
+		}
+
+		s, n := newTestStream(t, "film.ts", "", stereo)
+		s.src.Film = func(context.Context) (Input, error) { return r, nil }
+		r.Seek(0, io.SeekStart)
+		first := s.WriteSegment(t.Context(), io.Discard, 0)
+		s.src.Film = opener("film.ts", n)
+		if err := s.WriteSegment(t.Context(), io.Discard, 0); err != nil {
+			t.Errorf("%d bytes, then all: %v, then %v", end, first, err)
+		}
+		s.Close()
+	}
+}
+
+// readSeeker asks may before each read that begins at an offset.
+type readSeeker struct {
+	*bytes.Reader
+	may func(at int64) error
+}
+
+func (r readSeeker) Close() error { return nil }
+
+func (r readSeeker) Read(b []byte) (int, error) {
+	at, _ := r.Seek(0, io.SeekCurrent)
+	if err := r.may(at); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(b)
+}
+
+// A stream that the file does not have any more must not crash Elementum.
+func TestChangedFile(t *testing.T) {
+	s, n := newTestStream(t, "film.mkv", "", stereo)
+	s.src.Film = opener("sound.ac3", n)
+	if err := s.WriteSegment(t.Context(), io.Discard, 0); err == nil {
+		t.Error("made a segment")
+	}
+}
+
+// A file can tell any duration, and each segment takes memory.
+func TestDuration(t *testing.T) {
+	film, err := os.ReadFile("testdata/film.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := bytes.Index(film, []byte{0x44, 0x89, 0x88}) + 3
+	binary.BigEndian.PutUint64(film[at:], math.Float64bits(1e12)) // milliseconds
+	m, err := Probe(t.Context(), bytes.NewReader(film))
+	if err != nil || m.Duration != maxDuration {
+		t.Errorf("%+v, %v", m, err)
+	}
+}
+
 // The converter goes on by itself into the next segment only, and a request decides what it does.
 func TestRequests(t *testing.T) {
 	defer func(n int) { maxAhead = n }(maxAhead)

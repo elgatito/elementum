@@ -98,7 +98,7 @@ func ReadLines(file []byte) (*Lines, error) {
 	l := &Lines{}
 	h := cgo.NewHandle(l)
 	defer h.Delete()
-	if ret := C.tc_subtitles(s.in, 0, C.uintptr_t(h)); ret < 0 {
+	if ret := C.tc_subtitles(s.in, C.uintptr_t(h)); ret < 0 {
 		return nil, avError(ret)
 	}
 	return l, nil
