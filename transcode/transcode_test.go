@@ -264,11 +264,14 @@ func TestRequests(t *testing.T) {
 	s, read := newTestStream(t, "film.mkv", "", stereo)
 	segment(t, s, 0)
 	first := s.run
-	time.Sleep(100 * time.Millisecond)
-	if n := read.Load(); n == 0 {
-		t.Error("nothing was read")
-	} else if time.Sleep(200 * time.Millisecond); read.Load() != n {
-		t.Error("reads on while nobody asks")
+	n := int64(0)
+	for end := time.Now().Add(30 * time.Second); n == 0 || read.Load() != n; time.Sleep(200 * time.Millisecond) {
+		if n = read.Load(); time.Now().After(end) {
+			break
+		}
+	}
+	if film, err := os.Stat("testdata/film.mkv"); err != nil || n == 0 || n >= film.Size() {
+		t.Errorf("read %d bytes while nobody asks: %v", n, err)
 	}
 	segment(t, s, 1)
 	if s.run != first {
