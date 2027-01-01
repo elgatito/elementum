@@ -302,7 +302,7 @@ func ShowEpisodes(ctx *gin.Context) {
 	var wg sync.WaitGroup
 	for idx, seasonNumber := range seasonsToShow {
 		wg.Go(func() {
-			defer logPanic("Could not show a season")
+			defer util.LogPanic("Could not show a season")
 
 			season := tmdb.GetSeason(showID, seasonNumber, language, true)
 			if season == nil {

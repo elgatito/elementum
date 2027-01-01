@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -374,7 +375,7 @@ func (as *AddonSearcher) call(method string, searchObject any) []*bittorrent.Tor
 		log.Errorf("Failed to unmarshal torrents: %s", err)
 	}
 
-	return torrents
+	return slices.DeleteFunc(torrents, func(t *bittorrent.TorrentFile) bool { return t == nil })
 }
 
 // SearchTimeout is how long providers are waited for

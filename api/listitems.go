@@ -3,7 +3,6 @@ package api
 import (
 	"fmt"
 	"net/url"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"sync"
@@ -14,6 +13,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/library/uid"
+	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -27,20 +27,13 @@ func listItems[T any](entries []*T, toItem func(*T) *xbmc.ListItem) xbmc.ListIte
 	for n, e := range entries {
 		if e != nil {
 			wg.Go(func() {
-				defer logPanic("Could not show an entry of the list")
+				defer util.LogPanic("Could not show an entry of the list")
 				items[n] = toItem(e)
 			})
 		}
 	}
 	wg.Wait()
 	return slices.DeleteFunc(items, func(i *xbmc.ListItem) bool { return i == nil })
-}
-
-// logPanic is for defer in a goroutine: outside of the request's own one a panic stops the whole program.
-func logPanic(what string) {
-	if r := recover(); r != nil {
-		log.Errorf("%s: %v\n%s", what, r, debug.Stack())
-	}
 }
 
 // pageIDs returns the ids of a page.

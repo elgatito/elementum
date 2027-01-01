@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,13 +136,12 @@ func tmdbCheckDomain() bool {
 }
 
 // ImageURL ...
-func ImageURL(uri string, size ImageQualityIdentifier) (imageURL string) {
+func ImageURL(uri string, size ImageQualityIdentifier) string {
 	if uri == "" {
 		return ""
 	}
-
-	imageURL, _ = url.JoinPath(imageEndpoint, string(size), uri)
-	return
+	// Not url.JoinPath: a list has thousands of them, that made a fifth of its garbage
+	return imageEndpoint + string(size) + "/" + strings.TrimPrefix(uri, "/")
 }
 
 // getMany fetches items for ids concurrently, keeping their order.
@@ -155,6 +153,7 @@ func getMany[T any](ids []int, fetch func(int) *T) []*T {
 	for i, id := range ids {
 		go func() {
 			defer wg.Done()
+			defer util.LogPanic("Could not get an item from TMDB")
 			items[i] = fetch(id)
 		}()
 	}
@@ -433,7 +432,7 @@ func GetLanguages(language string) []*Language {
 
 // GetCastMembers returns formatted cast members
 func (credits *Credits) GetCastMembers() []xbmc.ListItemCastMember {
-	res := make([]xbmc.ListItemCastMember, 0)
+	res := make([]xbmc.ListItemCastMember, 0, len(credits.Cast))
 	for _, cast := range credits.Cast {
 		res = append(res, xbmc.ListItemCastMember{
 			Name:      cast.Name,
@@ -610,6 +609,7 @@ func listEntities[T any](endpoint string, params napping.Params, page int, perPa
 		wg.Add(1)
 		go func(currentPage int) {
 			defer wg.Done()
+			defer util.LogPanic("Could not get a list from TMDB")
 			var results *EntityList
 			pageParams := napping.Params{
 				"page": strconv.Itoa(currentPage + 1),
@@ -656,6 +656,7 @@ func listEntities[T any](endpoint string, params napping.Params, page int, perPa
 
 				go func(rindex int, tmdbId int) {
 					defer wgItems.Done()
+					defer util.LogPanic("Could not get an item from TMDB")
 					items[rindex] = get(tmdbId, params["language"])
 				}(rindex, entity.ID)
 			}

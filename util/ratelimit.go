@@ -14,6 +14,8 @@ import (
 
 var log = logging.MustGetLogger("ratelimit")
 
+const maxCoolDown = time.Minute
+
 // A RateLimiter limits the rate at which an action can be performed.  It
 // applies neither smoothing (like one could achieve in a token bucket system)
 // nor does it offer any conception of warmup, wherein the rate of actions
@@ -130,7 +132,8 @@ func (r *RateLimiter) CoolDown(headers http.Header) {
 		if coolDown == 0 {
 			timeout = time.Duration(300) * time.Millisecond
 		}
-		time.Sleep(timeout)
+		// Everybody waits for it. A service can ask for hours, like until the quota of the next day: better an error then
+		time.Sleep(min(timeout, maxCoolDown))
 		r.mtx.Unlock()
 
 		r.ForceWait()

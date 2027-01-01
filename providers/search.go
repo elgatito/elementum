@@ -14,6 +14,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/ui"
+	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -102,6 +103,7 @@ func searchAll[S any](xbmcHost *xbmc.XBMCHost, searchers []S, sortType int, isSi
 			wg.Add(1)
 			go func(searcher S) {
 				defer wg.Done()
+				defer util.LogPanic("A provider failed")
 				for _, torrent := range search(searcher) {
 					torrentsChan <- torrent
 				}
@@ -142,9 +144,10 @@ func processLinks(xbmcHost *xbmc.XBMCHost, torrentsChan chan *bittorrent.Torrent
 			// Resolves a copy: after the timeout it still runs, while the torrent is already used below
 			resolved := make(chan *bittorrent.TorrentFile, 1)
 			go func(t bittorrent.TorrentFile) {
+				defer close(resolved)
+				defer util.LogPanic("Could not read a torrent file")
 				if err := t.Resolve(); err != nil {
 					log.Warningf("Resolve failed for %s : %s", t.URI, err.Error())
-					close(resolved)
 					return
 				}
 				resolved <- &t
