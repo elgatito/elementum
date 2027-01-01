@@ -11,6 +11,7 @@ import (
 	"time"
 
 	jsonapi "github.com/elgatito/elementum/api/json"
+	mcpapi "github.com/elgatito/elementum/api/mcp"
 	"github.com/elgatito/elementum/api/repository"
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
@@ -18,6 +19,7 @@ import (
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/trakt"
 	"github.com/elgatito/elementum/util"
+	"github.com/elgatito/elementum/util/ident"
 
 	"github.com/dustin/go-humanize"
 	"github.com/gin-gonic/gin"
@@ -152,6 +154,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 	gin.SetMode(gin.ReleaseMode)
 
 	jsonapi.Register(r, s)
+	mcpapi.Register(r, ident.GetVersion())
 
 	r.GET("/", Index(s))
 	r.GET("/playtorrent", PlayTorrent)

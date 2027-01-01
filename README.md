@@ -33,7 +33,7 @@ make bundle    # from checkouts next to this one, else from GitHub; BUNDLE_SOURC
 | Server for client apps | Any of the above. Clients such as the Samsung TV app ([elementum-tizen](https://github.com/ElementumOrg/elementum-tizen)) browse, search and play through the [JSON API](#json-api-api). | As the mode it runs in |
 | Remote Kodi | Elementum on one machine, Kodi with the add-on on another: `-remoteHost` / `-remotePort` point at Kodi. | Kodi add-on settings |
 
-Everything is served on one port (`-localPort`, default `65220`): the JSON API under `/api`, the routes the Kodi add-on uses, the torrent Web UI under `/web`, and the files being streamed.
+Everything is served on one port (`-localPort`, default `65220`): the JSON API under `/api`, the [MCP server](#ai-clients-mcp) for AI clients at `/mcp`, the routes the Kodi add-on uses, the torrent Web UI under `/web`, and the files being streamed.
 
 A minimal standalone start:
 
@@ -166,9 +166,42 @@ With "Make Elementum available at elementum.local in the local network" (setting
 
 - Set a login (`-localLogin` / `-localPassword`) on any network you do not fully trust. Without credentials anyone who can reach the port can use it.
 - Browsers may call the JSON API (`/api`) from any origin (CORS), as apps need, except `/api/settings`, which only TV apps and clients that are not web pages may. The other routes (Kodi's and the Web UI) refuse requests a browser makes for another web site (`Sec-Fetch-Site: cross-site`, or an `Origin` of another host), so a page you visit cannot trigger `/shutdown` or `/playuri` through your browser.
+- [`/mcp`](#ai-clients-mcp) follows the same login as everything else; without one, everyone on the network who can reach the port can use it, as with the API, and it refuses requests through a reverse proxy on the same machine. Whether an AI client asks you before it runs a tool depends on how the client is set up, and `remove_torrent` with `delete_files` deletes downloaded data.
 - `/files/` has no login at all.
 - UI notifications sent to HTTP clients can contain file paths or URLs from error messages.
 - The settings file holds tokens and passwords: keep it private (it is created `0600`), and do not share it.
+
+# AI clients (MCP)
+
+Elementum is also an MCP ([Model Context Protocol](https://modelcontextprotocol.io)) server, so an AI assistant can use it for you. It listens at `http://<host>:65220/mcp` (Streamable HTTP), on the same port and with the same login as the rest.
+
+An AI can find movies and shows, read and change the library, watched state and the linked tracker's lists, search for torrents, and add, control and remove them. It cannot start playback or change settings.
+
+Claude Code:
+
+```sh
+claude mcp add --transport http elementum http://127.0.0.1:65220/mcp
+
+# with a login
+claude mcp add --transport http elementum http://127.0.0.1:65220/mcp \
+  --header "Authorization: Basic $(printf '%s' 'login:password' | base64)"
+```
+
+Other clients usually take a JSON entry like this one. `headers` is only needed with a login; its value is `Basic ` and the base64 of `login:password`.
+
+```json
+{
+  "mcpServers": {
+    "elementum": {
+      "type": "http",
+      "url": "http://127.0.0.1:65220/mcp",
+      "headers": { "Authorization": "Basic bG9naW46cGFzc3dvcmQ=" }
+    }
+  }
+}
+```
+
+Then ask in plain words, for example: "Find a well rated French thriller from the 90s and download it in 1080p."
 
 # Supported platforms
 
