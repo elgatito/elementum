@@ -178,7 +178,12 @@ func (Server) AddTorrent(c *gin.Context) {
 		fail(c, bad("uri must be a magnet or a result of the item's stream search"))
 		return
 	}
-	if sessions.bts.GetTorrentByHash(hash) != nil {
+	old, allFiles := sessions.bts.GetTorrentByHash(hash), derefOr(b.AllFiles)
+	if old != nil && old.IsMemoryStorage() {
+		fail(c, bad("the torrent plays from memory now and is not kept: add it after the playback"))
+		return
+	}
+	if old != nil && (!old.HasMetadata() || b.Item == nil && !allFiles) {
 		c.JSON(http.StatusCreated, TorrentAdded{InfoHash: hash, Status: TorrentAddedStatusExists})
 		return
 	}
@@ -202,7 +207,7 @@ func (Server) AddTorrent(c *gin.Context) {
 	}
 	done := make(chan result, 1)
 	go func(bts *bittorrent.Service) {
-		added, err := addTorrent(bts, uri, id, item, b.AllFiles != nil && *b.AllFiles)
+		added, err := addTorrent(bts, old, uri, id, item, allFiles)
 		if err != nil {
 			log.Errorf("Could not add torrent: %s", err)
 		}
@@ -222,51 +227,59 @@ func (Server) AddTorrent(c *gin.Context) {
 	}
 }
 
-// addTorrent adds the torrent to file storage and chooses what of it to download; id 0 when it is for nothing known.
-func addTorrent(bts *bittorrent.Service, uri string, id int, item database.BTItem, allFiles bool) (TorrentAdded, error) {
-	t, err := bts.AddTorrent(nil, bittorrent.AddOptions{URI: uri, DownloadStorage: config.StorageFile, FirstTime: true, AddedTime: time.Now()})
-	if err != nil {
-		return TorrentAdded{}, err
+// addTorrent adds the torrent to file storage, unless t is given, and chooses what more of it to download; id 0 when it is
+// for nothing known.
+func addTorrent(bts *bittorrent.Service, t *bittorrent.Torrent, uri string, id int, item database.BTItem, allFiles bool) (TorrentAdded, error) {
+	if t == nil {
+		var err error
+		if t, err = bts.AddTorrent(nil, bittorrent.AddOptions{URI: uri, DownloadStorage: config.StorageFile, FirstTime: true, AddedTime: time.Now()}); err != nil {
+			return TorrentAdded{}, err
+		}
 	}
 	// A removal or the shutdown ends the wait for metadata without an error
 	if t.Closer.IsSet() || !t.HasMetadata() {
 		return TorrentAdded{}, errors.New("closed before its metadata came")
 	}
-	hash := t.InfoHash()
 	// Before the files are chosen, which are saved to this entry
-	if err := database.GetStorm().UpdateBTItem(hash, id, item.Type, []string{}, t.Name(), item.ShowID, item.Season, item.Episode); err != nil {
-		log.Errorf("Could not save torrent %s: %s", hash, err)
-	}
-	t.FetchDBItem()
-	if id != 0 {
-		bts.LinkTorrent(id, hash, t.GetMetadata())
+	hash := t.InfoHash()
+	if id != 0 || database.GetStorm().GetBTItem(hash) == nil {
+		if err := assign(bts, t, id, item); err != nil {
+			log.Errorf("Could not save torrent %s: %s", hash, err)
+		}
 	}
 
 	status := TorrentAddedStatusDownloading
 	if allFiles {
 		t.DownloadAllFiles()
+	} else if file, err := t.ChooseFileFor(id, item); err == nil && file != nil {
+		t.DownloadFile(file)
 	} else {
-		// External never asks, and Background keeps the torrent when the player closes
-		params := bittorrent.PlayerParams{
-			External: true, Background: true, ContentType: item.Type, TMDBId: id, ShowID: item.ShowID, Season: item.Season, Episode: item.Episode,
-			OriginalIndex: -1, FileIndex: -1, NextOriginalIndex: -1, NextFileIndex: -1, MinSize: -1, KodiPosition: -1,
+		log.Infof("No file of %s is chosen: %v", t.Name(), err)
+		status = TorrentAddedStatusChooseFiles
+		// Resume data of an earlier download keeps its files selected
+		for _, f := range t.DownloadingFiles() {
+			f.Selected = true
 		}
-		player := bittorrent.NewPlayer(bts, params, nil)
-		player.SetTorrent(t)
-		if file, _, err := t.ChooseFile(player, ui.For(nil)); err == nil && file != nil {
-			t.DownloadFile(file)
-		} else {
-			log.Infof("No file of %s is chosen: %v", t.Name(), err)
-			status = TorrentAddedStatusChooseFiles
-			// Resume data of an earlier download keeps its files selected
-			for _, f := range t.DownloadingFiles() {
-				f.Selected = true
-			}
-		}
-		player.Close()
 	}
 	t.SaveDBFiles()
+	if status == TorrentAddedStatusDownloading {
+		t.Resume() // one that was here can be paused, also by a seeding limit
+	}
 	return TorrentAdded{InfoHash: hash, Status: status}, nil
+}
+
+// assign saves what the torrent is for, and keeps its files and the search it was found by.
+func assign(bts *bittorrent.Service, t *bittorrent.Torrent, id int, item database.BTItem) error {
+	hash, files, query := t.InfoHash(), []string{}, t.Name()
+	if old := database.GetStorm().GetBTItem(hash); old != nil {
+		files, query = old.Files, old.Query
+	}
+	if id != 0 {
+		bts.LinkTorrent(id, hash, t.GetMetadata())
+	}
+	err := database.GetStorm().UpdateBTItem(hash, id, item.Type, files, query, item.ShowID, item.Season, item.Episode)
+	t.FetchDBItem()
+	return err
 }
 
 // checkItem validates what a torrent is said to be for.
@@ -309,19 +322,11 @@ func (Server) AssignTorrent(c *gin.Context, hash InfoHashParam) {
 		fail(c, tmdbNotFound)
 		return
 	}
-	hash = t.InfoHash()
-	sessions.bts.LinkTorrent(id, hash, t.GetMetadata())
-	var files []string
-	query := ""
-	if old := database.GetStorm().GetBTItem(hash); old != nil {
-		files, query = old.Files, old.Query
-	}
-	if err := database.GetStorm().UpdateBTItem(hash, id, item.Type, files, query, item.ShowID, item.Season, item.Episode); err != nil {
-		log.Errorf("Could not assign torrent %s: %s", hash, err)
+	if err := assign(sessions.bts, t, id, item); err != nil {
+		log.Errorf("Could not assign torrent %s: %s", t.InfoHash(), err)
 		fail(c, failed(http.StatusInternalServerError, ErrorCodeInternalError, "could not save"))
 		return
 	}
-	t.FetchDBItem()
 	c.Status(http.StatusNoContent)
 }
 

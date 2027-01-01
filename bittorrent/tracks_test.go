@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/database"
 )
 
 const gb = 1 << 30
@@ -155,8 +156,12 @@ func TestReadersShareBySize(t *testing.T) {
 func TestSelectTrack(t *testing.T) {
 	tor := newTestTorrent(t)
 	testReader(t, tor, config.StorageMemory)
+	tor.IsPaused.Store(true)
 	if err := tor.SelectTrack(t.Context(), tor.files[1]); err != nil || !tor.files[1].Selected {
 		t.Errorf("a file that is there: %v", err)
+	}
+	if tor.IsPaused.Load() { // its first piece can be there with the end of the film
+		t.Error("the torrent is still paused")
 	}
 	st := *tor.GetStatus()
 	st.Pieces = Bitfield{0}
@@ -165,5 +170,20 @@ func TestSelectTrack(t *testing.T) {
 	defer cancel()
 	if err := tor.SelectTrack(ctx, tor.files[2]); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a file that does not come: %v", err)
+	}
+}
+
+func TestChooseFileFor(t *testing.T) {
+	tor := torrentOf(nil, "Show/Show.S01E01.mkv", "Show/Show.S01E02.mkv")
+	tor.PlayerAttached.Store(1)
+	tor.HasNextFile.Store(true)
+	if f, err := tor.ChooseFileFor(0, database.BTItem{Type: episodeType, Season: 1, Episode: 2}); err != nil || f != tor.files[1] {
+		t.Errorf("%v, %v", f, err)
+	}
+	if _, err := tor.ChooseFileFor(0, database.BTItem{}); !errors.Is(err, ErrChooseFile) {
+		t.Errorf("nothing tells which: %v", err)
+	}
+	if tor.PlayerAttached.Load() != 1 || !tor.HasNextFile.Load() {
+		t.Error("the player of the torrent is disturbed")
 	}
 }

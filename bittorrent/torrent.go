@@ -1117,6 +1117,7 @@ func (t *Torrent) SelectTrack(ctx context.Context, f *File) error {
 		if !t.IsMemoryStorage() {
 			t.SaveDBFiles()
 		}
+		t.Resume() // a seeding limit may have paused it while it plays
 	}
 
 	piece := t.byteRegionPieces(f.Offset, 1).Begin
@@ -2110,6 +2111,16 @@ func (t *Torrent) SelectDownloadFiles(btp *Player) {
 
 	t.DownloadFiles(toDownload)
 	t.SaveDBFiles()
+}
+
+// ChooseFileFor finds the file of a movie or an episode, and never asks. It attaches no player: that would reset the state of
+// one that plays the torrent now.
+func (t *Torrent) ChooseFileFor(id int, item database.BTItem) (*File, error) {
+	f, _, err := t.ChooseFile(&Player{s: t.Service, t: t, p: &PlayerParams{
+		External: true, ContentType: item.Type, TMDBId: id, ShowID: item.ShowID, Season: item.Season, Episode: item.Episode,
+		OriginalIndex: -1, FileIndex: -1, MinSize: -1,
+	}}, ui.For(nil))
+	return f, err
 }
 
 // ChooseFile opens file selector if not provided with Player, otherwise tries to detect what to open.

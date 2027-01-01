@@ -2658,10 +2658,10 @@ components:
           type: string
           enum: [downloading, choose_files, resolving, exists]
           description: |
-            - `downloading`: added, and files are chosen.
-            - `choose_files`: added, nothing is chosen: several files fit, or it is an archive.
+            - `downloading`: files are chosen. A torrent that was in the list before goes on with them, when the request has an `item` or `all_files`.
+            - `choose_files`: nothing more is chosen: several files fit, or it is an archive.
             - `resolving`: no metadata of the magnet after 20 s; it goes on in the background until `magnet_resolve_timeout`.
-            - `exists`: it was in the list before, nothing was changed.
+            - `exists`: it was in the list before and nothing was changed: the request tells nothing to choose, or it has no metadata yet.
     TorrentState:
       type: string
       enum: [queued, checking, finding, downloading, finished, seeding, allocating, stalled, paused, buffering, playing]

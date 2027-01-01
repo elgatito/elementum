@@ -2097,17 +2097,17 @@ type TorrentAdded struct {
 	// Example: 08ada5a7a6183aae1e09d831df6748d566095a10
 	InfoHash string `json:"info_hash"`
 
-	// Status - `downloading`: added, and files are chosen.
-	// - `choose_files`: added, nothing is chosen: several files fit, or it is an archive.
+	// Status - `downloading`: files are chosen. A torrent that was in the list before goes on with them, when the request has an `item` or `all_files`.
+	// - `choose_files`: nothing more is chosen: several files fit, or it is an archive.
 	// - `resolving`: no metadata of the magnet after 20 s; it goes on in the background until `magnet_resolve_timeout`.
-	// - `exists`: it was in the list before, nothing was changed.
+	// - `exists`: it was in the list before and nothing was changed: the request tells nothing to choose, or it has no metadata yet.
 	Status TorrentAddedStatus `json:"status"`
 }
 
-// TorrentAddedStatus - `downloading`: added, and files are chosen.
-// - `choose_files`: added, nothing is chosen: several files fit, or it is an archive.
+// TorrentAddedStatus - `downloading`: files are chosen. A torrent that was in the list before goes on with them, when the request has an `item` or `all_files`.
+// - `choose_files`: nothing more is chosen: several files fit, or it is an archive.
 // - `resolving`: no metadata of the magnet after 20 s; it goes on in the background until `magnet_resolve_timeout`.
-// - `exists`: it was in the list before, nothing was changed.
+// - `exists`: it was in the list before and nothing was changed: the request tells nothing to choose, or it has no metadata yet.
 type TorrentAddedStatus string
 
 // TorrentFile defines model for TorrentFile.
