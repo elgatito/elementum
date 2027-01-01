@@ -967,7 +967,7 @@ paths:
     get:
       tags: [playback]
       operationId: getHls
-      summary: Playlist and segments of a converted film
+      summary: Playlist, header and segments of a converted film
       description: |
         Use the `url` of `PlaybackStream` as is. Authorized only by the link, not by Basic auth: links of an older stream or of a
         stopped session get 403. A segment is sent while it is made; a connection that breaks off means that it is not complete.
@@ -977,7 +977,7 @@ paths:
         - { name: file, in: path, required: true, schema: { type: string, example: index.m3u8 } }
       responses:
         "200":
-          description: The playlist or a segment
+          description: The playlist, a segment, or the header of MP4 segments
           content:
             application/octet-stream:
               schema: { type: string, format: binary }
@@ -2443,6 +2443,7 @@ components:
         video: { type: array, items: { type: string }, example: [h264, hevc, hevc_10] }
         audio: { type: array, items: { type: string }, description: "The first of aac and ac3 is what other sound is converted to.", example: [aac, mp3, opus] }
         channels: { type: integer, minimum: 1, description: Converted sound has at most so many., example: 2 }
+        hls_mp4: { type: boolean, description: "The player takes HLS with MP4 segments too. AV1 and VP9 are copied into them, else they are converted.", example: true }
         audio_track: { type: string, description: "The `id` of the track to play. Only when the user chose one that the player cannot switch to itself: it always gives an HLS playlist.", example: f17 }
     PlaybackStream:
       type: object

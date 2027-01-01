@@ -1,4 +1,4 @@
-// Turns a film into MPEG-TS segments, from one of its cuts on. The picture and the sound are each copied or converted.
+// Turns a film into segments of MPEG-TS or MP4, from one of its cuts on. The picture and the sound are each copied or converted.
 //
 // Packets wait in one queue for the picture and one for the sound, with times of the output, and leave them in the order
 // of time. A cut is made there, so a segment has the same packets whichever segment the run began with.
@@ -12,7 +12,9 @@
 #include <libavutil/avstring.h>
 #include <libavutil/dovi_meta.h>
 #include <libavutil/fifo.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>
 
 #define TRY(x) do { if ((ret = (x)) < 0) goto end; } while (0)
@@ -52,6 +54,8 @@ typedef struct {
 	AVFilterContext *src, *sink;
 	AVFrame *shape; // the kind of frame the graph was made for
 	int level, graph_level, next_key; // the level asked for, and the one in use
+	int allowed, card; // the parts that the graphics card may do, and the ones it does
+	int trial;         // see try_card
 
 	AVCodecContext *subs[TC_STREAMS];
 } conv;
@@ -223,7 +227,9 @@ static const int level_width[TC_LEVELS] = {1920, 1280, 854}, level_height[TC_LEV
 static int new_graph(conv *c, const AVFrame *f, int w, int h)
 {
 	int ret;
-	char spec[512];
+	char spec[512] = "";
+	tc_card *card = c->j->card;
+	const char *format = "yuv420p";
 	enum AVCodecID id = c->vdec->codec_id;
 	AVDOVIDecoderConfigurationRecord *dovi = NULL;
 	const AVPacketSideData *sd = av_packet_side_data_get(c->vin->codecpar->coded_side_data, c->vin->codecpar->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
@@ -244,14 +250,23 @@ static int new_graph(conv *c, const AVFrame *f, int w, int h)
 	p->sample_aspect_ratio = f->sample_aspect_ratio;
 	p->color_space = f->colorspace;
 	p->color_range = f->color_range;
+	p->hw_frames_ctx = f->hw_frames_ctx;
 	TRY(av_buffersrc_parameters_set(c->src, p));
 	TRY(avfilter_init_str(c->src, NULL));
 	TRY(avfilter_graph_create_filter(&c->sink, avfilter_get_by_name("buffersink"), "out", NULL, NULL, c->graph));
 
-	snprintf(spec, sizeof(spec), "%s%sscale=%d:%d:flags=bilinear%s,format=pix_fmts=yuv420p:color_ranges=tv",
-	         may_interlace ? "bwdif=mode=send_frame:deint=interlaced," : "",
-	         dv5 ? "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc," : "", w, h,
-	         hdr ? ",tonemapx=tonemap=bt2390:desat=0:peak=100:t=bt709:m=bt709:p=bt709:format=yuv420p" : "");
+	// Cards refuse to encode very small pictures, which cost nothing anyway
+	c->card = (f->hw_frames_ctx ? TC_DECODES : 0) | (c->allowed & TC_ENCODES && h >= 360 ? TC_ENCODES : 0);
+	if (c->card & TC_ENCODES) format = "nv12";
+	// The card shrinks the picture before it is copied out of its memory, a whole 4K one takes longer to copy than to decode
+	if (f->hw_frames_ctx) av_strlcatf(spec, sizeof(spec), "%s=w=%d:h=%d,hwdownload,format=%s,", card->scale, w, h, av_get_pix_fmt_name(((AVHWFramesContext *)f->hw_frames_ctx->data)->sw_format));
+	if (may_interlace) av_strlcat(spec, "bwdif=mode=send_frame:deint=interlaced,", sizeof(spec));
+	if (dv5) av_strlcat(spec, "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,", sizeof(spec));
+	if (!f->hw_frames_ctx) av_strlcatf(spec, sizeof(spec), "scale=%d:%d:flags=bilinear,", w, h);
+	// Dolby Vision in a format that is not planar would end the program
+	if (hdr && !c->trial) av_strlcat(spec, "tonemapx=tonemap=bt2390:desat=0:peak=100:t=bt709:m=bt709:p=bt709:format=yuv420p,", sizeof(spec));
+	av_strlcatf(spec, sizeof(spec), "format=pix_fmts=%s:color_ranges=tv", format);
+	if (c->card & TC_ENCODES && card->format != AV_PIX_FMT_NV12) av_strlcat(spec, ",hwupload", sizeof(spec));
 	AVFilterInOut *o = avfilter_inout_alloc(), *i = avfilter_inout_alloc();
 	if (!o || !i) {
 		avfilter_inout_free(&o);
@@ -263,6 +278,8 @@ static int new_graph(conv *c, const AVFrame *f, int w, int h)
 	ret = avfilter_graph_parse_ptr(c->graph, spec, &i, &o, NULL);
 	avfilter_inout_free(&o);
 	avfilter_inout_free(&i);
+	for (unsigned k = 0; ret >= 0 && c->card && k < c->graph->nb_filters; k++)
+		if (!(c->graph->filters[k]->hw_device_ctx = av_buffer_ref(card->device))) ret = AVERROR(ENOMEM);
 	if (ret >= 0) ret = avfilter_graph_config(c->graph, NULL);
 end:
 	av_free(p);
@@ -286,8 +303,8 @@ end:
 
 static int new_encoder(conv *c, const AVFrame *f)
 {
-	int ret;
-	const AVCodec *e = avcodec_find_encoder_by_name("libopenh264");
+	int ret, card = c->card & TC_ENCODES;
+	const AVCodec *e = avcodec_find_encoder_by_name(card ? c->j->card->encoder : "libopenh264");
 	if (!e) return AVERROR_ENCODER_NOT_FOUND;
 	if (c->venc) {
 		avcodec_send_frame(c->venc, NULL);
@@ -304,17 +321,48 @@ static int new_encoder(conv *c, const AVFrame *f)
 	if (c->venc->framerate.num <= 0 || av_q2d(c->venc->framerate) > 60) c->venc->framerate = (AVRational){25, 1};
 	c->venc->bit_rate = f->width * f->height > 1280 * 720 ? 8000000 : f->width * f->height > 854 * 480 ? 4000000 : 2000000;
 	c->venc->rc_max_rate = c->venc->bit_rate * 3 / 2;
-	c->venc->gop_size = 0; // keyframes only at the cuts
-	c->venc->thread_count = c->venc->slices = FFMIN(c->j->threads, 4); // it gives each thread a slice, and uses one thread without them
+	// Keyframes only at the cuts
+	if (card) {
+		c->venc->gop_size = 1000; // 0 would be keyframes only
+		c->venc->max_b_frames = 0;
+		c->venc->profile = AV_PROFILE_H264_HIGH;
+		if (f->hw_frames_ctx && !(c->venc->hw_frames_ctx = av_buffer_ref(f->hw_frames_ctx))) TRY(AVERROR(ENOMEM));
+	} else {
+		c->venc->gop_size = 0;
+		c->venc->thread_count = c->venc->slices = FFMIN(c->j->threads, 4); // it gives each thread a slice, and uses one thread without them
+	}
 	c->venc->color_range = AVCOL_RANGE_MPEG;
 	c->venc->colorspace = f->colorspace;
 	c->venc->color_primaries = f->color_primaries;
 	c->venc->color_trc = f->color_trc;
-	av_opt_set(c->venc->priv_data, "profile", "high", 0);
-	av_opt_set(c->venc->priv_data, "coder", "cabac", 0);
-	av_opt_set(c->venc->priv_data, "rc_mode", "bitrate", 0);
+	if (card) { // of h264_mf, the others do not have these
+		av_opt_set(c->venc->priv_data, "hw_encoding", "1", 0); // else Windows can take its own encoder, which is slower than OpenH264
+		av_opt_set(c->venc->priv_data, "rate_control", "pc_vbr", 0);
+		av_opt_set(c->venc->priv_data, "scenario", "camera_record", 0); // it drops no frames
+	} else {
+		av_opt_set(c->venc->priv_data, "profile", "high", 0);
+		av_opt_set(c->venc->priv_data, "coder", "cabac", 0);
+		av_opt_set(c->venc->priv_data, "rc_mode", "bitrate", 0);
+	}
 	TRY(avcodec_open2(c->venc, e, NULL));
 end:
+	return ret;
+}
+
+static int encode_video(conv *c, AVFrame *f)
+{
+	int ret;
+	f->pict_type = AV_PICTURE_TYPE_NONE;
+	if (!c->venc || f->width != c->venc->width || f->height != c->venc->height || (f->hw_frames_ctx && f->hw_frames_ctx->data != c->venc->hw_frames_ctx->data)) {
+		TRY(new_encoder(c, f));
+		f->pict_type = AV_PICTURE_TYPE_I;
+	}
+	if (f->pts >= cut_time(c, c->next_key)) f->pict_type = AV_PICTURE_TYPE_I;
+	while (f->pts >= cut_time(c, c->next_key)) c->next_key++;
+	TRY(avcodec_send_frame(c->venc, f));
+	ret = receive_video(c);
+end:
+	if (ret < 0 && c->card & TC_ENCODES) c->j->card_failed = TC_ENCODES;
 	return ret;
 }
 
@@ -326,7 +374,8 @@ static int filter_video(conv *c, AVFrame *f)
 	if (!o) return AVERROR(ENOMEM);
 	int level = !c->graph || (f && f->pts >= cut_time(c, c->next_key)) ? c->level : c->graph_level; // a segment has one size
 	if (f && (!c->graph || level != c->graph_level || f->width != c->shape->width || f->height != c->shape->height || f->format != c->shape->format ||
-	          f->colorspace != c->shape->colorspace || f->color_range != c->shape->color_range || f->color_trc != c->shape->color_trc)) {
+	          f->colorspace != c->shape->colorspace || f->color_range != c->shape->color_range || f->color_trc != c->shape->color_trc ||
+	          (f->hw_frames_ctx && f->hw_frames_ctx->data != c->shape->hw_frames_ctx->data))) {
 		int w = f->width, h = f->height;
 		if (w > level_width[level] || h > level_height[level]) {
 			double k = FFMIN(level_width[level] / (double)w, level_height[level] / (double)h);
@@ -343,27 +392,19 @@ static int filter_video(conv *c, AVFrame *f)
 		c->shape->colorspace = f->colorspace;
 		c->shape->color_range = f->color_range;
 		c->shape->color_trc = f->color_trc;
+		TRY(av_buffer_replace(&c->shape->hw_frames_ctx, f->hw_frames_ctx));
 		c->vdec->skip_loop_filter = level ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
 	}
 	if (f) TRY(av_buffersrc_add_frame(c->src, f));
 	if (!c->graph) goto end;
 	while ((ret = av_buffersink_get_frame(c->sink, o)) >= 0) {
 		o->pts = av_rescale_q(o->pts, av_buffersink_get_time_base(c->sink), ts_base); // bwdif counts in halves
-		if (o->pts >= c->from) {
-			o->pict_type = AV_PICTURE_TYPE_NONE;
-			if (!c->venc || o->width != c->venc->width || o->height != c->venc->height) {
-				TRY(new_encoder(c, o));
-				o->pict_type = AV_PICTURE_TYPE_I;
-			}
-			if (o->pts >= cut_time(c, c->next_key)) o->pict_type = AV_PICTURE_TYPE_I;
-			while (o->pts >= cut_time(c, c->next_key)) c->next_key++;
-			TRY(avcodec_send_frame(c->venc, o));
-			TRY(receive_video(c));
-		}
+		if (o->pts >= c->from) TRY(encode_video(c, o));
 		av_frame_unref(o);
 	}
 	ret = ret == AVERROR(EAGAIN) || ret == AVERROR_EOF ? 0 : ret;
 end:
+	if (ret < 0 && !c->j->card_failed) c->j->card_failed = c->card & TC_DECODES ? TC_DECODES : c->card;
 	av_frame_free(&o);
 	return ret;
 }
@@ -373,7 +414,11 @@ static int decode_video(conv *c, AVPacket *pkt)
 	int ret;
 	AVFrame *f = av_frame_alloc();
 	if (!f) return AVERROR(ENOMEM);
-	avcodec_send_packet(c->vdec, pkt); // a damaged packet is skipped
+	ret = avcodec_send_packet(c->vdec, pkt); // a damaged packet is skipped
+	if (c->vdec->hw_device_ctx && ret < 0 && ret != AVERROR_INVALIDDATA && ret != AVERROR(EAGAIN) && ret != AVERROR_EOF) {
+		c->j->card_failed = TC_DECODES; // it would fail for all others too
+		goto end;
+	}
 	while ((ret = avcodec_receive_frame(c->vdec, f)) >= 0) {
 		f->pts = f->best_effort_timestamp;
 		// Frames before the cut are only decoded; a few are needed to deinterlace the first one
@@ -396,7 +441,24 @@ static int open_video(conv *c)
 	c->vdec->pkt_timebase = ts_base;
 	// Each thread holds a frame, and one of a 4K film has 25 MB
 	c->vdec->thread_count = c->vdec->width > 1920 ? FFMIN(c->j->threads, 6) : c->j->threads;
+	if (c->allowed & TC_DECODES) { // FFmpeg goes on without the card when it does not take this film
+		if (!(c->vdec->hw_device_ctx = av_buffer_ref(c->j->card->device))) return AVERROR(ENOMEM);
+		c->vdec->extra_hw_frames = 4; // in the filters
+	}
 	TRY(avcodec_open2(c->vdec, d, NULL));
+end:
+	return ret;
+}
+
+static int finish_video(conv *c)
+{
+	int ret;
+	TRY(decode_video(c, NULL));
+	if (c->graph && av_buffersrc_add_frame(c->src, NULL) >= 0) TRY(filter_video(c, NULL));
+	if (c->venc) {
+		avcodec_send_frame(c->venc, NULL);
+		TRY(receive_video(c));
+	}
 end:
 	return ret;
 }
@@ -417,12 +479,7 @@ static int read_packet(conv *c, AVFormatContext *in, AVPacket *pkt)
 	if (ret < 0 && in->pb->error) return in->pb->error; // some demuxers call it the end of the file
 	if (ret == AVERROR_EOF || (ret < 0 && in->pb->eof_reached && ret != AVERROR_EXIT)) {
 		if (in == c->j->film && c->vdec && !c->v.eof) {
-			TRY(decode_video(c, NULL));
-			if (c->graph && av_buffersrc_add_frame(c->src, NULL) >= 0) TRY(filter_video(c, NULL));
-			if (c->venc) {
-				avcodec_send_frame(c->venc, NULL);
-				TRY(receive_video(c));
-			}
+			TRY(finish_video(c));
 		}
 		if (c->adec && !c->a.eof && in == (c->j->sound ? c->j->sound : c->j->film)) {
 			TRY(decode_audio(c, NULL));
@@ -553,7 +610,7 @@ static int make_cut(conv *c, int n)
 	int level, ret;
 	TRY(av_write_frame(c->out, NULL)); // sound that waits for a full packet
 	avio_flush(c->out->pb);
-	level = goCut(c->run, n);
+	level = goCut(c->run, n, c->card);
 	if (level < 0) return AVERROR_EXIT;
 	c->level = FFMIN(level, TC_LEVELS - 1);
 	av_opt_set(c->out->priv_data, "mpegts_flags", "+resend_headers", 0);
@@ -567,7 +624,8 @@ static int write_head(conv *c, queue *q, AVStream *st)
 	av_fifo_read(q->pkts, &p, 1);
 	p->stream_index = st->index;
 	p->pos = -1;
-	p->time_base = ts_base;
+	av_packet_rescale_ts(p, ts_base, st->time_base);
+	p->time_base = st->time_base;
 	int ret = av_write_frame(c->out, p);
 	av_packet_free(&p);
 	if (ret == AVERROR_INVALIDDATA || ret == AVERROR(EINVAL)) ret = 0; // times that go back, in a damaged file
@@ -582,7 +640,7 @@ static int open_output(conv *c)
 	uint8_t *buf = av_malloc(1 << 16);
 	AVDictionary *opts = NULL;
 	if (!buf) return AVERROR(ENOMEM);
-	TRY(avformat_alloc_output_context2(&c->out, NULL, "mpegts", NULL));
+	TRY(avformat_alloc_output_context2(&c->out, NULL, c->j->fragments ? "mp4" : "mpegts", NULL));
 	if (!(c->out->pb = avio_alloc_context(buf, 1 << 16, 1, (void *)c->run, NULL, write_cb, NULL))) TRY(AVERROR(ENOMEM));
 	buf = NULL;
 	c->out->flags |= AVFMT_FLAG_CUSTOM_IO;
@@ -606,11 +664,147 @@ static int open_output(conv *c)
 		else TRY(avcodec_parameters_copy(c->aout->codecpar, c->ain->codecpar));
 		c->aout->codecpar->codec_tag = 0;
 	}
-	av_dict_set(&opts, "mpegts_copyts", "1", 0);
+	if (c->j->fragments) {
+		// A header without packets, then a fragment each second, each with its own time
+		av_dict_set(&opts, "movflags", "empty_moov+default_base_moof+frag_discont", 0);
+		av_dict_set(&opts, "frag_duration", "1000000", 0);
+		av_dict_set(&opts, "use_editlist", "0", 0);
+	} else av_dict_set(&opts, "mpegts_copyts", "1", 0);
 	TRY(avformat_write_header(c->out, &opts));
+	avio_flush(c->out->pb); // what comes before the first cut is the header
 end:
 	av_free(buf);
 	av_dict_free(&opts);
+	return ret;
+}
+
+static void free_conv(conv *c)
+{
+	for (queue *q = &c->v; q; q = q == &c->v ? &c->a : NULL) {
+		AVPacket *p;
+		while (q->pkts && av_fifo_read(q->pkts, &p, 1) >= 0) av_packet_free(&p);
+		av_fifo_freep2(&q->pkts);
+	}
+	for (int i = 0; i < TC_STREAMS; i++) avcodec_free_context(&c->subs[i]);
+	avcodec_free_context(&c->adec);
+	avcodec_free_context(&c->aenc);
+	avcodec_free_context(&c->vdec);
+	avcodec_free_context(&c->venc);
+	av_audio_fifo_free(c->fifo);
+	swr_free(&c->swr);
+	av_frame_free(&c->swr_in);
+	av_frame_free(&c->shape);
+	avfilter_graph_free(&c->graph);
+	if (c->out) {
+		if (c->out->pb) av_freep(&c->out->pb->buffer);
+		avio_context_free(&c->out->pb);
+		avformat_free_context(c->out);
+	}
+}
+
+/* trying the graphics card */
+
+enum { TRIAL = 8 }; // pictures
+
+// convert_some returns the pictures that a player would see of some packets. Tone mapping is left out: it would hide wrong blacks.
+static int convert_some(tc_job *job, int parts, AVPacket **pkts, int n, AVFrame **frames)
+{
+	int ret, count = 0;
+	tc_job j = *job;
+	conv c = {.j = &j, .vin = j.film->streams[j.video], .from = INT64_MIN / 2, .next_key = j.nb_cuts, .allowed = parts, .trial = 1};
+	const AVCodec *d = avcodec_find_decoder(AV_CODEC_ID_H264);
+	AVCodecContext *dec = avcodec_alloc_context3(d);
+	AVPacket *pkt = av_packet_alloc();
+	c.v.pkts = av_fifo_alloc2(TRIAL, sizeof(AVPacket *), AV_FIFO_FLAG_AUTO_GROW);
+	if (!dec || !pkt || !c.v.pkts) TRY(AVERROR(ENOMEM));
+	TRY(avcodec_open2(dec, d, NULL));
+	TRY(open_video(&c));
+	for (int i = 0; i < n; i++) TRY(decode_video(&c, pkts[i]));
+	TRY(finish_video(&c));
+	for (int more = 1; more && count < TRIAL;) {
+		AVPacket *p = NULL;
+		more = av_fifo_read(c.v.pkts, &p, 1) >= 0;
+		TRY(avcodec_send_packet(dec, p));
+		av_packet_free(&p);
+		while (count < TRIAL && (frames[count] = av_frame_alloc()) && avcodec_receive_frame(dec, frames[count]) >= 0) count++;
+	}
+	ret = count;
+end:
+	av_packet_free(&pkt);
+	avcodec_free_context(&dec);
+	free_conv(&c);
+	return ret;
+}
+
+// same tells whether two pictures differ by no more than another encoder and another way to shrink them make of it.
+static int same(const AVFrame *a, const AVFrame *b)
+{
+	if (a->width != b->width || a->height != b->height || a->format != b->format) return 0;
+	for (int plane = 0; plane < 3; plane++) {
+		int w = plane ? a->width / 2 : a->width, h = plane ? a->height / 2 : a->height;
+		int64_t sum = 0;
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++) sum += abs(a->data[plane][y * a->linesize[plane] + x] - b->data[plane][y * b->linesize[plane] + x]);
+		if (sum > 6LL * w * h) return 0;
+	}
+	return 1;
+}
+
+// try_card returns the parts of the card whose pictures are the processor's too. A driver can give wrong ones without an error.
+// shortcut: a film that begins black shows only a wrong black, compare later pictures too when a driver needs it
+static int try_card(conv *c, int possible)
+{
+	static const int ways[] = {TC_DECODES | TC_ENCODES, TC_DECODES, TC_ENCODES};
+	int ret, n = 0, right = 0, parts = 0;
+	AVPacket *pkts[2 * TRIAL] = {0}, *pkt = av_packet_alloc();
+	AVFrame *good[TRIAL] = {0}, *tried[TRIAL] = {0};
+	if (!pkt) TRY(AVERROR(ENOMEM));
+	TRY(seek_all(c));
+	c->j->fresh = 0;
+	while (n < 2 * TRIAL && (ret = av_read_frame(c->j->film, pkt)) >= 0) {
+		if (c->j->film->streams[pkt->stream_index] == c->vin) {
+			av_packet_rescale_ts(pkt, c->vin->time_base, ts_base);
+			if (!(pkts[n++] = av_packet_clone(pkt))) TRY(AVERROR(ENOMEM));
+		}
+		av_packet_unref(pkt);
+	}
+	if (ret == AVERROR_EXIT || goStopped(c->run)) TRY(AVERROR_EXIT);
+	TRY(right = convert_some(c->j, 0, pkts, n, good));
+	for (int i = 0; !parts && right && i < FF_ARRAY_ELEMS(ways); i++) {
+		if (ways[i] & ~possible) continue;
+		int ok = convert_some(c->j, ways[i], pkts, n, tried) == right;
+		for (int k = 0; k < right; k++) ok = ok && same(good[k], tried[k]);
+		for (int k = 0; k < TRIAL; k++) av_frame_free(&tried[k]);
+		if (ok) parts = ways[i];
+	}
+	ret = parts;
+end:
+	c->j->card_failed = 0; // that was only the trial
+	for (int i = 0; i < 2 * TRIAL; i++) av_packet_free(&pkts[i]);
+	for (int i = 0; i < TRIAL; i++) av_frame_free(&good[i]);
+	av_packet_free(&pkt);
+	return ret;
+}
+
+// choose_card finds what the card may do for this film, and tries it with the first one of its kind.
+static int choose_card(conv *c)
+{
+	int ret, id = c->vin->codecpar->codec_id, kind = 0, possible = TC_ENCODES;
+	tc_card *card = c->j->card;
+	const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(c->vin->codecpar->format);
+	if (id == AV_CODEC_ID_HEVC || id == AV_CODEC_ID_VP9) { // the others are cheap to decode, or no card knows them
+		kind = 1 + (id == AV_CODEC_ID_VP9) + 2 * (d && d->comp[0].depth > 8);
+		possible |= TC_DECODES;
+	}
+	possible &= ~card->failed;
+	if (!card->tried[kind]) {
+		TRY(try_card(c, possible));
+		goTried(possible, ret);
+		card->tried[kind] = ret + 1;
+	}
+	c->allowed = (card->tried[kind] - 1) & possible;
+	ret = 0;
+end:
 	return ret;
 }
 
@@ -631,6 +825,7 @@ int tc_convert(tc_job *j, uintptr_t run)
 	if (!pkt || !c.v.pkts || !c.a.pkts) TRY(AVERROR(ENOMEM));
 
 	if (c.ain && j->audio_encoder) TRY(open_audio(&c));
+	if (j->encode_video && j->card) TRY(choose_card(&c));
 	if (j->encode_video) TRY(open_video(&c));
 	for (int i = 0; i < FFMIN(j->film->nb_streams, TC_STREAMS); i++) {
 		AVStream *st = j->film->streams[i];
@@ -669,26 +864,7 @@ int tc_convert(tc_job *j, uintptr_t run)
 	}
 	TRY(make_cut(&c, j->nb_cuts));
 end:
-	for (queue *q = &c.v; q; q = q == &c.v ? &c.a : NULL) {
-		AVPacket *p;
-		while (q->pkts && av_fifo_read(q->pkts, &p, 1) >= 0) av_packet_free(&p);
-		av_fifo_freep2(&q->pkts);
-	}
-	for (int i = 0; i < TC_STREAMS; i++) avcodec_free_context(&c.subs[i]);
-	avcodec_free_context(&c.adec);
-	avcodec_free_context(&c.aenc);
-	avcodec_free_context(&c.vdec);
-	avcodec_free_context(&c.venc);
-	av_audio_fifo_free(c.fifo);
-	swr_free(&c.swr);
-	av_frame_free(&c.swr_in);
-	av_frame_free(&c.shape);
-	avfilter_graph_free(&c.graph);
+	free_conv(&c);
 	av_packet_free(&pkt);
-	if (c.out) {
-		if (c.out->pb) av_freep(&c.out->pb->buffer);
-		avio_context_free(&c.out->pb);
-		avformat_free_context(c.out);
-	}
 	return ret;
 }

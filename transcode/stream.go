@@ -41,6 +41,8 @@ type Source struct {
 	Film  func(ctx context.Context) (Input, error)
 	Audio *Track                                   // of the film, or of Sound; nil for none
 	Sound func(ctx context.Context) (Input, error) // a separate file with the sound, else nil
+
+	NoCard bool // the graphics card is not used
 }
 
 // Stream is one film in segments. It has one converter, which runs on into the next segment and waits there.
@@ -53,6 +55,8 @@ type Stream struct {
 	run    *run
 	level  int // of the picture's size, see TC_LEVELS: lower when the computer is too slow
 	closed bool
+	header []byte // of an MP4, see Header
+	timed  bool   // the log tells how fast it is
 
 	// Used by one run at a time
 	film, sound *source
@@ -92,6 +96,10 @@ func cutsOf(m *Media, convert bool) []float64 {
 func (s *Stream) Playlist() []byte {
 	var b bytes.Buffer
 	longest := 0.0
+	version, header, ext := 3, "", "ts"
+	if s.plan.Fragments {
+		version, header, ext = 7, "#EXT-X-MAP:URI=\"init.mp4\"\n", "m4s"
+	}
 	end := func(n int) float64 {
 		if n+1 < len(s.cuts) {
 			return s.cuts[n+1]
@@ -101,9 +109,9 @@ func (s *Stream) Playlist() []byte {
 	for n := range s.cuts {
 		longest = max(longest, end(n)-s.cuts[n])
 	}
-	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n", int(longest+0.999))
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:%d\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n%s", version, int(longest+0.999), header)
 	for n := range s.cuts {
-		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%d.ts\n", end(n)-s.cuts[n], n)
+		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%d.%s\n", end(n)-s.cuts[n], n, ext)
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.Bytes()
@@ -111,6 +119,54 @@ func (s *Stream) Playlist() []byte {
 
 // Segments returns how many there are.
 func (s *Stream) Segments() int { return len(s.cuts) }
+
+// Fragments tells that the segments are MP4, with a Header, and not MPEG-TS.
+func (s *Stream) Fragments() bool { return s.plan.Fragments }
+
+// Header is what a player needs before any MP4 segment. Players ask for it and for a segment at the same time, so it comes
+// from the converter of whoever is first, and never stops one.
+func (s *Stream) Header(ctx context.Context) ([]byte, error) {
+	for {
+		s.mu.Lock()
+		r, header := s.run, s.header
+		s.mu.Unlock()
+		if header != nil {
+			return header, nil
+		}
+		if r == nil || r.ctx.Err() != nil {
+			var err error
+			if r, err = s.runFor(ctx, 0); err != nil {
+				return nil, err
+			}
+			r.mu.Lock()
+			r.busy = false
+			r.mu.Unlock()
+			r.changed.Broadcast()
+		}
+		stop := context.AfterFunc(ctx, r.wake)
+		r.mu.Lock()
+		for r.header == nil && ctx.Err() == nil && r.ctx.Err() == nil && !r.ended {
+			r.changed.Wait()
+		}
+		header, err, ended := r.header, r.err, r.ended
+		r.mu.Unlock()
+		stop()
+		switch {
+		case header != nil:
+			s.mu.Lock()
+			s.header = header
+			s.mu.Unlock()
+			return header, nil
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case r.ctx.Err() != nil: // a request for another segment took over
+		case err != nil:
+			return nil, err
+		case ended:
+			return nil, ErrClosed
+		}
+	}
+}
 
 // Lines are the subtitles inside the film, as far as it was converted.
 func (s *Stream) Lines() *Lines { return &s.lines }
@@ -140,13 +196,16 @@ type run struct {
 	changed *sync.Cond
 	chunks  []chunk
 	size    int
-	writing int   // the segment that is made
-	reading int   // the segment that a request reads or will read next
-	busy    bool  // a request reads it
-	ended   bool  // nothing follows
-	err     error // why it ended, nil at the end of the film
+	writing int    // the segment that is made
+	reading int    // the segment that a request reads or will read next
+	busy    bool   // a request reads it
+	ended   bool   // nothing follows
+	header  []byte // of MP4, once it is complete
+	sent    bool   // there was something of a segment
+	err     error  // why it ended, nil at the end of the film
 
 	// Only the converter's goroutine uses these
+	head   []byte        // becomes the header
 	began  time.Time     // of the segment
 	waited time.Duration // since then, for a player that has enough
 }
@@ -336,13 +395,37 @@ func (r *run) convertFrom(n int) error {
 	job.level = C.int(s.level)
 	s.mu.Unlock()
 
+	if s.plan.Fragments {
+		job.fragments = 1
+	}
+	if s.plan.ConvertVideo && !s.src.NoCard {
+		job.card = card()
+	}
+
 	h := cgo.NewHandle(r)
 	defer h.Delete()
-	if ret := C.tc_convert(job, C.uintptr_t(h)); ret < 0 {
-		return avError(ret)
+	for {
+		ret := C.tc_convert(job, C.uintptr_t(h))
+		if ret >= 0 {
+			return nil
+		}
+		err := avError(ret)
+		if job.card_failed == 0 || r.stopped() {
+			return err
+		}
+		log.Warningf("The graphics card failed to %s (%s), the processor does it from now on", cardParts[job.card_failed], err)
+		C.tc_card_failed(job.card, job.card_failed)
+		r.mu.Lock()
+		sent := r.sent
+		r.mu.Unlock()
+		if sent {
+			return err // the player asks for this segment again
+		}
+		job.card_failed, job.fresh = 0, 0
 	}
-	return nil
 }
+
+var cardParts = map[C.int]string{C.TC_DECODES: "decode", C.TC_ENCODES: "encode", C.TC_DECODES | C.TC_ENCODES: "decode and encode"}
 
 func (s *Stream) openInputs() error {
 	if s.film != nil {
@@ -420,16 +503,21 @@ func goWrite(h C.uintptr_t, buf *C.uint8_t, n C.int) C.int {
 	if r.ctx.Err() != nil {
 		return C.AVERROR_EXIT
 	}
+	if r.began.IsZero() { // before the first cut
+		r.head = append(r.head, C.GoBytes(unsafe.Pointer(buf), n)...)
+		return n
+	}
+	r.sent = true
 	r.chunks = append(r.chunks, chunk{r.writing, C.GoBytes(unsafe.Pointer(buf), n)})
 	r.size += int(n)
 	r.changed.Broadcast()
 	return n
 }
 
-// goCut begins segment n and returns the level of the picture for the next ones.
+// goCut begins segment n and returns the level of the picture for the next ones. parts are those the graphics card does.
 //
 //export goCut
-func goCut(h C.uintptr_t, n C.int) C.int {
+func goCut(h C.uintptr_t, n, parts C.int) C.int {
 	r := runOf(h)
 	s := r.s
 	inputs := s.film.waited
@@ -445,6 +533,7 @@ func goCut(h C.uintptr_t, n C.int) C.int {
 	r.mu.Lock()
 	made := r.writing
 	r.writing = int(n)
+	r.header = r.head
 	stopped := r.ctx.Err() != nil
 	r.mu.Unlock()
 	r.changed.Broadcast()
@@ -455,9 +544,25 @@ func goCut(h C.uintptr_t, n C.int) C.int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.plan.ConvertVideo && !first && int(n) == made+1 && int(n) < len(s.cuts) {
-		s.level = nextLevel(s.level, s.cuts[n]-s.cuts[made], worked.Seconds())
+		length := s.cuts[n] - s.cuts[made]
+		if !s.timed {
+			s.timed = true
+			with := "the processor"
+			if parts != 0 {
+				with = "the graphics card, which can " + cardParts[parts]
+			}
+			log.Infof("Converted %.0f s of the picture in %.1f s with %s", length, worked.Seconds(), with)
+		}
+		s.level = nextLevel(s.level, length, worked.Seconds())
 	}
 	return C.int(s.level)
+}
+
+//export goTried
+func goTried(possible, parts C.int) {
+	if wrong := possible &^ parts; wrong != 0 {
+		log.Warningf("The graphics card was tried and does not %s such films correctly, so the processor does that", cardParts[wrong])
+	}
 }
 
 // nextLevel makes the picture smaller when a segment took about as long to make as it plays.

@@ -10,12 +10,14 @@ import (
 type Caps struct {
 	Containers, Video, Audio []string
 	Channels                 int
+	Fragments                bool // HLS with MP4 segments
 }
 
 // Plan is how a film gets to a device.
 type Plan struct {
 	File         bool   // as it is, the rest is unset then
 	ConvertVideo bool   // to H.264
+	Fragments    bool   // segments of MP4 instead of MPEG-TS
 	AudioCodec   string // to convert the sound to; "" copies it
 	Channels     int    // of the converted sound
 }
@@ -40,18 +42,29 @@ func Decide(m *Media, caps Caps, audio *Track, chosen bool) (Plan, error) {
 
 	p := Plan{}
 	base, _, _ := strings.Cut(video, "_")
-	// MPEG-TS carries these two only. It would lose the data without which Dolby Vision 5 has wrong colours
-	if !plays || (base != "h264" && base != "hevc") {
+	switch {
+	case plays && (base == "h264" || base == "hevc"): // not dv5, MPEG-TS would lose the data without which it has wrong colours
+	case plays && caps.Fragments && (video == "av1" || video == "vp9"): // MPEG-TS does not carry them
+		p.Fragments = true
+	default:
 		p.ConvertVideo = true
 		if !slices.Contains(decodable, base) && !slices.Contains(decodable, video) {
 			return p, ErrCannotConvert
 		}
 	}
-	if audio == nil || (slices.Contains(caps.Audio, audio.Codec) && slices.Contains([]string{"aac", "ac3", "eac3", "mp3"}, audio.Codec)) {
+	copied := []string{"aac", "ac3", "eac3", "mp3"}
+	if p.Fragments {
+		// The header of MP4 comes before the sound, and only AAC from inside a film has all that is needed for it by then
+		copied = nil
+		if slices.ContainsFunc(m.Audio, func(t Track) bool { return audio != nil && t == *audio }) {
+			copied = []string{"aac"}
+		}
+	}
+	if audio == nil || (slices.Contains(caps.Audio, audio.Codec) && slices.Contains(copied, audio.Codec)) {
 		return p, nil
 	}
 	p.AudioCodec = "aac"
-	if ac3 := slices.Index(caps.Audio, "ac3"); ac3 >= 0 {
+	if ac3 := slices.Index(caps.Audio, "ac3"); ac3 >= 0 && !p.Fragments {
 		if aac := slices.Index(caps.Audio, "aac"); aac < 0 || ac3 < aac {
 			p.AudioCodec = "ac3"
 		}

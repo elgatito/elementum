@@ -17,6 +17,7 @@ import (
 	"io"
 	"runtime/cgo"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -26,6 +27,17 @@ import (
 var log = logging.MustGetLogger("transcode")
 
 func init() { C.tc_init() }
+
+// card is the graphics card, opened with the first film that needs it and kept. nil when there is none.
+var card = sync.OnceValue(func() *C.tc_card {
+	c := C.tc_open_card()
+	if c == nil {
+		log.Info("No graphics card for converting films, the processor does all of it")
+	} else {
+		log.Infof("Films are converted with the help of the graphics card (%s)", C.GoString(c.name))
+	}
+	return c
+})
 
 // Media is what a file has. Streams that no player can use, like covers and picture subtitles, are left out.
 type Media struct {

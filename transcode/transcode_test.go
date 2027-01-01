@@ -3,7 +3,9 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -125,6 +127,8 @@ func TestSegments(t *testing.T) {
 		{"hi10.mkv", "", stereo, Plan{ConvertVideo: true, AudioCodec: "aac", Channels: 1}, 5},
 		{"film.mkv", "sound.ac3", Caps{Video: []string{"h264"}, Audio: []string{"ac3"}}, Plan{}, 5},
 		{"hi10.mkv", "sound.ac3", stereo, Plan{ConvertVideo: true, AudioCodec: "aac", Channels: 1}, 5},
+		{"hdr.mkv", "", stereo, Plan{ConvertVideo: true}, 5},
+		{"dv5.mkv", "", stereo, Plan{ConvertVideo: true}, 5},
 	} {
 		t.Run(tc.film+"+"+tc.sound, func(t *testing.T) {
 			t.Parallel()
@@ -172,6 +176,127 @@ func TestSegments(t *testing.T) {
 	}
 }
 
+// boxes lists the boxes of an MP4, the ones inside of moof too.
+func boxes(t *testing.T, b []byte) (names []string, content [][]byte) {
+	t.Helper()
+	for len(b) > 0 {
+		size := 0
+		if len(b) >= 8 {
+			size = int(binary.BigEndian.Uint32(b))
+		}
+		if size < 8 || size > len(b) {
+			t.Fatalf("%d bytes are no MP4 box", len(b))
+		}
+		name := string(b[4:8])
+		names, content = append(names, name), append(content, b[8:size])
+		if name == "moof" || name == "traf" {
+			n, c := boxes(t, b[8:size])
+			names, content = append(names, n...), append(content, c...)
+		}
+		b = b[size:]
+	}
+	return names, content
+}
+
+// starts returns when the first and the last fragment of each track of a segment begin, in units of the track.
+func starts(t *testing.T, segment []byte) map[uint32][2]uint64 {
+	out := map[uint32][2]uint64{}
+	names, content := boxes(t, segment)
+	id := uint32(0)
+	for i, name := range names {
+		switch name {
+		case "tfhd":
+			id = binary.BigEndian.Uint32(content[i][4:])
+		case "tfdt":
+			at := binary.BigEndian.Uint64(content[i][4:])
+			if _, ok := out[id]; !ok {
+				out[id] = [2]uint64{at, at}
+			}
+			out[id] = [2]uint64{out[id][0], at}
+		}
+	}
+	return out
+}
+
+// AV1 is copied into MP4 segments. Their header is the same whichever segment the player begins with.
+func TestFragments(t *testing.T) {
+	caps := stereo
+	caps.Video, caps.Fragments = []string{"av1"}, true
+	for _, sound := range []string{"", "sound.ac3"} {
+		s, _ := newTestStream(t, "av1.mkv", sound, caps)
+		if s.plan != (Plan{Fragments: true, AudioCodec: "aac", Channels: 1}) || s.Segments() != 5 {
+			t.Fatalf("plan %+v, %d segments", s.plan, s.Segments())
+		}
+		if list := string(s.Playlist()); !strings.Contains(list, "#EXT-X-VERSION:7\n") || !strings.Contains(list, "#EXT-X-MAP:URI=\"init.mp4\"\n") || !strings.Contains(list, "\n4.m4s\n") {
+			t.Errorf("playlist:\n%s", list)
+		}
+		header, err := s.Header(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if names, content := boxes(t, header); !slices.Equal(names, []string{"ftyp", "moov"}) || !bytes.Contains(content[1], []byte("av1C")) || !bytes.Contains(content[1], []byte("mp4a")) {
+			t.Errorf("header: %q", names)
+		}
+		first := s.run
+		var whole []map[uint32][2]uint64
+		last := [2]uint64{}
+		for n := range s.cuts {
+			at := starts(t, segment(t, s, n))
+			whole = append(whole, at)
+			if len(at) != 2 {
+				t.Fatalf("segment %d has %d tracks", n, len(at))
+			}
+			if got := float64(at[1][0])/90000 - 10; math.Abs(got-s.cuts[n]) > 0.002 {
+				t.Errorf("segment %d starts at %.3f, its cut is %.3f", n, got, s.cuts[n])
+			}
+			if at[1][0] <= last[0] && n > 0 || at[2][0] <= last[1] && n > 0 {
+				t.Errorf("segment %d: times go back", n)
+			}
+			if at[1][0] == at[1][1] {
+				t.Errorf("segment %d comes in one piece, so a player waits for all of it", n)
+			}
+			last = [2]uint64{at[1][1], at[2][1]}
+		}
+		if s.run != first {
+			t.Error("the run that made the header did not go on with the segments")
+		}
+		for n := len(whole) - 1; n >= 0; n-- {
+			if at := starts(t, segment(t, s, n)); at[1][0] != whole[n][1][0] || at[2][0] != whole[n][2][0] {
+				t.Errorf("segment %d starts at %v when made alone, not %v", n, at, whole[n])
+			}
+		}
+		if again, err := s.Header(t.Context()); err != nil || !bytes.Equal(again, header) {
+			t.Errorf("the header again: %d bytes, %v", len(again), err)
+		}
+	}
+}
+
+// Players ask for the header and for a segment, not always the first one, at the same time.
+func TestHeaderWithSegment(t *testing.T) {
+	caps := stereo
+	caps.Video, caps.Fragments = []string{"av1"}, true
+	for i := range 40 {
+		s, _ := newTestStream(t, "av1.mkv", "", caps)
+		header := make(chan error, 1)
+		go func() {
+			time.Sleep(time.Duration(i%4) * time.Millisecond)
+			b, err := s.Header(t.Context())
+			if names, _ := boxes(t, b); err == nil && len(names) != 2 {
+				err = fmt.Errorf("only %q", names)
+			}
+			header <- err
+		}()
+		time.Sleep(time.Duration(i/4%3) * time.Millisecond)
+		if err := s.WriteSegment(t.Context(), io.Discard, i%2*3); err != nil {
+			t.Errorf("%d: segment: %v", i, err)
+		}
+		if err := <-header; err != nil {
+			t.Errorf("%d: header: %v", i, err)
+		}
+		s.Close()
+	}
+}
+
 // The whole of a raw file would be read, so downloaded, with FFmpeg's way to seek
 func TestSeekInRawSound(t *testing.T) {
 	s, n := newTestStream(t, "film.mkv", "sound.ac3", Caps{Video: []string{"h264"}, Audio: []string{"ac3"}})
@@ -185,6 +310,8 @@ func TestSeekInRawSound(t *testing.T) {
 func TestDecide(t *testing.T) {
 	tv := Caps{Containers: []string{"mkv", "mp4", "ts", "avi"}, Video: []string{"h264", "hevc", "hevc_10", "av1"}, Audio: []string{"ac3", "aac", "eac3", "mp3"}, Channels: 6}
 	chrome := Caps{Containers: []string{"mkv", "mp4"}, Video: []string{"h264", "hevc", "hevc_10", "av1", "vp9"}, Audio: []string{"aac", "mp3", "flac", "opus"}, Channels: 2}
+	fragments := chrome
+	fragments.Fragments, fragments.Audio = true, []string{"ac3", "aac"}
 	file := Plan{File: true}
 	for name, tc := range map[string]struct {
 		container, video, audio string
@@ -203,6 +330,10 @@ func TestDecide(t *testing.T) {
 		"10-bit H.264":                  {"mkv", "h264_10", "aac", 2, chrome, false, Plan{ConvertVideo: true}, nil},
 		"VC-1 with TrueHD":              {"mkv", "vc1", "truehd", 8, tv, false, Plan{ConvertVideo: true, AudioCodec: "ac3", Channels: 6}, nil},
 		"AV1 with sound it cannot play": {"mkv", "av1", "eac3", 6, chrome, false, Plan{ConvertVideo: true, AudioCodec: "aac", Channels: 2}, nil},
+		"the same in MP4 segments":      {"mkv", "av1", "eac3", 6, fragments, false, Plan{Fragments: true, AudioCodec: "aac", Channels: 2}, nil},
+		"AC3 does not go into them":     {"mkv", "vp9", "ac3", 6, fragments, true, Plan{Fragments: true, AudioCodec: "aac", Channels: 2}, nil},
+		"AAC of the film does":          {"mkv", "vp9", "aac", 2, fragments, true, Plan{Fragments: true}, nil},
+		"HEVC stays in MPEG-TS":         {"mkv", "hevc", "ac3", 6, fragments, true, Plan{}, nil},
 		"Dolby Vision 5":                {"mp4", "dv5", "eac3", 6, tv, false, Plan{ConvertVideo: true}, nil},
 		"RealVideo":                     {"rm", "rv40", "cook", 2, tv, false, Plan{ConvertVideo: true}, ErrCannotConvert},
 		"no sound":                      {"mkv", "h264", "", 0, tv, false, file, nil},
@@ -214,11 +345,16 @@ func TestDecide(t *testing.T) {
 		m := &Media{Container: tc.container, Video: &Track{Codec: tc.video}}
 		var audio *Track
 		if tc.audio != "" {
-			audio = &Track{Codec: tc.audio, Channels: tc.channels}
+			m.Audio = []Track{{Codec: tc.audio, Channels: tc.channels}}
+			audio = &m.Audio[0]
 		}
 		if got, err := Decide(m, tc.caps, audio, tc.chosen); got != tc.want || !errors.Is(err, tc.err) {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
+	}
+	separate := &Track{Codec: "aac", Channels: 2} // such a file can lack what the header needs
+	if p, err := Decide(&Media{Container: "mkv", Video: &Track{Codec: "av1"}}, fragments, separate, true); p.AudioCodec != "aac" || err != nil {
+		t.Errorf("separate AAC in MP4 segments: %+v, %v", p, err)
 	}
 	if p, err := Decide(&Media{Container: "mp3"}, tv, &Track{Codec: "mp3"}, false); !p.File || err != nil {
 		t.Errorf("without a picture: %+v, %v", p, err)

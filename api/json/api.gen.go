@@ -1430,6 +1430,11 @@ type PlaybackDevice struct {
 	// Containers Example: ["mkv","mp4"]
 	Containers []string `json:"containers"`
 
+	// HlsMp4 The player takes HLS with MP4 segments too. AV1 and VP9 are copied into them, else they are converted.
+	//
+	// Example: true
+	HlsMp4 *bool `json:"hls_mp4,omitempty"`
+
 	// Video Example: ["h264","hevc","hevc_10"]
 	Video []string `json:"video"`
 }
@@ -2870,7 +2875,7 @@ type MarkWatchedJSONRequestBody = WatchedRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
-	// GetHls Playlist and segments of a converted film
+	// GetHls Playlist, header and segments of a converted film
 	// (GET /hls/{token}/{file})
 	GetHls(c *gin.Context, token string, file string)
 	// ListIptvChannels IPTV channels

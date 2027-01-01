@@ -83,10 +83,14 @@ The contract lives in `api/json/openapi.yaml`; regenerate its Go bindings with `
 A film the device cannot play is converted while it plays, inside of Elementum, without other programs. An app sends the formats of its device to `POST /playback/{id}/stream` and gets a link to the file itself or to an HLS stream:
 
 - The picture is copied when the device plays it, and only the sound is converted (to AAC, or AC3 for surround). This costs little.
-- Otherwise the picture is converted to H.264, up to 1080p, HDR and Dolby Vision to normal colors. This needs a fast processor, the graphics card is not used. A slow computer gets a smaller picture, down to 480p.
+- Otherwise the picture is converted to H.264, up to 1080p, HDR and Dolby Vision to normal colors. This needs a fast processor; on Windows and Linux x64 the graphics card helps, see below. A slow computer gets a smaller picture, down to 480p.
 - Separate audio and subtitle files of the torrent are in the lists of tracks too.
 
 Kodi always gets the file itself.
+
+"Convert films the Web UI cannot play" in the add-on settings (`film_conversion`) turns it off, or leaves the graphics card out of it. When it is off, separate audio and subtitle files are not offered either.
+
+The graphics card decodes HEVC and VP9 and encodes H.264 through Direct3D 11 and Media Foundation on Windows and VAAPI on Linux x64. Linux needs `libva` with the driver of the card, and the user of Elementum needs access to `/dev/dri/renderD128` (a container: `--device /dev/dri`). With the first film of a kind its pictures are compared with the processor's, and it does only what it does correctly; the log tells it.
 
 ## Built-in torrent search
 

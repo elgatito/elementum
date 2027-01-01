@@ -168,6 +168,12 @@ func TestPlaybackStream(t *testing.T) {
 		t.Errorf("a refused request ended the stream: %d", w.Code)
 	}
 
+	// Only MP4 segments carry AV1
+	sess.film.media.Video.Codec = "av1"
+	mp4 := strings.Replace(chromeCaps, `"h264"`, `"av1"`, 1)
+	if s := ask(mp4); s.Video != PlaybackStreamVideoConvert {
+		t.Errorf("AV1 for an app without MP4 segments: %+v", s)
+	}
 	sess.film.media.Video.Codec = "rv40"
 	if w := serve(r, http.MethodPost, "/api/playback/SID/stream", tvCaps); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"cannot_convert"`) {
 		t.Errorf("unknown codec: %d %s", w.Code, w.Body)
@@ -179,6 +185,36 @@ func TestPlaybackStream(t *testing.T) {
 	}
 	if err := sess.stream.WriteSegment(t.Context(), io.Discard, 0); err == nil {
 		t.Error("the converter still works after the session")
+	}
+}
+
+func TestPlaybackMP4Segments(t *testing.T) {
+	testFilmSession(t, "av1.mkv")
+	r := playbackEngine()
+	s := decode[PlaybackStream](t, serve(r, http.MethodPost, "/api/playback/SID/stream", `{"containers":["mp4"],"video":["av1"],"audio":["aac"],"channels":2,"hls_mp4":true}`))
+	if s.Type != PlaybackStreamTypeHls || s.Video != PlaybackStreamVideoCopy || s.Audio != PlaybackStreamAudioConvert {
+		t.Fatalf("%+v", s)
+	}
+	base := strings.TrimSuffix(strings.TrimPrefix(s.Url, "http://tv.example:65220"), "index.m3u8")
+	for name, want := range map[string]int{"index.m3u8": 200, "init.mp4": 200, "0.m4s": 200, "4.m4s": 200, "0.ts": 403, "5.m4s": 403, "init.m4s": 403} {
+		w := serve(r, http.MethodGet, base+name, "")
+		if w.Code != want || (want == 200 && name != "index.m3u8" && (w.Header().Get("Content-Type") != "video/mp4" || w.Body.Len() < 500)) {
+			t.Errorf("%s: %d, %s, %d bytes", name, w.Code, w.Header().Get("Content-Type"), w.Body.Len())
+		}
+	}
+	if w := serve(r, http.MethodHead, base+"init.mp4", ""); w.Code != http.StatusOK || w.Body.Len() != 0 {
+		t.Errorf("HEAD: %d, %d bytes", w.Code, w.Body.Len())
+	}
+}
+
+// Without conversion a session has no media, so an app plays the file as it always did.
+func TestConversionOff(t *testing.T) {
+	sess := testFilmSession(t, "film.mkv")
+	old := config.Get().FilmConversion
+	t.Cleanup(func() { config.Get().FilmConversion = old })
+	config.Get().FilmConversion = conversionOff
+	if f := readFilm(nil, sess.file); f != nil {
+		t.Errorf("the film was read: %+v", f.media)
 	}
 }
 

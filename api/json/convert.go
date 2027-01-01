@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/elgatito/elementum/bittorrent"
+	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/transcode"
 )
 
@@ -24,10 +25,14 @@ const (
 	trackTimeout = time.Minute      // a separate file is downloaded first
 	maxSubtitles = 20 << 20
 	maxLines     = 200
+
+	// Values of the setting film_conversion, the first one is used when the add-on does not have it yet
+	conversionWithCard = 0
+	conversionOff      = 2
 )
 
 var (
-	segmentName = regexp.MustCompile(`^(0|[1-9][0-9]{0,5})\.ts$`)
+	segmentName = regexp.MustCompile(`^(0|[1-9][0-9]{0,5})\.(ts|m4s)$`)
 
 	trackNotFound = failed(http.StatusNotFound, ErrorCodeNotFound, "track not found")
 	trackFailed   = failed(http.StatusBadGateway, ErrorCodePlaybackFailed, "the track could not be read")
@@ -69,8 +74,11 @@ func probe(ctx context.Context, f *bittorrent.File) (*transcode.Media, error) {
 	return transcode.Probe(ctx, in)
 }
 
-// readFilm returns nil for a file that cannot be read, or has no picture: a player can still try it.
+// readFilm returns nil when conversion is off, and for a file that cannot be read or has no picture: a player can still try it.
 func readFilm(t *bittorrent.Torrent, file *bittorrent.File) *film {
+	if config.Get().FilmConversion == conversionOff {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	m, err := probe(ctx, file)
@@ -210,7 +218,7 @@ func (f *film) newStream(plan transcode.Plan, audio *transcode.Track, sound *bit
 			return open(file)
 		}
 	}
-	src := transcode.Source{Media: f.media, Film: from(f.file), Audio: audio}
+	src := transcode.Source{Media: f.media, Film: from(f.file), Audio: audio, NoCard: config.Get().FilmConversion != conversionWithCard}
 	if sound != nil {
 		src.Sound = from(sound)
 	}
@@ -264,7 +272,8 @@ func (Server) CreatePlaybackStream(c *gin.Context, id SessionIdParam) {
 		}
 	}
 
-	plan, err := transcode.Decide(f.media, transcode.Caps{Containers: b.Containers, Video: b.Video, Audio: b.Audio, Channels: b.Channels}, audio, b.AudioTrack != nil)
+	caps := transcode.Caps{Containers: b.Containers, Video: b.Video, Audio: b.Audio, Channels: b.Channels, Fragments: derefOr(b.HlsMp4)}
+	plan, err := transcode.Decide(f.media, caps, audio, b.AudioTrack != nil)
 	if err != nil {
 		fail(c, failed(http.StatusConflict, ErrorCodeCannotConvert, fmt.Sprintf("%s: %s", err, f.media.Video.Codec)))
 		return
@@ -302,7 +311,7 @@ func (Server) CreatePlaybackStream(c *gin.Context, id SessionIdParam) {
 	c.JSON(http.StatusOK, v)
 }
 
-// GetHls serves the playlist and the segments of a session's stream to its link (GET and HEAD). Every rejection is the same 403.
+// GetHls serves the playlist, the header and the segments of a session's stream to its link (GET and HEAD). Every rejection is the same 403.
 func (Server) GetHls(c *gin.Context, token string, file string) {
 	var sess *session
 	var s *stream
@@ -315,20 +324,24 @@ func (Server) GetHls(c *gin.Context, token string, file string) {
 	}
 	sessions.Unlock()
 
-	n := -1
-	if m := segmentName.FindStringSubmatch(file); m != nil {
+	n, mp4 := -1, s != nil && s.Fragments()
+	if m := segmentName.FindStringSubmatch(file); m != nil && mp4 == (m[2] == "m4s") {
 		n, _ = strconv.Atoi(m[1])
 	}
-	if s == nil || (file != "index.m3u8" && (n < 0 || n >= s.Segments())) {
+	header := mp4 && file == "init.mp4"
+	if s == nil || (file != "index.m3u8" && !header && (n < 0 || n >= s.Segments())) {
 		fail(c, forbidden)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	if n < 0 {
+	if n < 0 && !header {
 		c.Data(http.StatusOK, "application/vnd.apple.mpegurl", s.Playlist())
 		return
 	}
 	c.Header("Content-Type", "video/mp2t")
+	if mp4 {
+		c.Header("Content-Type", "video/mp4")
+	}
 	if c.Request.Method == http.MethodHead {
 		c.Status(http.StatusOK)
 		return
@@ -337,7 +350,15 @@ func (Server) GetHls(c *gin.Context, token string, file string) {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 	go keepAlive(ctx, sess)
-	err := s.WriteSegment(ctx, c.Writer, n)
+	var err error
+	if header {
+		var b []byte
+		if b, err = s.Header(ctx); err == nil {
+			c.Data(http.StatusOK, "video/mp4", b)
+		}
+	} else {
+		err = s.WriteSegment(ctx, c.Writer, n)
+	}
 	switch {
 	case err == nil:
 	case c.Writer.Written():

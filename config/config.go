@@ -101,6 +101,7 @@ type Configuration struct {
 	XbmcPath                    string
 	SpoofUserAgent              int
 	DownloadFileStrategy        int
+	FilmConversion              int
 	KeepDownloading             int
 	KeepFilesPlaying            int
 	KeepFilesFinished           int
@@ -740,6 +741,7 @@ func Reload() (ret *Configuration, err error) {
 		SpoofUserAgent:              settings.ToInt("spoof_user_agent"),
 		LimitAfterBuffering:         settings.ToBool("limit_after_buffering"),
 		DownloadFileStrategy:        settings.ToInt("download_file_strategy"),
+		FilmConversion:              settings.ToInt("film_conversion"),
 		KeepDownloading:             settings.ToInt("keep_downloading"),
 		KeepFilesPlaying:            settings.ToInt("keep_files_playing"),
 		KeepFilesFinished:           settings.ToInt("keep_files_finished"),
