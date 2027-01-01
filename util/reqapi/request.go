@@ -40,9 +40,6 @@ type Request struct {
 	Payload     *bytes.Buffer
 	Description string
 
-	Retry        int
-	RetryBackoff time.Duration
-
 	ResponseError      error
 	ResponseStatus     string
 	ResponseStatusCode int

@@ -15,7 +15,6 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
-	"github.com/elgatito/elementum/util/event"
 	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
 
@@ -45,8 +44,6 @@ var (
 		"29a551a65eef108dd01b46e27eb0554a",
 	}
 	apiKey = apiKeys[rand.IntN(len(apiKeys))]
-
-	WarmingUp = event.Event{}
 
 	//                                                  Original    High    Medium  Low
 	ImageQualitiesPoster    = []ImageQualityIdentifier{"original", "w780", "w500", "w342"}

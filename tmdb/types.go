@@ -1,8 +1,6 @@
 package tmdb
 
 import (
-	"net/url"
-
 	"github.com/elgatito/elementum/fanart"
 	"github.com/elgatito/elementum/util"
 )
@@ -11,8 +9,7 @@ import (
 //msgp:tag json
 //msgp:limit arrays:100000 maps:100000
 // Tuples have no field names in the cache. The generator fails on types that contain an unnamed struct.
-//msgp:tuple AlternativeTitle Cast ContentRating Country Credits Crew DiscoverFilters EntityList Episode ExternalIDs FindResult GenreList IDName IDNameLogo Image ImageQualityBundle Images Language LanguageList ReleaseDate ReleaseDates ReleaseDatesResults Season Trailer Translation TranslationData
-//msgp:ignore APIRequest
+//msgp:tuple AlternativeTitle Cast ContentRating Country Credits Crew DiscoverFilters EntityList Episode ExternalIDs FindResult GenreList IDName IDNameLogo Image ImageQualityBundle Images Language ReleaseDate ReleaseDates ReleaseDatesResults Season Trailer Translation TranslationData
 
 // Movies ...
 type Movies []*Movie
@@ -179,11 +176,6 @@ type Country struct {
 // CountryList ...
 type CountryList []*Country
 
-// LanguageList ...
-type LanguageList struct {
-	Languages []*Language `json:"languages"`
-}
-
 // Image ...
 type Image struct {
 	FilePath  string `json:"file_path"`
@@ -325,15 +317,6 @@ type DiscoverFilters struct {
 	Country  string
 	Language string
 	Year     string // API-only: narrows to one release/first-air year
-}
-
-// APIRequest ...
-type APIRequest struct {
-	URL         string
-	Params      url.Values `msg:"-"`
-	Result      any
-	ErrMsg      any
-	Description string
 }
 
 // ImageQualityIdentifier contains the image quality as a string, e.g. "w1280"

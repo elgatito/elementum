@@ -237,9 +237,7 @@ var (
 )
 
 const (
-	xtPrefix = "urn:btih:"
-	torCache = "http://itorrents.org/torrent/%s.torrent"
-
+	xtPrefix       = "urn:btih:"
 	MaxTorrentSize = 64 << 20 // the biggest ones have a few megabytes
 )
 
@@ -267,50 +265,6 @@ func (t *TorrentFile) MarshalJSON() ([]byte, error) {
 // IsMagnet ...
 func (t *TorrentFile) IsMagnet() bool {
 	return strings.HasPrefix(t.URI, "magnet:")
-}
-
-// IsValidMagnet Taken from anacrolix/torrent
-func (t *TorrentFile) IsValidMagnet() (err error) {
-	u, err := url.Parse(t.URI)
-	if err != nil {
-		err = fmt.Errorf("error parsing uri: %s", err)
-		return
-	}
-	if u.Scheme != "magnet" {
-		err = fmt.Errorf("unexpected scheme: %q", u.Scheme)
-		return
-	}
-	xt := u.Query().Get("xt")
-	if !strings.HasPrefix(xt, xtPrefix) {
-		err = fmt.Errorf("bad xt parameter")
-		return
-	}
-	infoHash := xt[len(xtPrefix):]
-
-	// BTIH hash can be in HEX or BASE32 encoding
-	// will assign appropriate func judging from symbol length
-	var decode func(dst, src []byte) (int, error)
-	switch len(infoHash) {
-	case 40:
-		decode = hex.Decode
-	case 32:
-		decode = base32.StdEncoding.Decode
-	}
-
-	if decode == nil {
-		err = fmt.Errorf("unhandled xt parameter encoding: encoded length %d", len(infoHash))
-		return
-	}
-	n, err := decode([]byte(t.InfoHash)[:], []byte(infoHash))
-	if err != nil {
-		err = fmt.Errorf("error decoding xt: %s", err)
-		return
-	}
-	if n != 20 {
-		err = fmt.Errorf("invalid magnet length: %d", n)
-		return
-	}
-	return
 }
 
 // NewTorrentFile ...
@@ -409,34 +363,6 @@ func (t *TorrentFile) initializeFromMagnet() {
 			}
 		}
 	}
-}
-
-// Magnet ...
-func (t *TorrentFile) Magnet(firstTime bool) {
-	if !t.hasResolved {
-		t.Resolve()
-	}
-
-	params := url.Values{}
-	params.Set("dn", t.Name)
-
-	if ((config.Get().ModifyTrackersStrategy == modifyTrackersFirstTime && firstTime) || config.Get().ModifyTrackersStrategy == modifyTrackersEveryTime) && config.Get().RemoveOriginalTrackers {
-		t.Trackers = []string{}
-	} else {
-		if len(t.Trackers) != 0 {
-			for _, tracker := range t.Trackers {
-				params.Add("tr", tracker)
-			}
-		}
-	}
-
-	t.URI = fmt.Sprintf("magnet:?xt=urn:btih:%s&%s", t.InfoHash, params.Encode())
-
-	/*if t.IsValidMagnet() == nil {
-		params.Add("as", t.URI)
-	} else {
-		params.Add("as", fmt.Sprintf(torCache, t.InfoHash))
-	}*/
 }
 
 // LoadFromBytes ...
@@ -594,15 +520,6 @@ func (t *TorrentFile) Resolve() error {
 	cachedInfoHash.Store(uri, t.URI)
 
 	return nil
-}
-
-// EnrichTrackers ...
-func (t *TorrentFile) EnrichTrackers() {
-	for _, trackerURL := range getExtraTrackers() {
-		if !slices.Contains(t.Trackers, trackerURL) {
-			t.Trackers = append(t.Trackers, trackerURL)
-		}
-	}
 }
 
 // GenerateFileName ...

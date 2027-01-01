@@ -17,14 +17,6 @@ type Event struct {
 	mu     sync.Mutex
 }
 
-// LockedChan ...
-func (me *Event) LockedChan(lock sync.Locker) <-chan struct{} {
-	lock.Lock()
-	ch := me.C()
-	lock.Unlock()
-	return ch
-}
-
 // C Returns a chan that is closed when the event is true.
 // Locked: goroutines started together race here and could each get their own chan, so Set() would close only one of them.
 func (me *Event) C() <-chan struct{} {

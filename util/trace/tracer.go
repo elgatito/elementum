@@ -67,7 +67,3 @@ func (t *Tracer) Complete() {
 func (t *Tracer) IsComplete() bool {
 	return !t.complete.IsZero()
 }
-
-func (t *Tracer) GetComplete() time.Time {
-	return t.complete
-}

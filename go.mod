@@ -15,7 +15,6 @@ require (
 	github.com/dlclark/regexp2 v1.12.0
 	github.com/dustin/go-humanize v1.1.0
 	github.com/elazarl/goproxy v1.9.5
-	github.com/fatih/color v1.19.0
 	github.com/getkin/kin-openapi v0.142.0
 	github.com/gin-gonic/gin v1.12.0
 	github.com/goccy/go-json v0.12.0
@@ -24,21 +23,17 @@ require (
 	github.com/jackpal/gateway v1.2.2
 	github.com/jackpal/go-nat-pmp v1.1.0
 	github.com/jmcvetta/napping v3.2.0+incompatible
-	github.com/karrick/godirwalk v1.17.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/ncruces/go-dns v1.3.4
 	github.com/oapi-codegen/runtime v1.9.1
 	github.com/op/go-logging v0.0.0-20160315200505-970db520ece7
-	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58
 	github.com/pion/mdns/v2 v2.2.2
-	github.com/radovskyb/watcher v1.0.7
 	github.com/sanity-io/litter v1.5.8
 	github.com/saucesteals/mimic v1.1.0-beta.4
 	github.com/saucesteals/tlsx v0.1.1
 	github.com/shirou/gopsutil/v4 v4.26.11
 	github.com/spf13/cast v1.10.0
 	github.com/tinylib/msgp v1.6.5
-	github.com/valyala/bytebufferpool v1.0.0
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	github.com/wader/filtertransport v0.0.0-20200316221534-bdd9e61eee78
 	github.com/zeebo/bencode v1.0.0
@@ -88,7 +83,6 @@ require (
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/leodido/go-urn v1.5.0 // indirect
 	github.com/lufia/plan9stats v0.0.0-20261101121723-be84dd9509a0 // indirect
-	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.2 // indirect

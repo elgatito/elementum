@@ -27,8 +27,6 @@ import (
 )
 
 const (
-	// APIURL ...
-	APIURL = "https://api.trakt.tv"
 	// AuthURL is used for OAuth requests
 	AuthURL = "https://auth.trakt.tv"
 	// APIVersion ...
