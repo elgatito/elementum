@@ -6,8 +6,6 @@ TAG=$(git describe --tags)
 
 unset GOROOT
 
-git checkout master
-
 echo "Building with tag=$TAG"
 
 sudo -S true
