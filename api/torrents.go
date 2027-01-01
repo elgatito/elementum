@@ -74,22 +74,17 @@ type TorrentFileWeb struct {
 func AddToTorrentsMap(tmdbID string, torrent *bittorrent.TorrentFile) {
 	defer perf.ScopeTimer()()
 
+	id, _ := strconv.Atoi(tmdbID)
+	var b []byte
+	var err error
 	if strings.HasPrefix(torrent.URI, "magnet") {
-		torrentsLog.Debugf("Saving torrent entry for TMDB: %#v", tmdbID)
-		if b, err := torrent.MarshalJSON(); err == nil {
-			database.GetStorm().AddTorrentLink(tmdbID, torrent.InfoHash, b, false)
-		}
-
-		return
+		b, err = torrent.MarshalJSON()
+	} else {
+		b, err = os.ReadFile(torrent.URI)
 	}
-
-	b, err := os.ReadFile(torrent.URI)
-	if err != nil {
-		return
+	if err == nil {
+		database.GetStorm().AddTorrentLink(torrent.InfoHash, b, false, id)
 	}
-
-	torrentsLog.Debugf("Saving torrent entry for TMDB: %#v", tmdbID)
-	database.GetStorm().AddTorrentLink(tmdbID, torrent.InfoHash, b, false)
 }
 
 // AssignTorrent assigns torrent by its id to elementum's item by its TMDB id

@@ -102,7 +102,7 @@ type Service struct {
 	ListenIP   string
 	ListenIPv6 string
 
-	dialogProgressBG ui.ProgressHandle
+	dialogProgressBG atomic.Pointer[ui.ProgressHandle]
 
 	alertsBroadcaster *broadcast.Broadcaster[*Alert]
 	Closer            event.Event
@@ -143,7 +143,6 @@ func NewService() *Service {
 
 	s.wg.Add(5)
 	go s.onAlertsConsumer()
-	go s.logAlerts()
 
 	go s.startServices()
 
@@ -756,11 +755,7 @@ func (s *Service) proxyForced() bool {
 func (s *Service) stopServices() {
 	// TODO: cleanup these messages after windows hang is fixed
 	// Don't need to execute RPC calls when Kodi is closing
-	if s.dialogProgressBG != nil {
-		log.Infof("Closing existing Dialog")
-		s.dialogProgressBG.Close()
-	}
-	s.dialogProgressBG = nil
+	s.closeProgressDialog()
 
 	// Try to clean dialogs in background to avoid getting deadlock because of already closed Kodi
 	if !s.isShutdown {
@@ -1323,10 +1318,7 @@ func (s *Service) onSaveResumeDataConsumer() {
 				} else {
 					// Replaced as a whole: a torrent with half a file would be checked anew after a crash
 					path := filepath.Join(s.config.TorrentsPath, fmt.Sprintf("%s.fastresume", alert.InfoHash))
-					if err := os.WriteFile(path+".tmp", bEncoded, 0644); err != nil {
-						log.Warningf("Could not save resume data for %s: %s", alert.Name, err)
-						os.Remove(path + ".tmp")
-					} else if err := os.Rename(path+".tmp", path); err != nil {
+					if err := util.ReplaceFile(path, bEncoded, 0644, false); err != nil {
 						log.Warningf("Could not save resume data for %s: %s", alert.Name, err)
 					}
 				}
@@ -1338,102 +1330,15 @@ func (s *Service) onSaveResumeDataConsumer() {
 
 func (s *Service) onAlertsConsumer() {
 	defer s.wg.Done()
-
-	closing := s.Closer.C()
 	defer s.alertsBroadcaster.Close()
 
-	// ltOneSecond := lt.Seconds(ltAlertWaitTime)
-	ltHalfSecond := lt.Milliseconds(500)
 	log.Info("Consuming alerts...")
-	for {
-		select {
-		case <-closing:
-			log.Info("Closing alert consumer ...")
-
-			return
-		default:
-			if s.Session == nil || s.Session.Swigcptr() == 0 {
-				time.Sleep(500 * time.Millisecond)
-				continue
-			} else if s.Session.WaitForAlert(ltHalfSecond).Swigcptr() == 0 {
-				continue
-			} else if s.Closer.IsSet() {
-				return
-			}
-
-			alerts := s.Session.PopAlerts()
-			queueSize := alerts.Size()
-			for i := 0; i < int(queueSize); i++ {
-				ltAlert := alerts.Get(i)
-				alertType := ltAlert.Type()
-				alertPtr := ltAlert.Swigcptr()
-				alertMessage := ltAlert.Message()
-
-				if alertPtr == 0 {
-					continue
-				}
-
-				var name, infoHash string
-				var entry lt.Entry
-				var state int
-				switch alertType {
-				case lt.SaveResumeDataAlertAlertType:
-					saveResumeData := lt.SwigcptrSaveResumeDataAlert(alertPtr)
-					if t := s.getTorrentByHandle(saveResumeData.GetHandle()); t != nil {
-						name = t.GetStatus().Name
-						infoHash = t.InfoHash()
-					}
-					entry = saveResumeData.ResumeData()
-				case lt.StateChangedAlertAlertType:
-					stateAlert := lt.SwigcptrStateChangedAlert(alertPtr)
-					infoHash = hex.EncodeToString([]byte(stateAlert.GetHandle().InfoHash().ToString()))
-					state = int(stateAlert.GetState())
-				case lt.TorrentRemovedAlertAlertType:
-					// Handle is already invalid here, info hash is kept in the alert
-					infoHash = hex.EncodeToString([]byte(lt.SwigcptrTorrentRemovedAlert(alertPtr).GetInfoHash().ToString()))
-				case lt.ExternalIpAlertAlertType:
-					splitMessage := strings.Split(alertMessage, ":")
-					splitIP := strings.Split(splitMessage[len(splitMessage)-1], ".")
-					alertMessage = strings.Join(splitMessage[:len(splitMessage)-1], ":") + splitIP[0] + ".XX.XX.XX"
-				case lt.CacheFlushedAlertAlertType, lt.FileRenamedAlertAlertType, lt.FileRenameFailedAlertAlertType:
-					if t := s.getTorrentByHandle(lt.SwigcptrTorrentAlert(alertPtr).GetHandle()); t != nil {
-						infoHash = t.InfoHash()
-					}
-				case lt.MetadataReceivedAlertAlertType:
-					if t := s.getTorrentByHandle(lt.SwigcptrMetadataReceivedAlert(alertPtr).GetHandle()); t != nil {
-						t.gotMetainfo.Set()
-					}
-				case lt.TrackerReplyAlertAlertType:
-					ta := lt.SwigcptrTrackerReplyAlert(alertPtr)
-					if t := s.getTorrentByHandle(ta.GetHandle()); t != nil {
-						t.trackers.Store(ta.TrackerUrl(), ta.GetNumPeers())
-					}
-				case lt.DhtReplyAlertAlertType:
-					ta := lt.SwigcptrDhtReplyAlert(alertPtr)
-					if t := s.getTorrentByHandle(ta.GetHandle()); t != nil {
-						t.trackers.Store("DHT", ta.GetNumPeers())
-					}
-				case lt.TorrentFinishedAlertAlertType:
-					if t := s.getTorrentByHandle(lt.SwigcptrTorrentFinishedAlert(alertPtr).GetHandle()); t != nil {
-						go t.AlertFinished()
-					}
-				}
-
-				alert := &Alert{
-					Type:     alertType,
-					Category: int(ltAlert.Category()),
-					What:     ltAlert.What(),
-					Message:  alertMessage,
-					Name:     name,
-					Entry:    entry,
-					InfoHash: infoHash,
-					State:    state,
-				}
-				s.alertsBroadcaster.Broadcast(alert)
-			}
-			lt.DeleteStdVectorAlerts(alerts)
+	for !s.Closer.IsSet() {
+		if !s.withSession(s.readAlerts) {
+			time.Sleep(500 * time.Millisecond)
 		}
 	}
+	log.Info("Closing alert consumer ...")
 }
 
 const (
@@ -1474,52 +1379,9 @@ func (s *Service) networkRefresh() {
 	}
 }
 
-// Alerts returns the alerts of the session from now on. Close done when they are not read anymore.
+// Alerts returns the alerts that somebody waits for, see handleAlert, from now on. Close done when they are not read anymore.
 func (s *Service) Alerts() (alerts <-chan *Alert, done chan<- struct{}) {
 	return s.alertsBroadcaster.Listen()
-}
-
-func (s *Service) logAlerts() {
-	pc := s.Closer.C()
-	alerts, done := s.Alerts()
-	defer close(done)
-
-	for {
-		select {
-		case <-pc:
-			log.Debugf("Stopping service alerts")
-			return
-
-		case alert, ok := <-alerts:
-			if !ok { // was the alerts channel closed?
-				return
-			}
-
-			// Skipping Tracker communication, Save_Resume, UDP errors
-			// No need to spam logs.
-			if alert.Category&int(lt.AlertBlockProgressNotification) != 0 ||
-				alert.Category&int(lt.AlertDhtLogNotification) != 0 ||
-				alert.Category&int(lt.AlertTrackerNotification) != 0 ||
-				alert.Category&int(lt.AlertPeerLogNotification) != 0 ||
-				alert.Category&int(lt.AlertPickerLogNotification) != 0 ||
-				alert.Category&int(lt.AlertTorrentLogNotification) != 0 ||
-				alert.Type == int(lt.PieceFinishedAlertAlertType) ||
-				alert.Type == int(lt.SaveResumeDataAlertAlertType) ||
-				alert.Type == int(lt.UdpErrorAlertAlertType) ||
-				alert.Type == int(lt.StateChangedAlertAlertType) ||
-				alert.Type == int(lt.TorrentFinishedAlertAlertType) {
-				continue
-			} else if alert.Category&int(lt.AlertErrorNotification) != 0 {
-				log.Errorf("%s: %s", alert.What, alert.Message)
-			} else if alert.Category&int(lt.AlertPerformanceWarning) != 0 {
-				log.Warningf("%s: %s", alert.What, alert.Message)
-			} else if alert.Type == int(lt.ListenSucceededAlertAlertType) {
-				log.Warningf("%s: %s", alert.What, alert.Message)
-			} else {
-				log.Noticef("%s: %s", alert.What, alert.Message)
-			}
-		}
-	}
 }
 
 func (s *Service) loadTorrentFiles() {
@@ -1542,6 +1404,7 @@ func (s *Service) loadTorrentFiles() {
 	}
 
 	files, err := dir.Readdir(-1)
+	dir.Close()
 	if err != nil {
 		log.Infof("Cannot read torrents dir: %s", err)
 		return
@@ -1612,13 +1475,6 @@ func (s *Service) onDownloadProgress() {
 			return
 
 		case <-rotateTicker.C:
-			// TODO: there should be a check whether service is in Pause state
-			// if !s.config.DisableBgProgress && s.dialogProgressBG != nil {
-			// 	s.dialogProgressBG.Close()
-			// 	s.dialogProgressBG = nil
-			// 	continue
-			// }
-
 			if s.Closer.IsSet() {
 				return
 			}
@@ -1707,13 +1563,18 @@ func (s *Service) seedLimitReached(t *Torrent, ts *TorrentStatus, progress int) 
 	return ""
 }
 
+func (s *Service) closeProgressDialog() {
+	if dialog := s.dialogProgressBG.Swap(nil); dialog != nil {
+		(*dialog).Close()
+	}
+}
+
 // updateProgressDialog shows total progress and each active torrent in turn, returns the next torrent to show
 func (s *Service) updateProgressDialog(host ui.Host, activeTorrents []*activeTorrent, totalDownloadRate, totalUploadRate float64, showNext int) int {
 	totalActive := len(activeTorrents)
 	if totalActive == 0 {
-		if (!s.config.DisableBgProgress || (s.config.DisableBgProgressPlayback && s.anyPlayerIsPlaying())) && s.dialogProgressBG != nil {
-			s.dialogProgressBG.Close()
-			s.dialogProgressBG = nil
+		if !s.config.DisableBgProgress || (s.config.DisableBgProgressPlayback && s.anyPlayerIsPlaying()) {
+			s.closeProgressDialog()
 		}
 		return showNext
 	}
@@ -1740,11 +1601,14 @@ func (s *Service) updateProgressDialog(host ui.Host, activeTorrents []*activeTor
 
 	if !s.config.DisableBgProgress && (!s.config.DisableBgProgressPlayback || !s.anyPlayerIsPlaying()) {
 		// Created only with somebody to show it to, so a Kodi or client that connects later still gets it
-		if c, ok := host.(ui.Connector); s.dialogProgressBG == nil && (!ok || c.Connected()) {
-			s.dialogProgressBG = host.Progress(ui.Progress{Title: "Elementum", Background: true})
+		dialog := s.dialogProgressBG.Load()
+		if c, ok := host.(ui.Connector); dialog == nil && (!ok || c.Connected()) {
+			progress := host.Progress(ui.Progress{Title: "Elementum", Background: true})
+			dialog = &progress
+			s.dialogProgressBG.Store(dialog)
 		}
-		if s.dialogProgressBG != nil {
-			s.dialogProgressBG.Update(showProgress, "Elementum", showTorrent)
+		if dialog != nil {
+			(*dialog).Update(showProgress, "Elementum", showTorrent)
 		}
 	}
 
@@ -1907,7 +1771,7 @@ func (s *Service) LinkTorrent(tmdbID int, infoHash string, metadata []byte) {
 			old.DBItem.ShowID = 0
 		}
 	}
-	database.GetStorm().AddTorrentLink(strconv.Itoa(tmdbID), infoHash, metadata, false)
+	database.GetStorm().AddTorrentLink(infoHash, metadata, false, tmdbID)
 }
 
 // HasTorrentByQuery checks whether there is active torrent with searches query
@@ -1922,8 +1786,8 @@ func (s *Service) HasTorrentBySeason(tmdbID int, season int) *Torrent {
 
 // HasTorrentByEpisode checks whether there is active torrent for queried episode
 func (s *Service) HasTorrentByEpisode(tmdbID int, season, episode int) *Torrent {
-	re := regexp.MustCompile(fmt.Sprintf(episodeMatchRegex, season, episode))
-	episodeRE := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, episode))
+	re := newEpisodeMatcher(episodeMatchRegex, season, episode)
+	episodeRE := newEpisodeMatcher(singleEpisodeMatchRegex, episode)
 
 	return s.findTorrent(func(t *Torrent, item *database.BTItem) bool {
 		if item.ShowID != tmdbID {

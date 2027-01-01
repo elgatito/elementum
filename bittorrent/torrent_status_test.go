@@ -76,6 +76,38 @@ func TestIsIdle(t *testing.T) {
 	}
 }
 
+// Each of these ended the whole program in the decoder. Lists as deep as in a real torrent are fine.
+func TestLoadHarmfulTorrent(t *testing.T) {
+	for name, in := range map[string]string{
+		"lists without end": "d4:info" + strings.Repeat("l", 20<<20),
+		"2 GB string":       "d4:info2147483647:a",
+		"no number":         "d4:infoi12",
+		"no string":         "d4:info12",
+		"negative length":   "d-4:info",
+	} {
+		if err := (&TorrentFile{}).LoadFromBytes([]byte(in)); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	for _, in := range []string{"d4:infod4:name1:aee", "de", "li1e0:e", "3:abc", "d1:a" + strings.Repeat("l", 99) + strings.Repeat("e", 100)} {
+		if err := checkBencode([]byte(in)); err != nil {
+			t.Errorf("%.30q: %s", in, err)
+		}
+	}
+}
+
+// Numbers that an add-on sends index the lists of names.
+func TestUnknownNumbersOfProvider(t *testing.T) {
+	var tor TorrentFile
+	if err := tor.UnmarshalJSON([]byte(`{"name": "A 720p", "resolution": 99, "video_codec": -1, "audio_codec": 99, "rip_type": 99}`)); err != nil {
+		t.Fatal(err)
+	}
+	if tor.Resolution != Resolution720p || tor.VideoCodec != 0 || tor.AudioCodec != 0 || tor.RipType != 0 {
+		t.Errorf("got %+v", tor)
+	}
+	tor.StreamInfo()
+}
+
 func TestSameTorrentFile(t *testing.T) {
 	saved := "d8:announce1:a13:creation datei1e4:infod4:name1:nee"
 	for name, tc := range map[string]struct {
@@ -115,5 +147,16 @@ func TestTorrentInfoWithoutMetadata(t *testing.T) {
 	tor.TorrentInfo(nil, &page, true, true)
 	if !strings.Contains(page.String(), "Title:              Film") {
 		t.Errorf("no title in %q", page.String())
+	}
+}
+
+// Kodi tells a duration below a second while a video opens: divided by it as a whole number, the program ended.
+func TestStatusOfVideoWithoutDuration(t *testing.T) {
+	tor := &Torrent{muHandle: &sync.RWMutex{}}
+	tor.playing.Add(1)
+	tor.status.Store(&TorrentStatus{})
+	btp := &Player{t: tor, p: &PlayerParams{VideoDuration: 0.5}}
+	if line, _, _ := btp.statusStrings(50, tor.GetStatus()); !strings.Contains(line, "50.00%") || strings.Contains(line, "MBit") {
+		t.Errorf("status is %q", line)
 	}
 }

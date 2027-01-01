@@ -33,7 +33,6 @@ import (
 	"github.com/elgatito/elementum/opensubtitles"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/tracker"
-	"github.com/elgatito/elementum/tvdb"
 	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/upnext"
 	"github.com/elgatito/elementum/util"
@@ -97,7 +96,6 @@ type Player struct {
 	fileName             string
 	extracted            string
 	hasChosenFile        bool
-	isDownloading        bool
 	notEnoughSpace       bool
 	bufferEvents         *broadcast.Broadcaster[error]
 	asking               atomic.Bool // a question of the playback is open
@@ -206,7 +204,6 @@ func NewPlayer(bts *Service, params PlayerParams, xbmcHost *xbmc.XBMCHost) *Play
 		hasChosenFile:        false,
 		fileSize:             0,
 		fileName:             "",
-		isDownloading:        false,
 		notEnoughSpace:       false,
 		bufferEvents:         broadcast.New[error](),
 		subtitlesLoaded:      []string{},
@@ -307,8 +304,6 @@ func (btp *Player) addTorrent() error {
 		return fmt.Errorf("Unable to add torrent with URI %s", btp.p.URI)
 	}
 
-	go btp.consumeAlerts()
-
 	log.Infof("Downloading %s", btp.t.Name())
 
 	return nil
@@ -318,8 +313,6 @@ func (btp *Player) resumeTorrent() error {
 	if btp.t == nil || btp.t.th == nil {
 		return fmt.Errorf("Unable to resume torrent with index %s", btp.p.ResumeHash)
 	}
-
-	go btp.consumeAlerts()
 
 	log.Infof("Resuming %s", btp.t.Name())
 
@@ -537,7 +530,7 @@ func (btp *Player) processMetadata() error {
 
 	meta := btp.t.UpdateMetadataTitle(btp.t.Title(), btp.t.GetMetadata())
 	go database.GetStorm().AddTorrentHistory(btp.t.InfoHash(), btp.t.Title(), meta)
-	go database.GetStorm().AddTorrentLink(strconv.Itoa(btp.p.TMDBId), btp.t.InfoHash(), meta, true)
+	go database.GetStorm().AddTorrentLink(btp.t.InfoHash(), meta, true, btp.p.TMDBId)
 
 	if btp.t.IsRarArchive.Load() {
 		// Just disable sequential download for RAR archives
@@ -604,7 +597,7 @@ func (btp *Player) statusStrings(progress float64, status *TorrentStatus) (strin
 	}
 
 	// Bitrate
-	if btp.t.IsPlaying() && btp.p.VideoDuration > 0 {
+	if btp.t.IsPlaying() && btp.p.VideoDuration >= 1 {
 		bps := uint64(totalSize) / uint64(btp.p.VideoDuration)
 		line1 += fmt.Sprintf(" - LOCALIZE[30640] ~ %s (%.2f MBit)", humanize.Bytes(bps), float64(bps*8)/1000000)
 	}
@@ -698,7 +691,7 @@ func (btp *Player) UpdateExternal(position, duration float64, paused bool) {
 
 // IsClosed returns whether player is in closing stage
 func (btp *Player) IsClosed() bool {
-	return btp.closed
+	return btp.closer.IsSet()
 }
 
 // Close ...
@@ -1089,6 +1082,7 @@ func (btp *Player) kodiPlayback() bool {
 
 		// Trigger UpNext notification if Player is done with initialization
 		if btp.p.VideoDuration > 0 && !btp.p.UpNextSent {
+			btp.p.UpNextSent = true
 			go btp.processUpNextPayload()
 		}
 
@@ -1245,50 +1239,19 @@ func (btp *Player) IsWatched() bool {
 	return btp.p.WatchedProgress > float64(config.Get().PlaybackPercent)
 }
 
+// smartMatch remembers the torrent for all the episodes it has.
 func (btp *Player) smartMatch(choices []*CandidateFile) {
 	if !config.Get().SmartEpisodeMatch {
 		return
 	}
 
-	b := btp.t.GetMetadata()
-	show := tmdb.GetShow(btp.p.ShowID, config.Get().Language)
-	if show == nil {
-		return
-	}
-
-	var tvdbShow *tvdb.Show
-	// If show is Anime, we will need Tvdb Show entry for getting absolute numbers for episodes
-	if show.IsAnime() {
-		tvdbShow, _ = tvdb.GetShow(show.ExternalIDs.TVDB(), config.Get().Language)
-	}
-
-	hash := btp.t.InfoHash()
-
-	for _, season := range show.Seasons {
-		if season == nil || season.EpisodeCount == 0 {
-			continue
-		}
-		// A single file is of the season that plays, long shows have dozens of others to load
-		if len(choices) == 1 && season.Season != btp.p.Season {
-			continue
-		}
-		tmdbSeason := tmdb.GetSeason(btp.p.ShowID, season.Season, config.Get().Language, false)
-		if tmdbSeason == nil {
-			continue
-		}
-
-		episodes := tmdbSeason.Episodes
-
-		for _, episode := range episodes {
-			if episode == nil {
-				continue
-			}
-
-			index, found := MatchEpisodeFilename(season.Season, episode.EpisodeNumber, show.CountRealSeasons() == 1, btp.p.Season, show, episode, tvdbShow, choices)
-			if index >= 0 && found == 1 {
-				database.GetStorm().AddTorrentLink(strconv.Itoa(episode.ID), hash, b, false)
-			}
-		}
+	metadata := btp.t.GetMetadata()
+	var ids []int
+	// A single file is of the season that plays, long shows have dozens of others to load
+	wanted := func(season int) bool { return len(choices) > 1 || season == btp.p.Season }
+	eachMatchedEpisode(btp.p, choices, wanted, func(episode *tmdb.Episode, _ int) { ids = append(ids, episode.ID) })
+	if len(ids) > 0 {
+		database.GetStorm().AddTorrentLink(btp.t.InfoHash(), metadata, false, ids...)
 	}
 }
 
@@ -1359,34 +1322,6 @@ func (btp *Player) setRateLimiting(enable bool) {
 				settings.SetInt("upload_rate_limit", 0)
 			}
 		})
-	}
-}
-
-func (btp *Player) consumeAlerts() {
-	log.Debugf("Consuming alerts")
-	alerts, alertsDone := btp.s.Alerts()
-	pc := btp.closer.C()
-
-	defer close(alertsDone)
-
-	for {
-		select {
-		case <-pc:
-			log.Debugf("Stopping player alerts")
-			return
-
-		case alert, ok := <-alerts:
-			if !ok { // was the alerts channel closed?
-				return
-			}
-
-			switch alert.Type {
-			case lt.StateChangedAlertAlertType:
-				if btp.t != nil && alert.InfoHash == btp.t.InfoHash() && alert.State == int(lt.TorrentStatusDownloading) {
-					btp.isDownloading = true
-				}
-			}
-		}
 	}
 }
 
@@ -1609,8 +1544,6 @@ func (btp *Player) SaveStoredResume() {
 }
 
 func (btp *Player) processUpNextPayload() {
-	btp.p.UpNextSent = true
-
 	// Skip sending UpNext notifications if explicitly disabled via URL parameter
 	if btp.p.UpNextOff {
 		log.Infof("UpNext notifications disabled by URL parameter")
@@ -1851,59 +1784,6 @@ func TrimChoices(choices []*CandidateFile) {
 			}
 		}
 	}
-}
-
-// MatchEpisodeFilename matches season and episode in the filename to get ocurrence
-func MatchEpisodeFilename(s, e int, isSingleSeason bool, activeSeason int, show *tmdb.Show, episode *tmdb.Episode, tvdbShow *tvdb.Show, choices []*CandidateFile) (index, found int) {
-	index = -1
-
-	re := regexp.MustCompile(fmt.Sprintf(episodeMatchRegex, s, e))
-	for i, choice := range choices {
-		if re.MatchString(choice.Filename) {
-			index = i
-			found++
-		}
-	}
-
-	// A season folder can distinguish identical episode numbers across seasons.
-	if found == 0 {
-		re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, e))
-		index, found = countSeasonFolderMatches(choices, s, re)
-	}
-
-	if isSingleSeason && found == 0 {
-		re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, e))
-		for i, choice := range choices {
-			if re.MatchString(choice.Filename) {
-				index = i
-				found++
-			}
-		}
-	}
-
-	if found == 0 && show != nil && episode != nil && show.IsAnime() {
-		if an, _ := show.ShowInfoWithTVDBShow(episode, tvdbShow); an != 0 {
-			re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, an))
-			for i, choice := range choices {
-				if re.MatchString(choice.Filename) {
-					index = i
-					found++
-				}
-			}
-		}
-	}
-
-	if found == 0 && activeSeason == s {
-		re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, e))
-		for i, choice := range choices {
-			if re.MatchString(choice.Filename) {
-				index = i
-				found++
-			}
-		}
-	}
-
-	return
 }
 
 func removeTrailingMinus(in string) string {

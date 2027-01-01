@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/anacrolix/missinggo/perf"
@@ -167,7 +166,7 @@ func (d *StormDatabase) RemoveSearchHistory(historyType, query string) {
 	}
 }
 
-// CleanupTorrentLink ...
+// CleanupTorrentLink deletes the metadata of a torrent without links.
 func (d *StormDatabase) CleanupTorrentLink(infoHash string) {
 	if d == nil || d.db == nil {
 		return
@@ -175,17 +174,21 @@ func (d *StormDatabase) CleanupTorrentLink(infoHash string) {
 
 	defer perf.ScopeTimer()()
 
-	var oldTi TorrentAssignItem
-	// check that there is no TorrentAssignItem left and only then delete TorrentAssignMetadata
-	if err := d.db.Select(q.Eq("InfoHash", infoHash)).First(&oldTi); err != nil {
-		if err := d.db.Delete(TorrentAssignMetadataBucket, infoHash); err != nil {
-			log.Errorf("Could not delete old torrent metadata: %s", err)
-		}
+	cleanupTorrentLink(d.db, infoHash)
+}
+
+func cleanupTorrentLink(db storm.Node, infoHash string) {
+	if err := db.One("InfoHash", infoHash, &TorrentAssignItem{}); err == nil {
+		return
+	}
+	if err := db.Delete(TorrentAssignMetadataBucket, infoHash); err != nil {
+		log.Errorf("Could not delete old torrent metadata: %s", err)
 	}
 }
 
-// AddTorrentLink saves link between torrent file and tmdbID entry
-func (d *StormDatabase) AddTorrentLink(tmdbID, infoHash string, b []byte, force bool) {
+// AddTorrentLink saves that these movies and episodes are in the torrent. All at once: a pack has many episodes, and
+// each write takes time on a microSD card.
+func (d *StormDatabase) AddTorrentLink(infoHash string, b []byte, force bool, tmdbIDs ...int) {
 	if d == nil || d.db == nil {
 		return
 	}
@@ -197,57 +200,60 @@ func (d *StormDatabase) AddTorrentLink(tmdbID, infoHash string, b []byte, force 
 
 	defer perf.ScopeTimer()()
 
-	log.Debugf("Saving torrent entry for TMDB %s with infohash %s", tmdbID, infoHash)
+	log.Debugf("Saving torrent entry for TMDB %v with infohash %s", tmdbIDs, infoHash)
 
-	var tm TorrentAssignMetadata
-	if err := d.db.One("InfoHash", infoHash, &tm); err != nil || force {
-		tm = TorrentAssignMetadata{
-			InfoHash: infoHash,
-			Metadata: b,
-		}
-		// we could use just Save() since TorrentAssignMetadata does not have unique field, but better to be explicit
-		if err == nil {
-			d.db.Update(&tm)
-		} else {
-			d.db.Save(&tm)
-		}
-	}
-
-	tmdbInt, _ := strconv.Atoi(tmdbID)
-
-	var ti TorrentAssignItem
-	if err := d.db.One("TmdbID", tmdbInt, &ti); err == nil {
-		oldInfoHash := ti.InfoHash
-		// check that old torrent is not equal to new torrent
-		if oldInfoHash != infoHash {
-			ti.InfoHash = infoHash
-			log.Infof("Update torrent info, old %s, new %s", oldInfoHash, infoHash)
-			if err := d.db.Update(&ti); err != nil {
-				log.Errorf("Could not update torrent info: %s", err)
-			}
-
-			d.CleanupTorrentLink(oldInfoHash)
-
-			// make old torrent disappear from "found in active torrents" dialog after restart
-			oldBTItem := d.GetBTItem(oldInfoHash)
-			if oldBTItem != nil {
-				if err := d.db.UpdateField(oldBTItem, "ID", 0); err != nil {
-					log.Errorf("Could not update old BTItem's ID: %s", err)
-				}
-				if err := d.db.UpdateField(oldBTItem, "ShowID", 0); err != nil {
-					log.Errorf("Could not update old BTItem's ShowID: %s", err)
-				}
-			}
-		}
+	tx, err := d.db.Begin(true)
+	if err != nil {
+		log.Errorf("Could not save torrent info: %s", err)
 		return
 	}
+	defer tx.Rollback()
 
-	ti = TorrentAssignItem{
-		InfoHash: infoHash,
-		TmdbID:   tmdbInt,
+	changed := force || tx.One("InfoHash", infoHash, &TorrentAssignMetadata{}) != nil
+	if changed {
+		if err := tx.Save(&TorrentAssignMetadata{InfoHash: infoHash, Metadata: b}); err != nil {
+			log.Errorf("Could not save torrent metadata: %s", err)
+		}
 	}
-	if err := d.db.Save(&ti); err != nil {
-		log.Errorf("Could not insert torrent info: %s", err)
+
+	replaced := map[string]bool{}
+	for _, id := range tmdbIDs {
+		if id == 0 { // played without a movie or an episode, nobody can ask for it
+			continue
+		}
+		ti := TorrentAssignItem{TmdbID: id}
+		tx.One("TmdbID", id, &ti)
+		if ti.InfoHash == infoHash {
+			continue
+		}
+		if ti.InfoHash != "" {
+			log.Infof("Update torrent info, old %s, new %s", ti.InfoHash, infoHash)
+			replaced[ti.InfoHash] = true
+		}
+		ti.InfoHash = infoHash
+		if err := tx.Save(&ti); err != nil {
+			log.Errorf("Could not save torrent info: %s", err)
+		}
+		changed = true
+	}
+
+	for old := range replaced {
+		cleanupTorrentLink(tx, old)
+
+		// make old torrent disappear from "found in active torrents" dialog after restart
+		item := BTItem{}
+		if tx.One("InfoHash", old, &item) == nil {
+			item.ID, item.ShowID = 0, 0
+			if err := tx.Save(&item); err != nil {
+				log.Errorf("Could not update old BTItem: %s", err)
+			}
+		}
+	}
+
+	if changed {
+		if err := tx.Commit(); err != nil {
+			log.Errorf("Could not save torrent info: %s", err)
+		}
 	}
 }
 

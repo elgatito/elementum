@@ -2,6 +2,7 @@ package database
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asdine/storm/v3"
@@ -64,4 +65,44 @@ func TestMigrateLibraryItems(t *testing.T) {
 	if err := db.All(&left); err != nil || len(left) != 3 || db.One("Key", LibraryItemKey(episodeType, 30), &li) == nil {
 		t.Fatalf("after the episodes are dropped: %+v, %v", left, err)
 	}
+}
+
+// A pack is linked to all its episodes, and a torrent is forgotten when the last of them has got another one.
+func TestAddTorrentLink(t *testing.T) {
+	d := newStorm(t)
+	pack, other := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	check := func(step string, links map[int]string, metadata map[string]string) {
+		t.Helper()
+		if n, _ := d.db.Count(&TorrentAssignItem{}); n != len(links) {
+			t.Errorf("%s: %d links, want %d", step, n, len(links))
+		}
+		for id, hash := range links {
+			var ti TorrentAssignItem
+			if err := d.db.One("TmdbID", id, &ti); err != nil || ti.InfoHash != hash {
+				t.Errorf("%s: %d is linked to %q, %v", step, id, ti.InfoHash, err)
+			}
+		}
+		for _, hash := range []string{pack, other} {
+			var tm TorrentAssignMetadata
+			if d.db.One("InfoHash", hash, &tm); string(tm.Metadata) != metadata[hash] {
+				t.Errorf("%s: metadata of %.1s is %q, want %q", step, hash, tm.Metadata, metadata[hash])
+			}
+		}
+	}
+
+	if err := d.UpdateBTItem(pack, 1, "episode", nil, "", 9, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	d.AddTorrentLink(pack, []byte("p"), false, 1, 2, 0)
+	d.AddTorrentLink(pack, []byte("new"), false, 1, 2)
+	check("pack", map[int]string{1: pack, 2: pack}, map[string]string{pack: "p"})
+	d.AddTorrentLink(pack, []byte("new"), true, 1)
+	check("forced", map[int]string{1: pack, 2: pack}, map[string]string{pack: "new"})
+	d.AddTorrentLink(other, []byte("o"), false, 1)
+	check("one replaced", map[int]string{1: other, 2: pack}, map[string]string{pack: "new", other: "o"})
+	if item := d.GetBTItem(pack); item == nil || item.ID != 0 || item.ShowID != 0 || item.Season != 1 {
+		t.Errorf("the replaced torrent still is the one of the episode: %+v", item)
+	}
+	d.AddTorrentLink(other, []byte("o"), false, 1, 2, 3)
+	check("all replaced", map[int]string{1: other, 2: other, 3: other}, map[string]string{other: "o"})
 }

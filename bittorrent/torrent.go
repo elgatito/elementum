@@ -29,7 +29,6 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/tmdb"
-	"github.com/elgatito/elementum/tvdb"
 	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/util/event"
@@ -1780,8 +1779,8 @@ func (t *Torrent) GetPaused() bool {
 
 // GetNextEpisodeFile ...
 func (t *Torrent) GetNextEpisodeFile(season, episode int) *File {
-	re := regexp.MustCompile(fmt.Sprintf(episodeMatchRegex, season, episode))
-	episodeRE := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, episode))
+	re := newEpisodeMatcher(episodeMatchRegex, season, episode)
+	episodeRE := newEpisodeMatcher(singleEpisodeMatchRegex, episode)
 	skip := regexp.MustCompile(skipFileRegex + "|" + audioFileRegex)
 	// An SxxEyy name wins over a season folder, as in MatchEpisodeFilename; subtitles and audio tracks are no episode.
 	for _, match := range []func(*File) bool{
@@ -1802,7 +1801,7 @@ func (t *Torrent) GetNextEpisodeFile(season, episode int) *File {
 func (t *Torrent) GetNextSingleEpisodeFile(episode int) *File {
 	lastMatched, foundMatches := 0, 0
 
-	re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, episode))
+	re := newEpisodeMatcher(singleEpisodeMatchRegex, episode)
 	skip := regexp.MustCompile(skipFileRegex + "|" + audioFileRegex)
 	for index, choice := range t.files {
 		if !skip.MatchString(choice.Name) && re.MatchString(choice.Name) {
@@ -2012,39 +2011,9 @@ func (t *Torrent) SelectDownloadFiles(btp *Player) {
 			return
 		}
 
-		show := tmdb.GetShow(btp.p.ShowID, config.Get().Language)
-		if show == nil {
-			return
-		}
-
-		var tvdbShow *tvdb.Show
-		// If show is Anime, we will need Tvdb Show entry for getting absolute numbers for episodes
-		if show.IsAnime() {
-			tvdbShow, _ = tvdb.GetShow(show.ExternalIDs.TVDB(), config.Get().Language)
-		}
-
-		for _, season := range show.Seasons {
-			if season == nil || season.EpisodeCount == 0 || season.Season != btp.p.Season {
-				continue
-			}
-			tmdbSeason := tmdb.GetSeason(btp.p.ShowID, season.Season, config.Get().Language, false)
-			if tmdbSeason == nil {
-				continue
-			}
-
-			episodes := tmdbSeason.Episodes
-
-			for _, episode := range episodes {
-				if episode == nil {
-					continue
-				}
-
-				index, found := MatchEpisodeFilename(season.Season, episode.EpisodeNumber, show.CountRealSeasons() == 1, btp.p.Season, show, episode, tvdbShow, choices)
-				if index >= 0 && found == 1 {
-					toDownload = append(toDownload, files[choices[index].Index])
-				}
-			}
-		}
+		eachMatchedEpisode(btp.p, choices, func(season int) bool { return season == btp.p.Season }, func(_ *tmdb.Episode, index int) {
+			toDownload = append(toDownload, files[choices[index].Index])
+		})
 	} else if strategy == DownloadFileAll {
 		toDownload = files
 	}
@@ -2153,19 +2122,10 @@ func (t *Torrent) ChooseFile(btp *Player, host ui.Host) (*File, int, error) {
 					if an != 0 {
 						btp.p.AbsoluteNumber = an
 
-						re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, btp.p.AbsoluteNumber))
-						for index, choice := range choices {
-							if re.MatchString(choice.Filename) {
-								lastMatched = index
-								foundMatches++
-							}
+						if foundMatches == 0 {
+							lastMatched, foundMatches = lastMatch(choices, newEpisodeMatcher(singleEpisodeMatchRegex, an).matchFile)
 						}
-
 						if foundMatches == 1 {
-							if btp == nil {
-								t.DownloadFile(files[choices[lastMatched].Index])
-								t.SaveDBFiles()
-							}
 							return files[choices[lastMatched].Index], lastMatched, nil
 						}
 					}

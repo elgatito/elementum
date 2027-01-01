@@ -1,6 +1,7 @@
 package bittorrent
 
 import (
+	"bytes"
 	"compress/gzip"
 	"crypto/sha1"
 	"encoding/base32"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/anacrolix/sync"
@@ -299,6 +301,10 @@ func (t *TorrentFile) initialize() {
 		t.initializeFromMagnet()
 	}
 
+	// An add-on can send numbers that stand for nothing, the lists show their names
+	t.Resolution, t.RipType = known(t.Resolution, Resolutions), known(t.RipType, Rips)
+	t.VideoCodec, t.AudioCodec = known(t.VideoCodec, Codecs), known(t.AudioCodec, Codecs)
+
 	name := strings.ToLower(t.Name)
 	if t.Resolution == ResolutionUnknown {
 		t.Resolution = matchTags(name, resolutionTags)
@@ -320,6 +326,14 @@ func (t *TorrentFile) initialize() {
 	}
 	t.beautifySize()
 	t.parseSize()
+}
+
+// known returns the number of a name, 0 if there is none for it.
+func known(number int, names []string) int {
+	if number < 0 || number >= len(names) {
+		return 0
+	}
+	return number
 }
 
 func (t *TorrentFile) initializeFromMagnet() {
@@ -365,8 +379,45 @@ func (t *TorrentFile) initializeFromMagnet() {
 	}
 }
 
+// checkBencode refuses what makes the decoder end the whole program, which no recover can stop: lists in lists without
+// end fill the stack, and a string gets the memory for the length it tells, up to 2 GB.
+func checkBencode(in []byte) error {
+	const maxDepth = 100 // the one of libtorrent
+	for i, depth := 0, 0; i < len(in); {
+		end := i // of the number here
+		switch in[i] {
+		case 'l', 'd':
+			if depth++; depth > maxDepth {
+				return errors.New("Torrent has too many nested lists")
+			}
+		case 'e':
+			if depth--; depth <= 0 {
+				return nil
+			}
+		case 'i':
+			if end += bytes.IndexByte(in[i:], 'e'); end < i {
+				return io.ErrUnexpectedEOF
+			}
+		default:
+			if end += bytes.IndexByte(in[i:], ':'); end < i {
+				return io.ErrUnexpectedEOF
+			}
+			length, err := strconv.Atoi(string(in[i:end]))
+			if err != nil || length < 0 || length >= len(in)-end {
+				return errors.New("Torrent has a string with a wrong length")
+			}
+			end += length
+		}
+		i = end + 1
+	}
+	return nil
+}
+
 // LoadFromBytes ...
 func (t *TorrentFile) LoadFromBytes(in []byte) error {
+	if err := checkBencode(in); err != nil {
+		return err
+	}
 
 	var torrentFile *TorrentFileRaw
 
