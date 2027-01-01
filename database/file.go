@@ -352,8 +352,9 @@ func (d *Database) backup(db *bolt.DB, copyTo func(tx *bolt.Tx, path string) err
 
 // maintain runs until the database is closed.
 func (d *Database) maintain(cleanup, backup func()) {
-	cleanup() // first, so that the backup has only what is needed
+	// Not at each start: both read all of a cache, which can have a gigabyte, while the first lists are opened
 	if fi, err := os.Stat(d.backupFilePath); err != nil || time.Since(fi.ModTime()) >= backupPeriod {
+		cleanup() // first, so that the backup has only what is needed
 		backup()
 	}
 

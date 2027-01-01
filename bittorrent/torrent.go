@@ -2519,7 +2519,7 @@ func (t *Torrent) savedTorrent() (*TorrentFile, []byte, error) {
 		return nil, nil, err
 	}
 
-	oldTorrent := TorrentFromMetadata(tm.Metadata)
+	oldTorrent := fromMetadata(tm.Metadata, (*TorrentFile).parse) // no need for a file, to get the title
 	if oldTorrent == nil {
 		return nil, nil, errors.New("no torrent in the database")
 	}

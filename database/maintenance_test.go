@@ -2,6 +2,7 @@ package database
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -687,4 +688,60 @@ func TestTorrentHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("with a new index") // the index was right without it
+}
+
+// What is saved while the database is compacted is kept.
+func TestWriteDuringCompress(t *testing.T) {
+	d := newStorm(t)
+	d.mu.Lock() // as Compress does
+	saved := make(chan error, 1)
+	go func() { saved <- d.UpdateBTItem("a", 1, "movie", nil, "") }()
+	select {
+	case err := <-saved:
+		t.Errorf("the write does not wait, %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	d.db.Close()
+	d.reopen(t)
+	d.mu.Unlock()
+	if err := <-saved; err != nil || d.GetBTItem("a") == nil {
+		t.Errorf("the torrent is lost: %v", err)
+	}
+}
+
+// Keys next to the ones with the prefix stay.
+func TestDeleteWithPrefix(t *testing.T) {
+	d := newCache(t)
+	for _, key := range []string{"a", "page", "page.1", "page.2", "page/", "pagf", "z"} {
+		d.SetBytes(CommonBucket, key, []byte("value"))
+	}
+	d.DeleteWithPrefix(CommonBucket, []byte("page."))
+	d.DeleteWithPrefix(CommonBucket, []byte("zz")) // nothing has it
+	left := []string{}
+	d.view(CommonBucket, func(b *bolt.Bucket) error {
+		return b.ForEach(func(key, _ []byte) error { left = append(left, string(key)); return nil })
+	})
+	if !slices.Equal(left, []string{"a", "page", "page/", "pagf", "z"}) {
+		t.Errorf("%q are left", left)
+	}
+}
+
+// Each start of a video saves its torrent, which has not changed most of the time.
+func TestSameBTItemIsNotWritten(t *testing.T) {
+	d := newStorm(t)
+	save := func(episode int, files ...string) {
+		t.Helper()
+		if err := cmp.Or(d.UpdateBTItem("a", 1, "episode", files, "q", 9, 1, episode), d.UpdateBTItemFiles("a", files)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(1, "x")
+	before := lastChange(d.db.Bolt)
+	if save(1, "x"); lastChange(d.db.Bolt) != before {
+		t.Error("the same torrent is written again")
+	}
+	save(0) // values that are gone must not stay
+	if item := d.GetBTItem("a"); item == nil || item.Episode != 0 || len(item.Files) != 0 || item.ShowID != 9 {
+		t.Errorf("got %+v", item)
+	}
 }

@@ -2,7 +2,6 @@ package opensubtitles
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +33,8 @@ import (
 
 const (
 	apiKey = "HFMI55SCsDzByox4ZY8CVBLuxMSYvzCZ"
+
+	maxSubtitles = 64 << 20 // subtitles made of pictures have some megabytes
 )
 
 var (
@@ -287,19 +288,20 @@ func checkError(req *reqapi.Request) {
 	}
 }
 
-func DoDownload(id string) (*os.File, string, string, error) {
+// DoDownload saves subtitles as a file and returns their name and its path.
+func DoDownload(id string) (name, file string, err error) {
 	downloadResp, err := DownloadSubtitles(id)
 	if err != nil {
-		return nil, "", "", err
+		return "", "", err
 	}
 
 	resp, err := proxy.GetAPIClient().Get(downloadResp.Link)
 	if err != nil {
-		return nil, "", "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", "", fmt.Errorf("Subtitles are not available: %s", resp.Status)
+		return "", "", fmt.Errorf("Subtitles are not available: %s", resp.Status)
 	}
 
 	subtitlesPath := filepath.Join(config.Get().DownloadPath, "Subtitles")
@@ -307,22 +309,20 @@ func DoDownload(id string) (*os.File, string, string, error) {
 		subtitlesPath = filepath.Join(config.Get().TemporaryPath, "Subtitles")
 	}
 	if errMk := os.MkdirAll(subtitlesPath, 0755); errMk != nil {
-		return nil, "", "", fmt.Errorf("Unable to create Subtitles folder %q: %w", subtitlesPath, errMk)
+		return "", "", fmt.Errorf("Unable to create Subtitles folder %q: %w", subtitlesPath, errMk)
 	}
 
 	// The name comes from the server: only its last part, so that it stays in the folder
 	outPath := filepath.Join(subtitlesPath, filepath.Base(filepath.FromSlash(downloadResp.FileName)))
-	outFile, err := os.Create(outPath)
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxSubtitles+1))
+	if err == nil && len(b) > maxSubtitles {
+		err = errors.New("The subtitles are too big")
+	}
 	if err != nil {
-		return nil, "", "", err
+		return "", "", err
 	}
 
-	_, err = io.Copy(outFile, resp.Body)
-	if err = cmp.Or(err, outFile.Close()); err != nil {
-		return nil, "", "", err
-	}
-
-	return outFile, downloadResp.FileName, outPath, nil
+	return downloadResp.FileName, outPath, util.ReplaceFile(outPath, b, 0644, false)
 }
 
 // GetPayloads ...

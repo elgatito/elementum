@@ -178,7 +178,7 @@ func (d *BoltDatabase) cleanup() {
 
 	now := util.NowInt64()
 	for _, bucket := range CacheBuckets {
-		d.remove(bucket, func(_, value []byte) bool { return isExpired(value, now) })
+		d.remove(bucket, nil, func(value []byte) bool { return isExpired(value, now) })
 	}
 
 	// bolt never makes the file smaller, and writes the list of its free pages with each change: with a gigabyte of them,
@@ -199,16 +199,17 @@ func (d *BoltDatabase) cleanup() {
 	}
 }
 
-// remove deletes the items that match.
-func (d *BoltDatabase) remove(bucket []byte, match func(key, value []byte) bool) {
+// remove deletes the items with the prefix whose value matches. The keys are sorted: only those are read from the disk.
+func (d *BoltDatabase) remove(bucket, prefix []byte, match func(value []byte) bool) {
 	var keys [][]byte
 	d.view(bucket, func(b *bolt.Bucket) error {
-		return b.ForEach(func(key, value []byte) error {
-			if match(key, value) {
+		c := b.Cursor()
+		for key, value := c.Seek(prefix); key != nil && bytes.HasPrefix(key, prefix); key, value = c.Next() {
+			if match(value) {
 				keys = append(keys, bytes.Clone(key))
 			}
-			return nil
-		})
+		}
+		return nil
 	})
 	if len(keys) == 0 {
 		return
@@ -218,7 +219,7 @@ func (d *BoltDatabase) remove(bucket []byte, match func(key, value []byte) bool)
 	if err := d.update(bucket, func(b *bolt.Bucket) error {
 		for _, key := range keys {
 			// It can have got a new value meanwhile
-			if value := b.Get(key); value != nil && match(key, value) {
+			if value := b.Get(key); value != nil && match(value) {
 				if err := b.Delete(key); err != nil {
 					return err
 				}
@@ -232,7 +233,7 @@ func (d *BoltDatabase) remove(bucket []byte, match func(key, value []byte) bool)
 
 // DeleteWithPrefix ...
 func (d *BoltDatabase) DeleteWithPrefix(bucket []byte, prefix []byte) {
-	d.remove(bucket, func(key, _ []byte) bool { return bytes.HasPrefix(key, prefix) })
+	d.remove(bucket, prefix, func([]byte) bool { return true })
 }
 
 //

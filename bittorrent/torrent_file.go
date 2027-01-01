@@ -279,7 +279,10 @@ func NewTorrentFile(uri string) *TorrentFile {
 }
 
 // TorrentFromMetadata reads a torrent as the database keeps it: a .torrent, or JSON for a magnet. nil without one.
-func TorrentFromMetadata(b []byte) *TorrentFile {
+// A .torrent is saved as a file too, to be added from there.
+func TorrentFromMetadata(b []byte) *TorrentFile { return fromMetadata(b, (*TorrentFile).LoadFromBytes) }
+
+func fromMetadata(b []byte, load func(*TorrentFile, []byte) error) *TorrentFile {
 	t := &TorrentFile{}
 	var err error
 	if len(b) == 0 {
@@ -287,7 +290,7 @@ func TorrentFromMetadata(b []byte) *TorrentFile {
 	} else if b[0] == '{' {
 		err = t.UnmarshalJSON(b)
 	} else {
-		err = t.LoadFromBytes(b)
+		err = load(t, b)
 	}
 	if err != nil {
 		torrentFileLog.Warningf("Can't read a saved torrent: %s", err)
@@ -413,8 +416,26 @@ func checkBencode(in []byte) error {
 	return nil
 }
 
-// LoadFromBytes ...
+// LoadFromBytes reads a .torrent, and saves it as a file to be added from.
 func (t *TorrentFile) LoadFromBytes(in []byte) error {
+	if err := t.parse(in); err != nil {
+		return err
+	}
+
+	fileName := t.GenerateFileName()
+	if err := saveTorrentFile(fileName, in); err != nil {
+		return err
+	}
+
+	t.URI = fileName
+	t.hasResolved = true
+
+	t.initialize()
+
+	return nil
+}
+
+func (t *TorrentFile) parse(in []byte) error {
 	if err := checkBencode(in); err != nil {
 		return err
 	}
@@ -464,17 +485,6 @@ func (t *TorrentFile) LoadFromBytes(in []byte) error {
 			}
 		}
 	}
-
-	fileName := t.GenerateFileName()
-	if err := saveTorrentFile(fileName, in); err != nil {
-		return err
-	}
-
-	t.URI = fileName
-	t.hasResolved = true
-
-	t.initialize()
-
 	return nil
 }
 

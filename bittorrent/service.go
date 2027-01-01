@@ -1277,7 +1277,8 @@ func (s *Service) onSaveResumeDataWriter() {
 			return
 		case <-saveResumeWait.C:
 			for _, t := range s.q.All() {
-				if status := t.GetStatus(); !status.HasMetadata || !status.NeedSaveResume {
+				// Nothing reads that of a memory storage, and a microSD card would get it during the whole film
+				if status := t.GetStatus(); t.IsMemoryStorage() || !status.HasMetadata || !status.NeedSaveResume {
 					continue
 				}
 

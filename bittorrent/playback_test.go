@@ -66,10 +66,11 @@ func TestPlaybackFromMemoryReachesTheEnd(t *testing.T) {
 	content, magnet := seedFilm(t, pieceSize, 60)
 
 	config.Update(func(c *config.Configuration) { c.MemorySize = 12 * pieceSize })
-	s := testService(t, &config.Configuration{DownloadStorage: config.StorageMemory, TemporaryPath: t.TempDir(), TorrentsPath: t.TempDir()})
-	s.wg.Add(2)
+	s := testService(t, &config.Configuration{DownloadStorage: config.StorageMemory, TemporaryPath: t.TempDir(), TorrentsPath: t.TempDir(), SessionSave: 1})
+	s.wg.Add(3)
 	go s.updateStatusLoop()
 	go s.prioritizeLoop()
+	go s.onSaveResumeDataWriter()
 	tor, err := s.AddTorrent(nil, AddOptions{URI: magnet, DownloadStorage: config.StorageMemory})
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +93,9 @@ func TestPlaybackFromMemoryReachesTheEnd(t *testing.T) {
 		if got, err := io.ReadAll(r); err != nil || !bytes.Equal(got, content[from:]) {
 			t.Fatalf("from %d: got %d of %d bytes, %v", from, len(got), len(content)-from, err)
 		}
+	}
+	if files, _ := filepath.Glob(filepath.Join(s.config.TorrentsPath, "*.fastresume")); len(files) != 0 {
+		t.Errorf("playing from memory writes to the disk: %s", files)
 	}
 }
 

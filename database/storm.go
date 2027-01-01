@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -23,10 +24,18 @@ func GetStorm() *StormDatabase {
 
 // GetStormDB returns common database
 func GetStormDB() *storm.DB {
-	if stormDatabase == nil {
+	return stormDatabase.get()
+}
+
+// get waits while Compress replaces the file: what is written to the old one then would be lost.
+// shortcut: a write that got the old one right before that still fails, hold mu for each write if that ever matters.
+func (d *StormDatabase) get() *storm.DB {
+	if d == nil {
 		return nil
 	}
-	return stormDatabase.db
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.db
 }
 
 // InitStormDB ...
@@ -116,13 +125,14 @@ func (d *StormDatabase) Close() {
 
 // AddSearchHistory adds query to search history, according to media type
 func (d *StormDatabase) AddSearchHistory(historyType, query string) {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return
 	}
 
 	defer perf.ScopeTimer()()
 
-	d.db.Save(&QueryHistory{
+	db.Save(&QueryHistory{
 		ID:    fmt.Sprintf("%s|%s", historyType, query),
 		Dt:    time.Now(),
 		Type:  historyType,
@@ -130,51 +140,46 @@ func (d *StormDatabase) AddSearchHistory(historyType, query string) {
 	})
 
 	var old []QueryHistory
-	d.db.Select(q.Eq("Type", historyType)).OrderBy("Dt").Reverse().Skip(historyMaxSize).Find(&old)
+	db.Select(q.Eq("Type", historyType)).OrderBy("Dt").Reverse().Skip(historyMaxSize).Find(&old)
 	for _, qh := range old {
-		d.db.DeleteStruct(&qh)
+		db.DeleteStruct(&qh)
 	}
 }
 
 // CleanSearchHistory cleans search history for selected media type
 func (d *StormDatabase) CleanSearchHistory(historyType string) {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return
 	}
 
 	defer perf.ScopeTimer()()
 
-	var qs []QueryHistory
-	d.db.Select(q.Eq("Type", historyType)).Find(&qs)
-	for _, q := range qs {
-		d.db.DeleteStruct(&q)
-	}
+	db.Select(q.Eq("Type", historyType)).Delete(&QueryHistory{})
 }
 
 // RemoveSearchHistory removes query from the history
 func (d *StormDatabase) RemoveSearchHistory(historyType, query string) {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return
 	}
 
 	defer perf.ScopeTimer()()
 
-	var qs []QueryHistory
-	d.db.Select(q.Eq("Type", historyType), q.Eq("Query", query)).Find(&qs)
-	for _, q := range qs {
-		d.db.DeleteStruct(&q)
-	}
+	db.Select(q.Eq("Type", historyType), q.Eq("Query", query)).Delete(&QueryHistory{})
 }
 
 // CleanupTorrentLink deletes the metadata of a torrent without links.
 func (d *StormDatabase) CleanupTorrentLink(infoHash string) {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return
 	}
 
 	defer perf.ScopeTimer()()
 
-	cleanupTorrentLink(d.db, infoHash)
+	cleanupTorrentLink(db, infoHash)
 }
 
 func cleanupTorrentLink(db storm.Node, infoHash string) {
@@ -189,7 +194,8 @@ func cleanupTorrentLink(db storm.Node, infoHash string) {
 // AddTorrentLink saves that these movies and episodes are in the torrent. All at once: a pack has many episodes, and
 // each write takes time on a microSD card.
 func (d *StormDatabase) AddTorrentLink(infoHash string, b []byte, force bool, tmdbIDs ...int) {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return
 	}
 
@@ -202,7 +208,7 @@ func (d *StormDatabase) AddTorrentLink(infoHash string, b []byte, force bool, tm
 
 	log.Debugf("Saving torrent entry for TMDB %v with infohash %s", tmdbIDs, infoHash)
 
-	tx, err := d.db.Begin(true)
+	tx, err := db.Begin(true)
 	if err != nil {
 		log.Errorf("Could not save torrent info: %s", err)
 		return
@@ -259,7 +265,8 @@ func (d *StormDatabase) AddTorrentLink(infoHash string, b []byte, force bool, tm
 
 // UpdateTorrentMetadata updates bytes for specific InfoHash
 func (d *StormDatabase) UpdateTorrentMetadata(infoHash string, b []byte) {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return
 	}
 
@@ -272,19 +279,8 @@ func (d *StormDatabase) UpdateTorrentMetadata(infoHash string, b []byte) {
 
 	log.Debugf("Updating torrent metadata for infohash %s", infoHash)
 
-	var tm TorrentAssignMetadata
-	if err := d.db.One("InfoHash", infoHash, &tm); err != nil {
-		tm = TorrentAssignMetadata{
-			InfoHash: infoHash,
-			Metadata: b,
-		}
-		d.db.Save(&tm)
-	} else {
-		tm = TorrentAssignMetadata{
-			InfoHash: infoHash,
-			Metadata: b,
-		}
-		d.db.Update(&tm)
+	if err := db.Save(&TorrentAssignMetadata{InfoHash: infoHash, Metadata: b}); err != nil {
+		log.Errorf("Could not save torrent metadata: %s", err)
 	}
 }
 
@@ -292,23 +288,25 @@ func (d *StormDatabase) UpdateTorrentMetadata(infoHash string, b []byte) {
 
 // GetBTItem ...
 func (d *StormDatabase) GetBTItem(infoHash string) *BTItem {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return nil
 	}
 
 	defer perf.ScopeTimer()()
 
 	item := &BTItem{}
-	if err := d.db.One("InfoHash", infoHash, item); err != nil {
+	if err := db.One("InfoHash", infoHash, item); err != nil {
 		return nil
 	}
 
 	return item
 }
 
-// UpdateBTItem ...
+// UpdateBTItem saves what the torrent is used for, if that has changed.
 func (d *StormDatabase) UpdateBTItem(infoHash string, mediaID int, mediaType string, files []string, query string, infos ...int) error {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return errors.New("Database not initialized")
 	}
 
@@ -329,48 +327,54 @@ func (d *StormDatabase) UpdateBTItem(infoHash string, mediaID int, mediaType str
 		item.Episode = infos[2]
 	}
 
-	var oldItem BTItem
-	if err := d.db.One("InfoHash", infoHash, &oldItem); err == nil {
-		d.db.DeleteStruct(&oldItem)
+	var saved BTItem
+	if db.One("InfoHash", infoHash, &saved) == nil && reflect.DeepEqual(saved, item) {
+		return nil
 	}
-	if err := d.db.Save(&item); err != nil {
-		log.Debugf("UpdateBTItem failed: %s", err)
+	err := db.Save(&item)
+	if err != nil {
+		log.Errorf("Could not save the torrent %s: %s", infoHash, err)
 	}
-
-	return nil
+	return err
 }
 
 // UpdateBTItemFiles ...
 func (d *StormDatabase) UpdateBTItemFiles(infoHash string, files []string) error {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return errors.New("Database not initialized")
 	}
 
 	defer perf.ScopeTimer()()
 
 	item := BTItem{}
-	if err := d.db.One("InfoHash", infoHash, &item); err != nil {
+	if err := db.One("InfoHash", infoHash, &item); err != nil {
 		return err
+	}
+	if slices.Equal(item.Files, files) {
+		return nil
 	}
 
 	item.Files = files
-	return d.db.Update(&item)
+	return db.Save(&item)
 }
 
 // DeleteBTItem ...
 func (d *StormDatabase) DeleteBTItem(infoHash string) error {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return errors.New("Database not initialized")
 	}
 
 	defer perf.ScopeTimer()()
 
-	return d.db.Delete(BTItemBucket, infoHash)
+	return db.Delete(BTItemBucket, infoHash)
 }
 
 // AddTorrentHistory saves last used torrent
 func (d *StormDatabase) AddTorrentHistory(infoHash, name string, b []byte) {
-	if d == nil || d.db == nil {
+	db := d.get()
+	if db == nil {
 		return
 	}
 
@@ -383,9 +387,9 @@ func (d *StormDatabase) AddTorrentHistory(infoHash, name string, b []byte) {
 	log.Debugf("Saving torrent %s with infohash %s to the history", name, infoHash)
 
 	var oldItem TorrentHistory
-	if err := d.db.One("InfoHash", infoHash, &oldItem); err == nil {
+	if err := db.One("InfoHash", infoHash, &oldItem); err == nil {
 		oldItem.Dt = time.Now()
-		if err := d.db.Update(&oldItem); err != nil {
+		if err := db.Update(&oldItem); err != nil {
 			log.Warningf("Error updating item in the history: %s", err)
 		}
 
@@ -399,15 +403,15 @@ func (d *StormDatabase) AddTorrentHistory(infoHash, name string, b []byte) {
 		Metadata: b,
 	}
 
-	if err := d.db.Save(&item); err != nil {
+	if err := db.Save(&item); err != nil {
 		log.Warningf("Error inserting item to the history: %s", err)
 		return
 	}
 
 	var ths []TorrentHistory
-	d.db.AllByIndex("Dt", &ths, storm.Reverse(), storm.Skip(config.Get().TorrentHistorySize))
+	db.AllByIndex("Dt", &ths, storm.Reverse(), storm.Skip(config.Get().TorrentHistorySize))
 	for _, th := range ths {
-		d.db.DeleteStruct(&th)
+		db.DeleteStruct(&th)
 	}
 }
 

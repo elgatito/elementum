@@ -90,6 +90,7 @@ func TestResolveKeepsDownloadedTorrent(t *testing.T) {
 // The database has torrents of older versions, and records without one.
 func TestTorrentFromMetadata(t *testing.T) {
 	useTempPath(t)
+	saved := 0
 	for in, want := range map[string]string{
 		"": "", "{": "", "junk": "", "d4:name1:ae": "",
 		`{"uri":"magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567"}`:              "0123456789abcdef0123456789abcdef01234567",
@@ -97,9 +98,16 @@ func TestTorrentFromMetadata(t *testing.T) {
 		// Not in the order of the alphabet, as some programs write it: the hash is of the info as it is
 		"d4:infod4:name1:a6:lengthi5e12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae8:url-list1:xe": "e63fd68b74c6ba345a2343bf975fc5dd98b2db69",
 	} {
+		if f := fromMetadata([]byte(in), (*TorrentFile).parse); (f != nil) != (want != "") || f != nil && f.InfoHash != want {
+			t.Errorf("%q: read %+v, want the hash %q", in, f, want)
+		} else if files, _ := os.ReadDir(config.Get().Info.TempPath); len(files) != saved {
+			t.Errorf("%q: reading it has saved a file", in)
+		}
 		got := ""
 		if f := TorrentFromMetadata([]byte(in)); f != nil {
-			got = f.InfoHash
+			if got = f.InfoHash; !f.IsMagnet() {
+				saved++
+			}
 		}
 		if got != want {
 			t.Errorf("%q: hash %q, want %q", in, got, want)

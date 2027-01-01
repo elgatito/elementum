@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/elgatito/elementum/util"
 )
 
 // Cookie is a stored cookie, with the field names browser cookie exports (and the cookie sync) use.
@@ -77,10 +79,7 @@ func (j *Jar) save() {
 	}
 	b, err := json.Marshal(list)
 	if err == nil {
-		tmp := j.file + ".tmp"
-		if err = os.WriteFile(tmp, b, 0o600); err == nil {
-			err = os.Rename(tmp, j.file)
-		}
+		err = util.ReplaceFile(j.file, b, 0o600, false)
 	}
 	if err != nil {
 		log.Warningf("Could not save cookies: %s", err)

@@ -111,7 +111,7 @@ func SubtitleGet(ctx *gin.Context) {
 	id := ctx.Params.ByName("id")
 
 	log.Debugf("Downloading subtitles: %s", id)
-	outFile, file, _, err := opensubtitles.DoDownload(id)
+	file, path, err := opensubtitles.DoDownload(id)
 	if err != nil {
 		subLog.Error(err)
 		ctx.String(200, err.Error())
@@ -119,6 +119,6 @@ func SubtitleGet(ctx *gin.Context) {
 	}
 
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "", xbmc.ListItems{
-		{Label: file, Path: outFile.Name()},
+		{Label: file, Path: path},
 	}))
 }

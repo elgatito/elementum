@@ -530,7 +530,10 @@ func (btp *Player) processMetadata() error {
 
 	meta := btp.t.UpdateMetadataTitle(btp.t.Title(), btp.t.GetMetadata())
 	go database.GetStorm().AddTorrentHistory(btp.t.InfoHash(), btp.t.Title(), meta)
-	go database.GetStorm().AddTorrentLink(btp.t.InfoHash(), meta, true, btp.p.TMDBId)
+	go func() {
+		_, saved, _ := btp.t.savedTorrent()
+		database.GetStorm().AddTorrentLink(btp.t.InfoHash(), meta, !sameTorrentFile(saved, meta), btp.p.TMDBId)
+	}()
 
 	if btp.t.IsRarArchive.Load() {
 		// Just disable sequential download for RAR archives
@@ -1458,7 +1461,7 @@ func (btp *Player) DownloadSubtitles() {
 		}
 
 		subFile := sub.Attributes.Files[0]
-		_, _, path, err := opensubtitles.DoDownload(strconv.Itoa(subFile.FileID))
+		_, path, err := opensubtitles.DoDownload(strconv.Itoa(subFile.FileID))
 		if err != nil {
 			continue
 		}

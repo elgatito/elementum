@@ -1,7 +1,6 @@
 package burst
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -9,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/elgatito/elementum/util"
 )
 
 // Settings is what the user sets for one provider, kept in <dir>/settings.json.
@@ -79,17 +80,7 @@ func change(dir string, edit func(*file)) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, settingsFile)
-	out, err := os.OpenFile(path+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = out.Write(b)
-	// On the disk before the old one goes: a power cut must not leave an empty file.
-	if err = cmp.Or(err, out.Sync(), out.Close()); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return util.ReplaceFile(filepath.Join(dir, settingsFile), b, 0o600, true)
 }
 
 // SaveSettings stores the settings of one provider.

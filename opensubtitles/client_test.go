@@ -99,7 +99,7 @@ func TestDownload(t *testing.T) {
 	folder := filepath.Join(config.Get().DownloadPath, "Subtitles")
 
 	for _, name = range []string{"a.srt", "../../../evil.srt", "/etc/evil.srt"} {
-		_, _, path, err := DoDownload("1")
+		_, path, err := DoDownload("1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +109,7 @@ func TestDownload(t *testing.T) {
 	}
 
 	name, status = "error.srt", http.StatusForbidden
-	if _, _, path, err := DoDownload("1"); err == nil {
+	if _, path, err := DoDownload("1"); err == nil {
 		t.Errorf("an error page is saved as subtitles: %s", path)
 	}
 }
