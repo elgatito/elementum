@@ -47,6 +47,8 @@ const (
 	singleEpisodeMatchRegex = `(?i)(^|\W|_)(Ep?0*%[1]d|0*%[1]d)(\W|_)`
 	rarMatchRegex           = `(?i).*\.rar$`
 	skipFileRegex           = `(?i)(\.srt|\.dts|\.ac3)$`
+	// Audio tracks in files of their own, next to the video
+	audioFileRegex = `(?i)\.(mka|ac3|eac3|ec3|dts|dtshd|dtsma|thd|aac|m4a|flac|mp3|ogg|opus|wav)$`
 )
 
 var (

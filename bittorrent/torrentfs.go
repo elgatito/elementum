@@ -76,6 +76,8 @@ var videoTypes = map[string]string{
 	".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg", ".flv": "video/x-flv",
 }
 
+func isVideo(f *File) bool { return videoTypes[strings.ToLower(filepath.Ext(f.Name))] != "" }
+
 // FileServer serves files to a player. It names the type of a file by its extension: http.FileServer reads the start of the
 // file for a type it does not know, so each seek and HEAD request waited until memory storage had the first piece again.
 func FileServer(fs http.FileSystem) http.Handler {
@@ -289,7 +291,8 @@ func (tf *TorrentFSEntry) Seek(offset int64, whence int) (int64, error) {
 		toUpdate := false
 		tf.t.muReaders.Lock()
 		for _, r := range tf.t.readers {
-			if r.id == tf.id {
+			// Files of one TorrentFS are read together: the film and its audio track
+			if r.id == tf.id || r.tfs == tf.tfs {
 				continue
 			}
 

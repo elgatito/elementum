@@ -55,6 +55,8 @@ type session struct {
 	files  []PlaybackFile   // set in choosing_file
 	file   *bittorrent.File // set in ready
 	resume *float64         // set in ready
+	film   *film            // set in ready, nil when the file could not be read
+	stream *stream          // the converted film, when the device cannot play the file
 	seen   time.Time        // last status or progress call
 	stall  stall            // buffering progress watch
 }
@@ -251,11 +253,17 @@ func run(sess *session, reused *bittorrent.Torrent) {
 		files = candidates(p)
 	}
 
+	var film *film
+	if file := p.ChosenFile(); err == nil && file != nil {
+		film = readFilm(p.GetTorrent(), file)
+	}
+
 	sessions.Lock()
 	defer sessions.Unlock()
 	if sess.state == PlaybackStateStopped || sess.state == PlaybackStateError {
 		return // stop closed the player, or the stall watchdog failed the session
 	}
+	sess.film = film
 	sess.settle(err, p.ChosenFile(), files, resumePoint(p.Params()))
 	if sess.state == PlaybackStateError {
 		go p.Close() // like the Kodi /play route after a failed Buffer
@@ -324,6 +332,9 @@ func (sess *session) stop() {
 	if sessions.active == sess {
 		sessions.active = nil
 	}
+	if sess.stream != nil {
+		go sess.stream.Close()
+	}
 	if sess.player != nil {
 		go sess.player.Close()
 	}
@@ -389,6 +400,9 @@ func (sess *session) view(host string) PlaybackSession {
 		v.BufferProgress = 100
 		u := streamURL(host, sess.id, sess.file.Index, time.Now().Add(linkTTL).Unix())
 		v.StreamUrl = &u
+		if sess.film != nil {
+			v.Media = sess.film.view()
+		}
 	}
 	if t := sess.torrent(); t != nil {
 		st := t.GetStatus()

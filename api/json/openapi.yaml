@@ -906,6 +906,84 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         default: { $ref: "#/components/responses/Error" }
 
+  /playback/{id}/stream:
+    post:
+      tags: [playback]
+      operationId: createPlaybackStream
+      summary: How this device gets the film
+      description: |
+        For a `ready` session with `media`. The client tells what its device plays, by the names in `media`; Elementum answers
+        with the file itself when all of it fits, else with an HLS playlist of the whole film whose segments it makes while the
+        film plays: only what does not fit is converted. When the device fails on the answer, ask again with less in the lists.
+        A session has one stream: a new one ends the old, whose link then gets 403.
+      parameters:
+        - $ref: "#/components/parameters/SessionIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlaybackDevice" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlaybackStream" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`cannot_convert`: the format of the video is not known to the converter"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /playback/{id}/subtitles/{track}:
+    get:
+      tags: [playback]
+      operationId: getPlaybackSubtitles
+      summary: The next lines of a subtitle track
+      description: |
+        For tracks of `media`. Those inside the film are only known as far as it was converted, so ask every few seconds; while it
+        plays as a file the player shows them itself. Waits for a separate file to be downloaded.
+      parameters:
+        - $ref: "#/components/parameters/SessionIdParam"
+        - { name: track, in: path, required: true, schema: { type: string, example: f4 } }
+        - { name: from, in: query, description: Leaves out lines that end before this second of the film., schema: { type: number, format: double, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: At most 200 lines, by their start
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/SubtitleLine" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /hls/{token}/{file}:
+    get:
+      tags: [playback]
+      operationId: getHls
+      summary: Playlist and segments of a converted film
+      description: |
+        Use the `url` of `PlaybackStream` as is. Authorized only by the link, not by Basic auth: links of an older stream or of a
+        stopped session get 403. A segment is sent while it is made; a connection that breaks off means that it is not complete.
+      security: []
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: file, in: path, required: true, schema: { type: string, example: index.m3u8 } }
+      responses:
+        "200":
+          description: The playlist or a segment
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        default: { $ref: "#/components/responses/Error" }
+
   /playback/{id}/progress:
     post:
       tags: [playback]
@@ -1737,6 +1815,7 @@ components:
         - not_implemented
         - internal_error
         - ui_request_expired
+        - cannot_convert
 
     UIEventBatch:
       type: object
@@ -2289,10 +2368,77 @@ components:
           format: uri
           description: Absolute signed link to `getStream`; set in `ready`.
           example: "http://192.168.1.10:65220/api/stream/3f2a9c/0?exp=1793750400&sig=..."
+        media:
+          description: What the file has; set in `ready`, and missing when the file could not be read. Play `stream_url` then.
+          allOf:
+            - $ref: "#/components/schemas/PlaybackMedia"
         error:
           description: Set in `error`.
           allOf:
             - $ref: "#/components/schemas/ErrorBody"
+    PlaybackMedia:
+      type: object
+      required: [duration_s, container, video, audio, subtitles]
+      properties:
+        duration_s: { type: number, format: double, example: 7384.2 }
+        container: { type: string, description: "mkv, mp4, ts, avi, or FFmpeg's name.", example: mkv }
+        video: { $ref: "#/components/schemas/PlaybackVideo" }
+        audio:
+          type: array
+          description: Tracks inside the film, then separate files of the torrent that belong to it.
+          items: { $ref: "#/components/schemas/PlaybackTrack" }
+        subtitles:
+          type: array
+          description: The same for subtitles, only those with text.
+          items: { $ref: "#/components/schemas/PlaybackTrack" }
+    PlaybackVideo:
+      type: object
+      required: [codec, width, height, hdr]
+      properties:
+        codec:
+          type: string
+          description: |
+            FFmpeg's name, with an ending for kinds that not every device plays: h264, h264_10 (10-bit), h264_pro (4:2:2 and other
+            formats of studios), hevc, hevc_10, hevc_pro, dv5 (Dolby Vision in its own colours), av1, vp9, mpeg2, mpeg4, vc1, ...
+          example: hevc_10
+        width: { type: integer, example: 3840 }
+        height: { type: integer, example: 2160 }
+        hdr: { type: string, enum: [none, hdr10, hlg, dolby_vision] }
+    PlaybackTrack:
+      type: object
+      required: [id, label, external, default]
+      properties:
+        id: { type: string, description: "The number of the stream in the film, or `f` and the number of the file in the torrent.", example: "2" }
+        label: { type: string, description: "The track's title, for a separate file its folders and what its name has more than the film's; can be empty.", example: Rus Sound · AniDUB }
+        language: { type: string, description: "As in the file, mostly ISO 639-2.", example: rus }
+        codec: { type: string, description: "aac, ac3, eac3, dts, truehd, flac, opus, mp3, pcm, ... Not known for a separate file.", example: dts }
+        channels: { type: integer, example: 6 }
+        external: { type: boolean, description: A separate file. }
+        default: { type: boolean, description: The track that plays when none is chosen. }
+    PlaybackDevice:
+      type: object
+      required: [containers, video, audio, channels]
+      properties:
+        containers: { type: array, items: { type: string }, example: [mkv, mp4] }
+        video: { type: array, items: { type: string }, example: [h264, hevc, hevc_10] }
+        audio: { type: array, items: { type: string }, description: "The first of aac and ac3 is what other sound is converted to.", example: [aac, mp3, opus] }
+        channels: { type: integer, minimum: 1, description: Converted sound has at most so many., example: 2 }
+        audio_track: { type: string, description: "The `id` of the track to play. Only when the user chose one that the player cannot switch to itself: it always gives an HLS playlist.", example: f17 }
+    PlaybackStream:
+      type: object
+      required: [type, url, video, audio]
+      properties:
+        type: { type: string, enum: [file, hls] }
+        url: { type: string, format: uri, description: Absolute link for the player., example: "http://192.168.1.10:65220/api/hls/abc/index.m3u8" }
+        video: { type: string, enum: [copy, convert] }
+        audio: { type: string, enum: [copy, convert] }
+    SubtitleLine:
+      type: object
+      required: [start_s, end_s, text]
+      properties:
+        start_s: { type: number, format: double, example: 61.5 }
+        end_s: { type: number, format: double, example: 64 }
+        text: { type: string, description: Plain text; lines are separated by a line feed. }
     PlaybackFile:
       type: object
       required: [index, name, size_bytes]

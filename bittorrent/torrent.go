@@ -1110,6 +1110,36 @@ func (t *Torrent) DownloadFileWithPriority(addFile *File, priority int) {
 	t.prioritizeFile(addFile, priority)
 }
 
+// SelectTrack downloads a separate track of the video that plays, and waits for its start: file storage has no file before that.
+func (t *Torrent) SelectTrack(ctx context.Context, f *File) error {
+	if !f.Selected {
+		t.DownloadFileWithPriority(f, 4)
+		if !t.IsMemoryStorage() {
+			t.SaveDBFiles()
+		}
+	}
+
+	piece := t.byteRegionPieces(f.Offset, 1).Begin
+	there := func() bool {
+		if !t.hasPiece(piece) || t.IsMemoryStorage() {
+			return t.hasPiece(piece)
+		}
+		_, err := os.Stat(t.DiskPath(f))
+		return err == nil
+	}
+	for start := time.Now(); !there(); {
+		t.PrioritizePiece(piece, time.Since(start))
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.Closer.C():
+			return os.ErrClosed
+		case <-time.After(pieceWaitInterval):
+		}
+	}
+	return nil
+}
+
 // prioritizeFile sets the priority of a file and waits until it is in effect. libtorrent does that in the background, and
 // then replaces the priorities of all pieces: those of the buffer would be lost if they were set before.
 func (t *Torrent) prioritizeFile(f *File, priority int) {
@@ -1472,12 +1502,26 @@ func (t *Torrent) ResetReaders() {
 		return
 	}
 
+	// A film and its separate audio track are read together, and the track needs far less ahead: they share by their size
+	files, bytes := map[*File]int64{}, int64(0)
+	for _, r := range t.readers {
+		if r.IsActive() && !r.IsHead() {
+			if files[r.f] == 0 {
+				bytes += r.f.Size
+			}
+			files[r.f]++
+		}
+	}
+
 	for _, r := range t.readers {
 		size := sizeActive
 		if r.IsHead() {
 			size = sizeHead
 		} else if !r.IsActive() {
 			size = sizeIdle
+		} else if len(files) > 1 && bytes > 0 {
+			share := float64(r.f.Size) / float64(bytes) / float64(min(files[r.f], 2))
+			size = max(int64(float64(perReaderSize-sizeIdle)*share), 2*t.pieceLength)
 		}
 
 		if r.readahead.Swap(size) != size {
@@ -1774,7 +1818,7 @@ func (t *Torrent) GetPaused() bool {
 func (t *Torrent) GetNextEpisodeFile(season, episode int) *File {
 	re := regexp.MustCompile(fmt.Sprintf(episodeMatchRegex, season, episode))
 	episodeRE := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, episode))
-	skip := regexp.MustCompile(skipFileRegex)
+	skip := regexp.MustCompile(skipFileRegex + "|" + audioFileRegex)
 	// An SxxEyy name wins over a season folder, as in MatchEpisodeFilename; subtitles and audio tracks are no episode.
 	for _, match := range []func(*File) bool{
 		func(f *File) bool { return re.MatchString(f.Name) },
@@ -1795,8 +1839,9 @@ func (t *Torrent) GetNextSingleEpisodeFile(episode int) *File {
 	lastMatched, foundMatches := 0, 0
 
 	re := regexp.MustCompile(fmt.Sprintf(singleEpisodeMatchRegex, episode))
+	skip := regexp.MustCompile(skipFileRegex + "|" + audioFileRegex)
 	for index, choice := range t.files {
-		if re.MatchString(choice.Name) {
+		if !skip.MatchString(choice.Name) && re.MatchString(choice.Name) {
 			lastMatched = index
 			foundMatches++
 		}
@@ -1888,7 +1933,13 @@ func (t *Torrent) GetCandidateFiles(btp *Player) ([]*CandidateFile, int, error) 
 
 	reRar := regexp.MustCompile(rarMatchRegex)
 	reSkip := regexp.MustCompile(skipFileRegex)
+	// Audio next to a video is a track of it. Without a video it is what the torrent is about, like an album
+	reAudio := regexp.MustCompile(audioFileRegex)
+	hasVideo := slices.ContainsFunc(files, isVideo)
 	for i, f := range files {
+		if hasVideo && reAudio.MatchString(f.Name) {
+			continue
+		}
 		size := f.Size
 		if size > maxSize {
 			maxSize = size

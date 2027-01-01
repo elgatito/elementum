@@ -61,7 +61,7 @@ The contract lives in `api/json/openapi.yaml`; regenerate its Go bindings with `
 - Swagger UI: `/api/docs`. The OpenAPI spec (the contract, with examples): `/api/openapi.yaml`.
 - **Auth:** HTTP Basic with the existing `-localLogin` / `-localPassword` credentials (the ones the Kodi routes use). With no credentials set, the API is open. Failures are JSON `401` without a `WWW-Authenticate` header, so browsers show no login popup. Errors are always `{"error": {"code", "message"}}`.
 - **CORS:** every origin may call the JSON API (`GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS`), and `X-UI-Epoch` is exposed. The other routes send no CORS headers and refuse cross-site browser requests.
-- **Signed stream links:** `GET /api/stream/{id}/{file_index}` serves the media bytes (with Range) and is authorized by the link itself, not by Basic auth: the link carries an expiry and an HMAC-SHA256 signature made with a per-process key. Use the `stream_url` of the playback session as is. Expired, tampered or stopped-session links get `403`.
+- **Signed stream links:** `GET /api/stream/{id}/{file_index}` serves the media bytes (with Range) and is authorized by the link itself, not by Basic auth: the link carries an expiry and an HMAC-SHA256 signature made with a per-process key. Use the `stream_url` of the playback session as is. Expired, tampered or stopped-session links get `403`. The links of converted films, `GET /api/hls/{token}/{file}`, are authorized by their random token, which ends with the session.
 
 ## Endpoint groups
 
@@ -72,11 +72,21 @@ The contract lives in `api/json/openapi.yaml`; regenerate its Go bindings with `
 | library | `/library/movies`, `/library/shows`, `/library/{media}/{tmdb_id}`, `/watched/{kind}` |
 | tracker, Trakt | `/trakt/{media}/lists/{list}`, `/tracker/{media}/watchlist`, `/tracker/{media}/collection`, `/tracker/shows/progress`, `/tracker/lists`, `/tracker/lists/{list_id}/items` |
 | streams | `/movies/{tmdb_id}/streams`, `/shows/.../episodes/{episode}/streams` (provider search) |
-| playback, stream | `/playback`, `/playback/{id}`, `/playback/{id}/progress`, `/stream/{id}/{file_index}` |
+| playback, stream | `/playback`, `/playback/{id}`, `/playback/{id}/progress`, `/playback/{id}/stream` (what the device can play → a link it can play), `/playback/{id}/subtitles/{track}`, `/stream/{id}/{file_index}`, `/hls/{token}/{file}` |
 | torrents | `/torrents`, `/torrents/{info_hash}` (+ `pause`, `resume`) |
 | people | `/people/{tmdb_id}`, `/people/{tmdb_id}/credits` |
 | providers | `/providers`, `/providers/{id}` (trackers of the built-in search: enable, credentials, mirror), `/providers/options`, `/providers/options/{id}` (filters, sizes, result limits), `/providers/cookie-sync/login` (GitHub device login) |
 | UI events | `/ui/events`, `/ui/requests/{id}` |
+
+## Conversion for the Web UI
+
+A film the device cannot play is converted while it plays, inside of Elementum, without other programs. An app sends the formats of its device to `POST /playback/{id}/stream` and gets a link to the file itself or to an HLS stream:
+
+- The picture is copied when the device plays it, and only the sound is converted (to AAC, or AC3 for surround). This costs little.
+- Otherwise the picture is converted to H.264, up to 1080p, HDR and Dolby Vision to normal colors. This needs a fast processor, the graphics card is not used. A slow computer gets a smaller picture, down to 480p.
+- Separate audio and subtitle files of the torrent are in the lists of tracks too.
+
+Kodi always gets the file itself.
 
 ## Built-in torrent search
 
@@ -307,6 +317,10 @@ It is better to use usual binary, without sanitizer, and add backup disable opti
 Release of a binary part of Elementum means compiling binaries for all platforms and putting them into <https://github.com/elgatito/elementum-binaries> repository (if we run on the git tag).
 
 Release is done with `release.sh` script.
+
+## Bundled libraries
+
+Besides libtorrent, Boost and OpenSSL, the program contains [FFmpeg](https://ffmpeg.org) with the changes of [Jellyfin](https://github.com/jellyfin/jellyfin-ffmpeg) (LGPL 2.1), [OpenH264](https://github.com/cisco/openh264) (BSD, Copyright Cisco Systems) and [dav1d](https://code.videolan.org/videolan/dav1d) (BSD, Copyright VideoLAN and dav1d authors). Their versions, sources and build options are in [libtorrent-go](https://github.com/ElementumOrg/libtorrent-go).
 
 ## License
 

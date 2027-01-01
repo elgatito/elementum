@@ -17,6 +17,7 @@ import (
 const (
 	ErrorCodeAlreadyInLibrary     ErrorCode = "already_in_library"
 	ErrorCodeBadRequest           ErrorCode = "bad_request"
+	ErrorCodeCannotConvert        ErrorCode = "cannot_convert"
 	ErrorCodeDeclined             ErrorCode = "declined"
 	ErrorCodeForbidden            ErrorCode = "forbidden"
 	ErrorCodeInternalError        ErrorCode = "internal_error"
@@ -36,6 +37,8 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeAlreadyInLibrary:
 		return true
 	case ErrorCodeBadRequest:
+		return true
+	case ErrorCodeCannotConvert:
 		return true
 	case ErrorCodeDeclined:
 		return true
@@ -253,6 +256,60 @@ func (e PlaybackState) Valid() bool {
 	}
 }
 
+// Defines values for PlaybackStreamAudio.
+const (
+	PlaybackStreamAudioConvert PlaybackStreamAudio = "convert"
+	PlaybackStreamAudioCopy    PlaybackStreamAudio = "copy"
+)
+
+// Valid indicates whether the value is a known member of the PlaybackStreamAudio enum.
+func (e PlaybackStreamAudio) Valid() bool {
+	switch e {
+	case PlaybackStreamAudioConvert:
+		return true
+	case PlaybackStreamAudioCopy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PlaybackStreamType.
+const (
+	PlaybackStreamTypeFile PlaybackStreamType = "file"
+	PlaybackStreamTypeHls  PlaybackStreamType = "hls"
+)
+
+// Valid indicates whether the value is a known member of the PlaybackStreamType enum.
+func (e PlaybackStreamType) Valid() bool {
+	switch e {
+	case PlaybackStreamTypeFile:
+		return true
+	case PlaybackStreamTypeHls:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PlaybackStreamVideo.
+const (
+	PlaybackStreamVideoConvert PlaybackStreamVideo = "convert"
+	PlaybackStreamVideoCopy    PlaybackStreamVideo = "copy"
+)
+
+// Valid indicates whether the value is a known member of the PlaybackStreamVideo enum.
+func (e PlaybackStreamVideo) Valid() bool {
+	switch e {
+	case PlaybackStreamVideoConvert:
+		return true
+	case PlaybackStreamVideoCopy:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PlaybackType.
 const (
 	PlaybackTypeEpisode PlaybackType = "episode"
@@ -265,6 +322,30 @@ func (e PlaybackType) Valid() bool {
 	case PlaybackTypeEpisode:
 		return true
 	case PlaybackTypeMovie:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PlaybackVideoHdr.
+const (
+	PlaybackVideoHdrDolbyVision PlaybackVideoHdr = "dolby_vision"
+	PlaybackVideoHdrHdr10       PlaybackVideoHdr = "hdr10"
+	PlaybackVideoHdrHlg         PlaybackVideoHdr = "hlg"
+	PlaybackVideoHdrNone        PlaybackVideoHdr = "none"
+)
+
+// Valid indicates whether the value is a known member of the PlaybackVideoHdr enum.
+func (e PlaybackVideoHdr) Valid() bool {
+	switch e {
+	case PlaybackVideoHdrDolbyVision:
+		return true
+	case PlaybackVideoHdrHdr10:
+		return true
+	case PlaybackVideoHdrHlg:
+		return true
+	case PlaybackVideoHdrNone:
 		return true
 	default:
 		return false
@@ -1305,6 +1386,30 @@ type PersonName struct {
 	TmdbId int `json:"tmdb_id"`
 }
 
+// PlaybackDevice defines model for PlaybackDevice.
+type PlaybackDevice struct {
+	// Audio The first of aac and ac3 is what other sound is converted to.
+	//
+	// Example: ["aac","mp3","opus"]
+	Audio []string `json:"audio"`
+
+	// AudioTrack The `id` of the track to play. Only when the user chose one that the player cannot switch to itself: it always gives an HLS playlist.
+	//
+	// Example: f17
+	AudioTrack *string `json:"audio_track,omitempty"`
+
+	// Channels Converted sound has at most so many.
+	//
+	// Example: 2
+	Channels int `json:"channels"`
+
+	// Containers Example: ["mkv","mp4"]
+	Containers []string `json:"containers"`
+
+	// Video Example: ["h264","hevc","hevc_10"]
+	Video []string `json:"video"`
+}
+
 // PlaybackFile defines model for PlaybackFile.
 type PlaybackFile struct {
 	// Index Example: 0
@@ -1315,6 +1420,24 @@ type PlaybackFile struct {
 
 	// SizeBytes Example: 2147483648
 	SizeBytes int64 `json:"size_bytes"`
+}
+
+// PlaybackMedia defines model for PlaybackMedia.
+type PlaybackMedia struct {
+	// Audio Tracks inside the film, then separate files of the torrent that belong to it.
+	Audio []PlaybackTrack `json:"audio"`
+
+	// Container mkv, mp4, ts, avi, or FFmpeg's name.
+	//
+	// Example: mkv
+	Container string `json:"container"`
+
+	// DurationS Example: 7384.2
+	DurationS float64 `json:"duration_s"`
+
+	// Subtitles The same for subtitles, only those with text.
+	Subtitles []PlaybackTrack `json:"subtitles"`
+	Video     PlaybackVideo   `json:"video"`
 }
 
 // PlaybackProgress defines model for PlaybackProgress.
@@ -1372,6 +1495,9 @@ type PlaybackSession struct {
 	// Id Example: 3f2a9c
 	Id string `json:"id"`
 
+	// Media What the file has; set in `ready`, and missing when the file could not be read. Play `stream_url` then.
+	Media *PlaybackMedia `json:"media,omitempty"`
+
 	// Peers Example: 12
 	Peers int32 `json:"peers"`
 
@@ -1393,8 +1519,81 @@ type PlaybackSession struct {
 // PlaybackState defines model for PlaybackState.
 type PlaybackState string
 
+// PlaybackStream defines model for PlaybackStream.
+type PlaybackStream struct {
+	Audio PlaybackStreamAudio `json:"audio"`
+	Type  PlaybackStreamType  `json:"type"`
+
+	// Url Absolute link for the player.
+	//
+	// Example: http://192.168.1.10:65220/api/hls/abc/index.m3u8
+	Url   string              `json:"url"`
+	Video PlaybackStreamVideo `json:"video"`
+}
+
+// PlaybackStreamAudio defines model for PlaybackStream.Audio.
+type PlaybackStreamAudio string
+
+// PlaybackStreamType defines model for PlaybackStream.Type.
+type PlaybackStreamType string
+
+// PlaybackStreamVideo defines model for PlaybackStream.Video.
+type PlaybackStreamVideo string
+
+// PlaybackTrack defines model for PlaybackTrack.
+type PlaybackTrack struct {
+	// Channels Example: 6
+	Channels *int `json:"channels,omitempty"`
+
+	// Codec aac, ac3, eac3, dts, truehd, flac, opus, mp3, pcm, ... Not known for a separate file.
+	//
+	// Example: dts
+	Codec *string `json:"codec,omitempty"`
+
+	// Default The track that plays when none is chosen.
+	Default bool `json:"default"`
+
+	// External A separate file.
+	External bool `json:"external"`
+
+	// Id The number of the stream in the film, or `f` and the number of the file in the torrent.
+	//
+	// Example: 2
+	Id string `json:"id"`
+
+	// Label The track's title, for a separate file its folders and what its name has more than the film's; can be empty.
+	//
+	// Example: Rus Sound · AniDUB
+	Label string `json:"label"`
+
+	// Language As in the file, mostly ISO 639-2.
+	//
+	// Example: rus
+	Language *string `json:"language,omitempty"`
+}
+
 // PlaybackType defines model for PlaybackType.
 type PlaybackType string
+
+// PlaybackVideo defines model for PlaybackVideo.
+type PlaybackVideo struct {
+	// Codec FFmpeg's name, with an ending for kinds that not every device plays: h264, h264_10 (10-bit), h264_pro (4:2:2 and other
+	// formats of studios), hevc, hevc_10, hevc_pro, dv5 (Dolby Vision in its own colours), av1, vp9, mpeg2, mpeg4, vc1, ...
+	//
+	//
+	// Example: hevc_10
+	Codec string           `json:"codec"`
+	Hdr   PlaybackVideoHdr `json:"hdr"`
+
+	// Height Example: 2160
+	Height int `json:"height"`
+
+	// Width Example: 3840
+	Width int `json:"width"`
+}
+
+// PlaybackVideoHdr defines model for PlaybackVideo.Hdr.
+type PlaybackVideoHdr string
 
 // Provider defines model for Provider.
 type Provider struct {
@@ -1747,6 +1946,18 @@ type StreamResolution string
 
 // StreamRip Release source.
 type StreamRip string
+
+// SubtitleLine defines model for SubtitleLine.
+type SubtitleLine struct {
+	// EndS Example: 64
+	EndS float64 `json:"end_s"`
+
+	// StartS Example: 61.5
+	StartS float64 `json:"start_s"`
+
+	// Text Plain text; lines are separated by a line feed.
+	Text string `json:"text"`
+}
 
 // SystemInfo defines model for SystemInfo.
 type SystemInfo struct {
@@ -2313,6 +2524,12 @@ type PlayEpisodeParams struct {
 	Token PlayTokenParam `form:"token" json:"token"`
 }
 
+// GetPlaybackSubtitlesParams defines parameters for GetPlaybackSubtitles.
+type GetPlaybackSubtitlesParams struct {
+	// From Leaves out lines that end before this second of the film.
+	From *float64 `form:"from,omitempty" json:"from,omitempty"`
+}
+
 // ListProviderOptionsParams defines parameters for ListProviderOptions.
 type ListProviderOptionsParams struct {
 	// Lang Metadata language, `ll` or `ll-CC`. Defaults to Elementum's language.
@@ -2561,6 +2778,9 @@ type CreatePlaybackJSONRequestBody = PlaybackRequest
 // ReportPlaybackProgressJSONRequestBody defines body for ReportPlaybackProgress for application/json ContentType.
 type ReportPlaybackProgressJSONRequestBody = PlaybackProgress
 
+// CreatePlaybackStreamJSONRequestBody defines body for CreatePlaybackStream for application/json ContentType.
+type CreatePlaybackStreamJSONRequestBody = PlaybackDevice
+
 // UpdateProviderOptionJSONRequestBody defines body for UpdateProviderOption for application/json ContentType.
 type UpdateProviderOptionJSONRequestBody UpdateProviderOptionJSONBody
 
@@ -2593,6 +2813,9 @@ type MarkWatchedJSONRequestBody = WatchedRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// GetHls Playlist and segments of a converted film
+	// (GET /hls/{token}/{file})
+	GetHls(c *gin.Context, token string, file string)
 	// ListIptvChannels IPTV channels
 	// (GET /iptv/channels)
 	ListIptvChannels(c *gin.Context, params ListIptvChannelsParams)
@@ -2668,6 +2891,12 @@ type ServerInterface interface {
 	// ReportPlaybackProgress Keepalive, resume point and tracker scrobble
 	// (POST /playback/{id}/progress)
 	ReportPlaybackProgress(c *gin.Context, id SessionIdParam)
+	// CreatePlaybackStream How this device gets the film
+	// (POST /playback/{id}/stream)
+	CreatePlaybackStream(c *gin.Context, id SessionIdParam)
+	// GetPlaybackSubtitles The next lines of a subtitle track
+	// (GET /playback/{id}/subtitles/{track})
+	GetPlaybackSubtitles(c *gin.Context, id SessionIdParam, track string, params GetPlaybackSubtitlesParams)
 	// ListProviders Trackers of the built-in torrent search, with the user's settings
 	// (GET /providers)
 	ListProviders(c *gin.Context)
@@ -2819,6 +3048,40 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(c *gin.Context)
+
+// GetHls operation middleware
+func (siw *ServerInterfaceWrapper) GetHls(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "token" -------------
+	var token string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "token", c.Param("token"), &token, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter token: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "file" -------------
+	var file string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "file", c.Param("file"), &file, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter file: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetHls(c, token, file)
+}
 
 // ListIptvChannels operation middleware
 func (siw *ServerInterfaceWrapper) ListIptvChannels(c *gin.Context) {
@@ -3779,6 +4042,76 @@ func (siw *ServerInterfaceWrapper) ReportPlaybackProgress(c *gin.Context) {
 	}
 
 	siw.Handler.ReportPlaybackProgress(c, id)
+}
+
+// CreatePlaybackStream operation middleware
+func (siw *ServerInterfaceWrapper) CreatePlaybackStream(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id SessionIdParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CreatePlaybackStream(c, id)
+}
+
+// GetPlaybackSubtitles operation middleware
+func (siw *ServerInterfaceWrapper) GetPlaybackSubtitles(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id SessionIdParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "track" -------------
+	var track string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "track", c.Param("track"), &track, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter track: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetPlaybackSubtitlesParams
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", c.Request.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "number", Format: "double"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter from: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetPlaybackSubtitles(c, id, track, params)
 }
 
 // ListProviders operation middleware
@@ -5423,6 +5756,9 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/playback", wrapper.CreatePlayback)
 	router.DELETE(options.BaseURL+"/playback/:id", wrapper.DeletePlayback)
 	router.GET(options.BaseURL+"/playback/:id", wrapper.GetPlayback)
+	router.POST(options.BaseURL+"/playback/:id/stream", wrapper.CreatePlaybackStream)
+	router.GET(options.BaseURL+"/playback/:id/subtitles/:track", wrapper.GetPlaybackSubtitles)
+	router.GET(options.BaseURL+"/hls/:token/:file", wrapper.GetHls)
 	router.POST(options.BaseURL+"/playback/:id/progress", wrapper.ReportPlaybackProgress)
 	router.GET(options.BaseURL+"/torrents", wrapper.ListTorrents)
 	router.POST(options.BaseURL+"/torrents/pause", wrapper.PauseAllTorrents)
