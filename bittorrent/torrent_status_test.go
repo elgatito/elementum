@@ -1,11 +1,14 @@
 package bittorrent
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	lt "github.com/ElementumOrg/libtorrent-go"
 	"github.com/anacrolix/sync"
+
+	"github.com/elgatito/elementum/config"
 )
 
 func TestWithHandleRefusesWithoutLiveHandle(t *testing.T) {
@@ -89,5 +92,28 @@ func TestSameTorrentFile(t *testing.T) {
 		if got := sameTorrentFile([]byte(saved), []byte(tc.file)); got != tc.want {
 			t.Errorf("%s: same = %v", name, got)
 		}
+	}
+}
+
+// A magnet is in the list while its metadata is awaited. The debug page shows it then too.
+func TestTorrentInfoWithoutMetadata(t *testing.T) {
+	s := testService(t, &config.Configuration{DownloadPath: t.TempDir(), TorrentsPath: t.TempDir()})
+	const hash = "0123456789abcdef0123456789abcdef01234567"
+	cancel, added := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(added)
+		s.AddTorrent(nil, AddOptions{URI: "magnet:?xt=urn:btih:" + hash + "&dn=Film", DownloadStorage: config.StorageFile, Cancel: cancel})
+	}()
+	defer func() { close(cancel); <-added }()
+	waitFor(t, "magnet in the list", func() bool { return s.GetTorrentByHash(hash) != nil })
+
+	tor := s.GetTorrentByHash(hash)
+	if b := tor.GetMetadata(); len(b) != 0 {
+		t.Errorf("metadata from nowhere: %q", b)
+	}
+	var page strings.Builder
+	tor.TorrentInfo(nil, &page, true, true)
+	if !strings.Contains(page.String(), "Title:              Film") {
+		t.Errorf("no title in %q", page.String())
 	}
 }

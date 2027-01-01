@@ -1568,12 +1568,16 @@ func (t *Torrent) ReadersReadaheadSum() int64 {
 	return res
 }
 
-// GetMetadata ...
+// GetMetadata returns the torrent file, nil for a magnet that has no metadata yet.
 func (t *Torrent) GetMetadata() []byte {
 	defer perf.ScopeTimer()()
 
 	var res []byte
 	t.withHandle(func(lt.TorrentHandle) {
+		if t.ti.Swigcptr() == 0 { // not a nil t.ti: a null pointer of libtorrent, which would crash
+			return
+		}
+
 		torrentFile := lt.NewCreateTorrent(t.ti)
 		defer lt.DeleteCreateTorrent(torrentFile)
 

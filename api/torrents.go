@@ -116,14 +116,18 @@ func AssignTorrent(s *bittorrent.Service) gin.HandlerFunc {
 		//Try to find torrent in active torrents list
 		if !found {
 			torrent, err := GetTorrentFromParam(s, torrentID)
+			if err == nil {
+				infoHash = torrent.InfoHash()
+				if metadata = torrent.GetMetadata(); len(metadata) == 0 { // nothing to keep for playing it later
+					err = errors.New("Torrent has no metadata yet")
+				}
+			}
 			if err != nil {
 				log.Error(err.Error())
 				ui.ToastOn(ui.For(xbmcHost), err.Error())
 				ctx.Error(err)
 				return
 			}
-			infoHash = torrent.InfoHash()
-			metadata = torrent.GetMetadata()
 		}
 
 		tmdbID := ctx.Params.ByName("tmdbId")
