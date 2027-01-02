@@ -235,6 +235,30 @@ func TestReloadFromFileNoKodi(t *testing.T) {
 	if !c.ProxyUseDownload || c.TraktSyncFrequencyMin != defaultTraktSyncFrequencyMin {
 		t.Errorf("torrents use the proxy: %v, the trackers are asked each %d minutes", c.ProxyUseDownload, c.TraktSyncFrequencyMin)
 	}
+
+	// A Reload that starts while a login is saved does not bring back the one before.
+	reloaded := make(chan error, 1)
+	NotWhileReloading(func() {
+		Update(func(c *Configuration) { c.TraktToken = "T2" })
+		go func() {
+			_, err := Reload()
+			reloaded <- err
+		}()
+		time.Sleep(100 * time.Millisecond)
+		SetSetting("trakt_token", "T2")
+	})
+	if err := <-reloaded; err != nil || Get().TraktToken != "T2" {
+		t.Errorf("the token is %q after a reload: %v", Get().TraktToken, err)
+	}
+
+	// The OpenSubtitles token is of one account.
+	SetSetting("opensubtitles_token", "T3")
+	for _, step := range []struct{ user, token string }{{"a", "T3"}, {"a", "T3"}, {"b", ""}, {"b", ""}} {
+		SetSetting("opensubtitles_user", step.user)
+		if c, err = Reload(); err != nil || c.OSDBToken != step.token {
+			t.Errorf("user %s has the token %q: %v", step.user, c.OSDBToken, err)
+		}
+	}
 }
 
 func TestConcurrentSetSetting(t *testing.T) {

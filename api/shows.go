@@ -91,7 +91,9 @@ func showShowIDs(ctx *gin.Context, ids []int) {
 func TVElementumLibrary(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	renderShows(ctx, tmdb.GetShows(library.ActiveIDs(library.ShowType), config.Get().Language), -1, 0, true)
+	renderLibrary(ctx, "tvshows", library.ActiveIDs(library.ShowType), func(ids []int) []*tmdb.Show {
+		return tmdb.GetShows(ids, config.Get().Language)
+	}, showItem)
 }
 
 // CalendarShows ...
@@ -109,11 +111,11 @@ func CalendarShows(ctx *gin.Context) {
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_tvshows", filterListItems(items)))
 }
 
-func renderShows(ctx *gin.Context, shows []*tmdb.Show, page int, total int, nameSort bool) {
-	renderTMDB(ctx, "tvshows", shows, page, total, nameSort, func(show *tmdb.Show) *xbmc.ListItem {
-		return setShowItem(show.ToListItem(), show.ID)
-	})
+func renderShows(ctx *gin.Context, shows []*tmdb.Show, page int, total int) {
+	renderTMDB(ctx, "tvshows", shows, page, total, showItem)
 }
+
+func showItem(show *tmdb.Show) *xbmc.ListItem { return setShowItem(show.ToListItem(), show.ID) }
 
 // PopularShows ...
 func PopularShows(ctx *gin.Context) {
@@ -130,7 +132,7 @@ func RandomShows(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
 	shows, _ := tmdb.RandomShows(config.Get().Language, config.Get().ResultsPerPage)
-	renderShows(ctx, shows, -1, len(shows), false)
+	renderShows(ctx, shows, -1, len(shows))
 }
 
 // PersonShows lists shows of a TMDB person, ones they have most episodes in first

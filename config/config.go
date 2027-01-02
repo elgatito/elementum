@@ -3,7 +3,6 @@ package config
 import (
 	"cmp"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,7 +13,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	"github.com/elgatito/elementum/exit"
 	"github.com/elgatito/elementum/util"
@@ -34,7 +32,7 @@ var (
 	log          = logging.MustGetLogger("config")
 	privacyRegex = regexp.MustCompile(`(?i)(pass|password|token|login|user|key): "(.+?)"`)
 
-	isUpdating atomic.Bool
+	reloading sync.Mutex
 )
 
 const (
@@ -440,13 +438,18 @@ func Update(change func(c *Configuration)) {
 	config = &c
 }
 
-// Reload ...
+// NotWhileReloading runs save, which changes the running configuration and the stored settings. In the middle of a Reload the
+// running one would get back what the Reload has read before.
+func NotWhileReloading(save func()) {
+	reloading.Lock()
+	defer reloading.Unlock()
+	save()
+}
+
+// Reload reads the settings again. It waits for the one that runs already, which may have read them before the last change.
 func Reload() (ret *Configuration, err error) {
-	// Avoid running multiple reloads at once.
-	if !isUpdating.CompareAndSwap(false, true) {
-		return Get(), errors.New("config is already reloading")
-	}
-	defer isUpdating.Store(false)
+	reloading.Lock()
+	defer reloading.Unlock()
 
 	log.Info("Reloading configuration...")
 
@@ -1060,10 +1063,19 @@ func Reload() (ret *Configuration, err error) {
 		xbmc.DialogAutoclose = 1200
 	}
 
+	old := Get()
+	otherAccount := old.OSDBUser != "" && (old.OSDBUser != newConfig.OSDBUser || old.OSDBPass != newConfig.OSDBPass)
+	if otherAccount {
+		newConfig.OSDBToken = ""
+	}
+
 	lock.Lock()
 	config = &newConfig
 	lock.Unlock()
 	setRawSettings(settings, true)
+	if otherAccount {
+		SetSetting("opensubtitles_token", "")
+	}
 
 	// Replacing passwords with asterisks
 	configOutput := litter.Sdump(&newConfig)
@@ -1075,7 +1087,7 @@ func Reload() (ret *Configuration, err error) {
 }
 
 var (
-	tempCleaned bool // guarded by isUpdating
+	tempCleaned bool // guarded by reloading
 	tempFileRe  = regexp.MustCompile(`^[0-9a-fA-F]{40}(-[0-9a-f]{8})?\.torrent`)
 )
 

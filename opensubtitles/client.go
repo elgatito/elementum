@@ -99,21 +99,17 @@ func Authorize() error {
 		return err
 	}
 
-	updateToken(resp.Token)
-	updateExpiry()
-
+	saveToken(resp.Token)
 	return nil
 }
 
-func updateToken(token string) {
-	config.Update(func(c *config.Configuration) { c.OSDBToken = token })
-	config.SetSetting("opensubtitles_token", token)
-}
-
-func updateExpiry() {
+func saveToken(token string) {
 	expiry := time.Now().UTC().Add(time.Hour * 24).Unix()
-	config.Update(func(c *config.Configuration) { c.OSDBTokenExpiry = expiry })
-	config.SetSetting("opensubtitles_token_expiry", strconv.Itoa(int(expiry)))
+	config.NotWhileReloading(func() {
+		config.Update(func(c *config.Configuration) { c.OSDBToken, c.OSDBTokenExpiry = token, expiry })
+		config.SetSetting("opensubtitles_token", token)
+		config.SetSetting("opensubtitles_token_expiry", strconv.Itoa(int(expiry)))
+	})
 }
 
 func optionalLogin() error {
@@ -277,6 +273,9 @@ func DoSearch(payloads []SearchPayload, preferredLanguage string) ([]SearchRespo
 }
 
 func checkError(req *reqapi.Request) {
+	if req.ResponseStatusCode == http.StatusUnauthorized && config.Get().OSDBToken != "" {
+		saveToken("") // it is not valid any more: the next request logs in again
+	}
 	if req.ResponseStatusCode == 406 {
 		resp := &DownloadErrorResponse{}
 		req.Result = resp

@@ -76,7 +76,7 @@ func (h *XBMCHost) GetSettingString(id string) (retVal string) {
 // SetSetting ...
 func (h *XBMCHost) SetSetting(id string, value any) {
 	retVal := 0
-	h.executeJSONRPCEx("SetSetting", &retVal, Args{id, value})
+	h.executeJSONRPCExTimeout("SetSetting", &retVal, Args{id, value}, jsonRPCTimeout) // no reload can start before a login is saved
 }
 
 // SetSettings stores several settings at once, without Kodi reloading Elementum for them. It fails with an

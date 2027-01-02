@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/elgatito/elementum/api/json"
+	"github.com/elgatito/elementum/bittorrent"
+	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/library"
@@ -82,6 +84,11 @@ func TestLibraryFilters(t *testing.T) {
 	playcount.Set(playcount.MovieType, true, 62)
 	playcount.Set(playcount.ShowType, true, 65)
 	t.Cleanup(func() { playcount.Set(playcount.MovieType, false, 62); playcount.Set(playcount.ShowType, false, 65) })
+	for id, position := range map[int]float64{61: 0, 62: 300, 63: 300} {
+		key := bittorrent.TMDBResumeKey(false, id, 0, 0)
+		database.GetCache().SetCachedObject(database.CommonBucket, 3600, key, map[string]float64{"position": position, "total": 1200})
+		t.Cleanup(func() { database.GetCache().Delete(database.CommonBucket, key) })
+	}
 
 	for query, want := range map[string][]int{
 		"movies?sort=added":                {61, 62, 63}, // without a date: last
@@ -96,6 +103,7 @@ func TestLibraryFilters(t *testing.T) {
 		"movies?language=fr&sort=title":    {63, 62},
 		"movies?state=watched":             {62},
 		"movies?state=unwatched":           {61, 63},
+		"movies?state=started":             {63}, // the other ones: at the start, watched
 		"movies?genre=None":                {},
 		"movies?sort=title&page=2&limit=2": {62},
 		"shows?state=started":              {64},
@@ -133,5 +141,47 @@ func TestLibraryFilters(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("movie 61 was read from TMDB %d times", n)
+	}
+}
+
+// What has expired is used as it is, while TMDB is asked for it again.
+func TestLibraryIndexExpires(t *testing.T) {
+	setCreds(t, "", "")
+	answer := make(chan struct{})
+	stubAPI(t, reqapi.TMDBAPI, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/movie/71" {
+			<-answer
+		}
+		fmt.Fprintf(w, `{"id": %s, "title": "new", "original_language": "en", "genres": [{"name": "Drama"}]}`, filepath.Base(r.URL.Path))
+	})
+	li := database.LibraryItem{ID: 71, MediaType: library.MovieType, State: library.StateActive, Key: database.LibraryItemKey(library.MovieType, 71)}
+	if err := database.GetStormDB().Save(&li); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.GetStormDB().DeleteStruct(&li) })
+	type meta struct {
+		At     time.Time
+		Genres []string
+	}
+	old := map[int]meta{71: {At: time.Now().Add(-31 * 24 * time.Hour), Genres: []string{"Old"}}}
+	if err := cache.NewDBStore().Set("library.index.0.xx", old, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	genres := func() string {
+		w := do(newEngine(), request{path: "/api/library/movies/filters?lang=xx"})
+		return w.Body.String()
+	}
+	if got := genres(); !strings.Contains(got, "Old") {
+		t.Errorf("before TMDB has answered: %s", got)
+	}
+	close(answer)
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(genres(), "Drama"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("after TMDB has answered: %s", genres())
+		}
+	}
+	if got := genres(); strings.Contains(got, "Old") {
+		t.Errorf("the old one is still used: %s", got)
 	}
 }

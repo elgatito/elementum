@@ -86,18 +86,20 @@ func Credentials(id string) *config.TrackerCredentials {
 
 func saveCredentials(p Provider, c *config.TrackerCredentials, refresh bool) {
 	id := p.ID()
-	config.Update(func(cfg *config.Configuration) {
-		all := map[string]*config.TrackerCredentials{}
-		maps.Copy(all, cfg.TrackerCredentials)
-		all[id] = c
-		cfg.TrackerCredentials = all
+	config.NotWhileReloading(func() {
+		config.Update(func(cfg *config.Configuration) {
+			all := map[string]*config.TrackerCredentials{}
+			maps.Copy(all, cfg.TrackerCredentials)
+			all[id] = c
+			cfg.TrackerCredentials = all
+		})
+		config.SetSetting(id+"_token", c.Token)
+		config.SetSetting(id+"_refresh_token", c.RefreshToken)
+		config.SetSetting(id+"_token_expiry", strconv.FormatInt(c.TokenExpiry, 10))
+		if !refresh { // a refresh writes only the token keys, as Kodi reloads on any other setting change
+			config.SetSetting(id+"_username", c.Username)
+		}
 	})
-	config.SetSetting(id+"_token", c.Token)
-	config.SetSetting(id+"_refresh_token", c.RefreshToken)
-	config.SetSetting(id+"_token_expiry", strconv.FormatInt(c.TokenExpiry, 10))
-	if !refresh { // a refresh writes only the token keys, as Kodi reloads on any other setting change
-		config.SetSetting(id+"_username", c.Username)
-	}
 	if h, ok := p.(AuthCustomizer); ok {
 		h.AuthChanged(c, refresh)
 	}

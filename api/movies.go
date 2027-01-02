@@ -121,7 +121,9 @@ func MovieLibrary(ctx *gin.Context) {
 func MovieElementumLibrary(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
-	renderMovies(ctx, tmdb.GetMovies(library.ActiveIDs(library.MovieType), config.Get().Language), -1, 0, true)
+	renderLibrary(ctx, "movies", library.ActiveIDs(library.MovieType), func(ids []int) []*tmdb.Movie {
+		return tmdb.GetMovies(ids, config.Get().Language)
+	}, movieItem(ctx))
 }
 
 // TopTraktLists ...
@@ -166,27 +168,39 @@ func CalendarMovies(ctx *gin.Context) {
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "menus_movies", filterListItems(items)))
 }
 
-func renderMovies(ctx *gin.Context, movies []*tmdb.Movie, page int, total int, nameSort bool) {
+func renderMovies(ctx *gin.Context, movies []*tmdb.Movie, page int, total int) {
 	defer perf.ScopeTimer()()
 
+	renderTMDB(ctx, "movies", movies, page, total, movieItem(ctx))
+}
+
+func movieItem(ctx *gin.Context) func(*tmdb.Movie) *xbmc.ListItem {
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	renderTMDB(ctx, "movies", movies, page, total, nameSort, func(movie *tmdb.Movie) *xbmc.ListItem {
+	return func(movie *tmdb.Movie) *xbmc.ListItem {
 		item := movie.ToListItem()
 		return setMovieItem(xbmcHost, item, movie.ID, item.Info.Year)
-	})
+	}
 }
 
 // renderTMDB answers a page of a TMDB list; entries has only that page.
-func renderTMDB[T any](ctx *gin.Context, view string, entries []*T, page, total int, nameSort bool, toItem func(*T) *xbmc.ListItem) {
+func renderTMDB[T any](ctx *gin.Context, view string, entries []*T, page, total int, toItem func(*T) *xbmc.ListItem) {
 	items := listItems(entries, toItem)
 	if page > 0 && page*config.Get().ResultsPerPage < total {
 		items = append(items, nextPageItem(ctx, page))
 	}
-	if nameSort {
-		slices.SortFunc(items, func(a, b *xbmc.ListItem) int {
-			return cmp.Compare(a.Label, b.Label)
-		})
+	ctx.JSON(200, xbmc.NewViewFor(ctx, view, items))
+}
+
+// renderLibrary answers the whole Elementum library, sorted by name. It gets a part at a time: the details of an item are
+// big, and a device can have little memory.
+func renderLibrary[T any](ctx *gin.Context, view string, ids []int, get func(ids []int) []*T, toItem func(*T) *xbmc.ListItem) {
+	items := xbmc.ListItems{}
+	for part := range slices.Chunk(ids, 100) {
+		items = append(items, listItems(get(part), toItem)...)
 	}
+	slices.SortFunc(items, func(a, b *xbmc.ListItem) int {
+		return cmp.Compare(a.Label, b.Label)
+	})
 	ctx.JSON(200, xbmc.NewViewFor(ctx, view, items))
 }
 
@@ -263,7 +277,7 @@ func RandomMovies(ctx *gin.Context) {
 	defer perf.ScopeTimer()()
 
 	movies, _ := tmdb.RandomMovies(config.Get().Language, config.Get().ResultsPerPage)
-	renderMovies(ctx, movies, -1, len(movies), false)
+	renderMovies(ctx, movies, -1, len(movies))
 }
 
 // PopularPeople lists TMDB popular people, each opening their movies or shows

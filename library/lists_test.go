@@ -278,3 +278,23 @@ func TestAdd(t *testing.T) {
 		}
 	}
 }
+
+// The ids stay in memory only until the database changes, whoever changes it.
+func TestActiveIDs(t *testing.T) {
+	before := ActiveIDs(ShowType)
+	for _, state := range []int{StateActive, StateDeleted, StateActive} {
+		if err := updateDBItem(9401, state, ShowType, 9401); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			ids := ActiveIDs(ShowType)
+			if slices.Contains(ids, 9401) != (state == StateActive) || slices.Contains(ActiveIDs(MovieType), 9401) {
+				t.Fatalf("state %d: %v", state, ids)
+			}
+			clear(ids) // of the caller
+		}
+	}
+	if err := deleteDBItem(9401, ShowType, true, true); err != nil || !slices.Equal(ActiveIDs(ShowType), before) {
+		t.Errorf("after the removal: %v, %v, want %v", ActiveIDs(ShowType), err, before)
+	}
+}

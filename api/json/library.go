@@ -2,6 +2,7 @@ package jsonapi
 
 import (
 	"cmp"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -18,6 +19,8 @@ import (
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/tracker"
+	"github.com/elgatito/elementum/util"
+	"github.com/elgatito/elementum/util/reqapi"
 )
 
 func (Server) ListLibraryMovies(c *gin.Context, p ListLibraryMoviesParams) {
@@ -105,6 +108,7 @@ type libraryMeta struct {
 
 const (
 	metaExpire = 30 * 24 * time.Hour
+	metaKeep   = 3 * metaExpire
 	metaRetry  = time.Hour // for what TMDB didn't return
 	metaBatch  = 100       // details are big: this many are in memory at once
 )
@@ -114,7 +118,8 @@ var (
 	metas  = map[string]map[int]libraryMeta{}
 )
 
-// libraryIndex returns the metadata of ids; the first call for a language reads it all from TMDB. Don't change the result.
+// libraryIndex returns the metadata of ids. The first call for a language reads it all from TMDB; what has expired later
+// stays in use while it is read again. Don't change the result.
 func libraryIndex(mediaType int, ids []int, lang string) map[int]libraryMeta {
 	metaMu.Lock()
 	defer metaMu.Unlock()
@@ -126,43 +131,72 @@ func libraryIndex(mediaType int, ids []int, lang string) map[int]libraryMeta {
 		_ = store.Get(key, &old)
 	}
 	index := make(map[int]libraryMeta, len(ids))
-	var missing []int
+	var missing, expired []int
 	for _, id := range ids {
-		if m, ok := old[id]; ok && time.Since(m.At) < metaExpire {
-			index[id] = m
-		} else {
+		m, ok := old[id]
+		switch {
+		case !ok:
 			missing = append(missing, id)
+		case time.Since(m.At) >= metaExpire:
+			expired = append(expired, id)
+		default:
+			index[id] = m
+			continue
 		}
+		m.At = time.Now().Add(metaRetry - metaExpire) // the next calls don't read it too
+		index[id] = m
 	}
 	for batch := range slices.Chunk(missing, metaBatch) {
-		for _, id := range batch {
-			index[id] = libraryMeta{At: time.Now().Add(metaRetry - metaExpire)}
-		}
-		if mediaType == library.MovieType {
-			for _, m := range tmdb.GetMovies(batch, lang) {
-				if m != nil && m.ID != 0 {
-					meta := toLibraryMeta(&m.Entity, m.Title, m.ReleaseDate)
-					for _, country := range m.ProductionCountries {
-						meta.Countries = append(meta.Countries, country.Iso31661)
-					}
-					index[m.ID] = meta
-				}
-			}
-		} else {
-			for _, s := range tmdb.GetShows(batch, lang) {
-				if s != nil && s.ID != 0 {
-					meta := toLibraryMeta(&s.Entity, s.Name, s.FirstAirDate)
-					meta.Countries = s.OriginCountry
-					index[s.ID] = meta
-				}
-			}
-		}
+		maps.Copy(index, readMeta(mediaType, batch, lang))
 	}
 	metas[key] = index
 	if len(missing) > 0 {
-		_ = store.Set(key, index, metaExpire)
+		_ = store.Set(key, index, metaKeep)
+	}
+	if len(expired) > 0 {
+		go func() {
+			defer util.LogPanic("Could not refresh the library index")
+			fresh := map[int]libraryMeta{}
+			for batch := range slices.Chunk(expired, 10) {
+				for reqapi.TMDBAPI.RateLimiter.HalfUsed() { // the rest is for what the user opens
+					time.Sleep(100 * time.Millisecond)
+				}
+				maps.Copy(fresh, readMeta(mediaType, batch, lang))
+			}
+			metaMu.Lock()
+			defer metaMu.Unlock()
+			index := maps.Clone(metas[key]) // others read it
+			maps.Copy(index, fresh)
+			metas[key] = index
+			_ = store.Set(key, index, metaKeep)
+		}()
 	}
 	return index
+}
+
+// readMeta reads the metadata of ids from TMDB, without the ones it didn't return.
+func readMeta(mediaType int, ids []int, lang string) map[int]libraryMeta {
+	metas := map[int]libraryMeta{}
+	if mediaType == library.MovieType {
+		for _, m := range tmdb.GetMovies(ids, lang) {
+			if m != nil && m.ID != 0 {
+				meta := toLibraryMeta(&m.Entity, m.Title, m.ReleaseDate)
+				for _, country := range m.ProductionCountries {
+					meta.Countries = append(meta.Countries, country.Iso31661)
+				}
+				metas[m.ID] = meta
+			}
+		}
+		return metas
+	}
+	for _, s := range tmdb.GetShows(ids, lang) {
+		if s != nil && s.ID != 0 {
+			meta := toLibraryMeta(&s.Entity, s.Name, s.FirstAirDate)
+			meta.Countries = s.OriginCountry
+			metas[s.ID] = meta
+		}
+	}
+	return metas
 }
 
 func toLibraryMeta(e *tmdb.Entity, title, date string) libraryMeta {
@@ -236,8 +270,18 @@ func (s librarySource) filter(ids []int, p ListLibraryMoviesParams) []int {
 		keep(func(id int) bool { return !s.watched(id) })
 	case LibraryStateStarted:
 		var seen map[int]time.Time
+		stopped := map[int]bool{} // all at once: GetMovieByTMDB goes through the library for each movie
 		if s.mediaType == library.ShowType {
 			seen = s.watchedDates()
+		} else {
+			mu := uid.Get().GetMutex(uid.MoviesMutex)
+			mu.RLock()
+			for _, m := range uid.Get().Movies {
+				if m != nil && fraction(m.Resume) != nil {
+					stopped[m.UIDs.TMDB] = true
+				}
+			}
+			mu.RUnlock()
 		}
 		keep(func(id int) bool {
 			if s.watched(id) {
@@ -247,8 +291,7 @@ func (s librarySource) filter(ids []int, p ListLibraryMoviesParams) []int {
 				_, ok := seen[id]
 				return ok
 			}
-			m := uid.GetMovieByTMDB(id)
-			return (m != nil && fraction(m.Resume) != nil) || storedResume(bittorrent.TMDBResumeKey(false, id, 0, 0)) != nil
+			return stopped[id] || storedResume(bittorrent.TMDBResumeKey(false, id, 0, 0)) != nil
 		})
 	}
 	return ids

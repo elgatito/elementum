@@ -19,6 +19,7 @@ import (
 	"github.com/asdine/storm/v3"
 	"github.com/asdine/storm/v3/q"
 	"github.com/op/go-logging"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/config"
@@ -800,16 +801,40 @@ func wasRemoved(id int, mediaType int) bool {
 	return true
 }
 
+// activeIDs are the last answers of ActiveIDs. Each list of the Web UI asks for them, and all rows have to be read.
+var activeIDs struct {
+	sync.Mutex
+	db  *storm.DB // another one after Compress
+	tx  int       // the last change of the database before they were read
+	ids map[int][]int
+}
+
 // ActiveIDs returns the TMDB ids of the active movies (MovieType) or shows (ShowType) in the
 // Elementum library, in storage order. Shows whose row has no ShowID are skipped, as the library views do.
 func ActiveIDs(mediaType int) []int {
+	activeIDs.Lock()
+	defer activeIDs.Unlock()
+
+	db, tx := database.GetStormDB(), 0
+	db.Bolt.View(func(t *bolt.Tx) error {
+		tx = t.ID()
+		return nil
+	})
+	if activeIDs.db != db || activeIDs.tx != tx {
+		activeIDs.db, activeIDs.tx, activeIDs.ids = db, tx, map[int][]int{}
+	}
+	if ids, ok := activeIDs.ids[mediaType]; ok {
+		return slices.Clone(ids)
+	}
+
 	field := "ID"
 	if mediaType == ShowType {
 		field = "ShowID"
 	}
 	var lis []database.LibraryItem
-	if err := database.GetStormDB().Select(q.Eq("MediaType", mediaType), q.Eq("State", StateActive), q.Not(q.Eq(field, "0"))).Find(&lis); err != nil && err != storm.ErrNotFound {
+	if err := db.Select(q.Eq("MediaType", mediaType), q.Eq("State", StateActive), q.Not(q.Eq(field, "0"))).Find(&lis); err != nil && err != storm.ErrNotFound {
 		log.Infof("Could not get list of library items: %s", err)
+		return nil
 	}
 
 	ids := make([]int, 0, len(lis))
@@ -818,7 +843,8 @@ func ActiveIDs(mediaType int) []int {
 			ids = append(ids, i.ID)
 		}
 	}
-	return ids
+	activeIDs.ids[mediaType] = ids
+	return slices.Clone(ids)
 }
 
 // IsInLibrary checks for LibraryItem in Elementum database

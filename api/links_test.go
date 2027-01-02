@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/elgatito/elementum/bittorrent"
 	"github.com/elgatito/elementum/config"
+	"github.com/elgatito/elementum/database"
+	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/util/reqapi"
@@ -172,6 +175,34 @@ func TestKodiLibraryPages(t *testing.T) {
 			if got := open(list + "?page=" + page); len(got) != want {
 				t.Errorf("%s, page %s: %v", list, page, labels(got))
 			}
+		}
+	}
+}
+
+// All that is in the Elementum library is on one page, by name.
+func TestElementumLibrary(t *testing.T) {
+	open := stubKodi(t, http.NotFound)
+	tmdbAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(filepath.Base(r.URL.Path))
+		fmt.Fprintf(w, `{"id": %d, "title": "T%d", "name": "T%d", "overview": "o"}`, id, 9-id, 9-id)
+	}))
+	t.Cleanup(tmdbAPI.Close)
+	reqapi.TMDBAPI.Endpoint = tmdbAPI.URL
+	for _, mediaType := range []int{library.MovieType, library.ShowType} {
+		for id := 1; id <= 5; id++ { // more than on a page
+			li := database.LibraryItem{Key: database.LibraryItemKey(mediaType, id), ID: id, ShowID: id, MediaType: mediaType, State: library.StateActive}
+			if err := database.GetStormDB().Save(&li); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, address := range []string{"/movies/elementum_library", "/shows/elementum_library"} {
+		got := ""
+		for _, i := range open(address) {
+			got += i.Label + " "
+		}
+		if got != "T4 T5 T6 T7 T8 " {
+			t.Errorf("%s: %s", address, got)
 		}
 	}
 }

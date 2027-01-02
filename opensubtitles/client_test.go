@@ -117,6 +117,33 @@ func TestDownload(t *testing.T) {
 	}
 }
 
+// A token can end before its time: the next request gets a new one.
+func TestTokenIsRefused(t *testing.T) {
+	logins := 0
+	serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/login" {
+			logins++
+			fmt.Fprint(w, `{"token":"new"}`)
+		} else if r.Header.Get("Authorization") != "Bearer new" {
+			w.WriteHeader(http.StatusUnauthorized)
+		} else {
+			fmt.Fprint(w, `{"total_pages":1,"data":[{"id":"1"}]}`)
+		}
+	})
+	config.Update(func(c *config.Configuration) {
+		c.OSDBUser, c.OSDBPass, c.OSDBToken, c.OSDBTokenExpiry = "user", "pass", "old", time.Now().Add(time.Hour).Unix()
+	})
+	for n, works := range []bool{false, true, true} {
+		if got, err := SearchSubtitles([]SearchPayload{{Query: "q"}}); (err == nil && len(got) == 1) != works {
+			t.Errorf("search %d: %v, %v", n+1, got, err)
+		}
+	}
+	if logins != 1 {
+		t.Errorf("%d logins, want 1", logins)
+	}
+}
+
 // Kodi gives any text as the number.
 func TestMoviePayload(t *testing.T) {
 	for number, want := range map[string]string{"": "", "1": "1", "tt0133093": "0133093"} {
