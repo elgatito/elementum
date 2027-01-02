@@ -110,3 +110,33 @@ func TestAppLanguage(t *testing.T) {
 		}
 	}
 }
+
+// The theme chosen in one app reaches the others: at their start and with their polls.
+func TestAppTheme(t *testing.T) {
+	setCreds(t, "", "")
+	r := newEngine()
+	t.Cleanup(func() { database.GetStormDB().Delete("Apps", "theme") })
+	read := func() (string, string) {
+		var info jsonapi.SystemInfo
+		if err := json.Unmarshal(do(r, request{path: "/api/system/info"}).Body.Bytes(), &info); err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if info.AppTheme != nil {
+			got = string(*info.AppTheme)
+		}
+		return got, do(r, request{path: "/webui/ui/events?client_id=theme-tab&wait=0"}).Header().Get("X-UI-Theme")
+	}
+	if info, header := read(); info != "" || header != "" {
+		t.Fatalf("chosen before the choice: %q %q", info, header)
+	}
+	for _, tc := range []struct {
+		theme, want string
+		code        int
+	}{{"light", "light", 204}, {"pink", "light", 400}, {"", "light", 400}, {"dark", "dark", 204}, {"auto", "auto", 204}} {
+		w := do(r, request{method: http.MethodPut, path: "/api/system/theme", body: `{"theme":"` + tc.theme + `"}`})
+		if info, header := read(); w.Code != tc.code || info != tc.want || header != tc.want {
+			t.Errorf("%q: %d, info %q, header %q", tc.theme, w.Code, info, header)
+		}
+	}
+}

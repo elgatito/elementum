@@ -610,6 +610,27 @@ func (e SystemInfoSettingsSource) Valid() bool {
 	}
 }
 
+// Defines values for ThemeName.
+const (
+	ThemeNameAuto  ThemeName = "auto"
+	ThemeNameDark  ThemeName = "dark"
+	ThemeNameLight ThemeName = "light"
+)
+
+// Valid indicates whether the value is a known member of the ThemeName enum.
+func (e ThemeName) Valid() bool {
+	switch e {
+	case ThemeNameAuto:
+		return true
+	case ThemeNameDark:
+		return true
+	case ThemeNameLight:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TorrentMediaType.
 const (
 	TorrentMediaTypeEpisode TorrentMediaType = "episode"
@@ -859,6 +880,12 @@ type AppLanguage struct {
 	//
 	// Example: de-DE
 	Language string `json:"language"`
+}
+
+// AppTheme defines model for AppTheme.
+type AppTheme struct {
+	// Theme `auto`: every app follows its own device.
+	Theme ThemeName `json:"theme"`
 }
 
 // CalendarItem defines model for CalendarItem.
@@ -1995,6 +2022,9 @@ type SystemInfo struct {
 	// Example: de-DE
 	AppLanguage *string `json:"app_language,omitempty"`
 
+	// AppTheme `auto`: every app follows its own device.
+	AppTheme *ThemeName `json:"app_theme,omitempty"`
+
 	// AuthRequired Example: true
 	AuthRequired bool `json:"auth_required"`
 
@@ -2018,6 +2048,9 @@ type SystemInfo struct {
 
 // SystemInfoSettingsSource Where settings come from (`file` when Elementum runs with `-configPath`).
 type SystemInfoSettingsSource string
+
+// ThemeName `auto`: every app follows its own device.
+type ThemeName string
 
 // Torrent defines model for Torrent.
 type Torrent struct {
@@ -2855,6 +2888,9 @@ type RunSettingActionJSONRequestBody = SettingAction
 // SetAppLanguageJSONRequestBody defines body for SetAppLanguage for application/json ContentType.
 type SetAppLanguageJSONRequestBody = AppLanguage
 
+// SetAppThemeJSONRequestBody defines body for SetAppTheme for application/json ContentType.
+type SetAppThemeJSONRequestBody = AppTheme
+
 // AddTorrentJSONRequestBody defines body for AddTorrent for application/json ContentType.
 type AddTorrentJSONRequestBody = TorrentNew
 
@@ -3022,6 +3058,9 @@ type ServerInterface interface {
 	// SetAppLanguage Choose the language of every app connected to this Elementum
 	// (PUT /system/language)
 	SetAppLanguage(c *gin.Context)
+	// SetAppTheme Choose the theme of every app connected to this Elementum
+	// (PUT /system/theme)
+	SetAppTheme(c *gin.Context)
 	// ListTorrents Active torrents (the same ones Kodi's torrent list shows)
 	// (GET /torrents)
 	ListTorrents(c *gin.Context)
@@ -4899,6 +4938,19 @@ func (siw *ServerInterfaceWrapper) SetAppLanguage(c *gin.Context) {
 	siw.Handler.SetAppLanguage(c)
 }
 
+// SetAppTheme operation middleware
+func (siw *ServerInterfaceWrapper) SetAppTheme(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SetAppTheme(c)
+}
+
 // ListTorrents operation middleware
 func (siw *ServerInterfaceWrapper) ListTorrents(c *gin.Context) {
 
@@ -5792,6 +5844,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 
 	router.GET(options.BaseURL+"/system/info", wrapper.GetSystemInfo)
 	router.PUT(options.BaseURL+"/system/language", wrapper.SetAppLanguage)
+	router.PUT(options.BaseURL+"/system/theme", wrapper.SetAppTheme)
 	router.GET(options.BaseURL+"/system/changelog", wrapper.GetChangelog)
 	router.GET(options.BaseURL+"/movies/lists/:list", wrapper.ListMovies)
 	router.GET(options.BaseURL+"/movies/genres", wrapper.ListMovieGenres)

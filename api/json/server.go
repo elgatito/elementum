@@ -170,14 +170,17 @@ func (Server) GetSystemInfo(c *gin.Context) {
 	if l := appLanguage(); l != "" {
 		info.AppLanguage = &l
 	}
+	if t := appTheme(); t != "" {
+		info.AppTheme = &t
+	}
 	if p := tracker.Selected(); p != nil {
 		info.Tracker = trackerInfo(p)
 	}
 	c.JSON(http.StatusOK, info)
 }
 
-// The apps' language is in the main database: clearing the cache must not reset it.
-const appBucket, appLanguageKey = "Apps", "language"
+// The apps' language and theme are in the main database: clearing the cache must not reset them.
+const appBucket, appLanguageKey, appThemeKey = "Apps", "language", "theme"
 
 // appLanguage is the language chosen for the apps, "auto" when each follows its device, "" when none was chosen yet.
 func appLanguage() (lang string) {
@@ -200,6 +203,31 @@ func (Server) SetAppLanguage(c *gin.Context) {
 		}
 	}
 	if err := database.GetStormDB().Set(appBucket, appLanguageKey, b.Language); err != nil {
+		fail(c, failed(http.StatusInternalServerError, ErrorCodeInternalError, err.Error()))
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// appTheme is the theme chosen for the apps, "" when none was chosen yet.
+func appTheme() (theme ThemeName) {
+	if err := database.GetStormDB().Get(appBucket, appThemeKey, &theme); err != nil && !errors.Is(err, storm.ErrNotFound) {
+		log.Warningf("Could not read the theme of the apps: %s", err)
+	}
+	return theme
+}
+
+// SetAppTheme keeps the theme for all connected apps.
+func (Server) SetAppTheme(c *gin.Context) {
+	b := body[AppTheme](c)
+	if b == nil {
+		return
+	}
+	if f := checkParams(nil, nil, b.Theme); f != nil {
+		fail(c, f)
+		return
+	}
+	if err := database.GetStormDB().Set(appBucket, appThemeKey, b.Theme); err != nil {
 		fail(c, failed(http.StatusInternalServerError, ErrorCodeInternalError, err.Error()))
 		return
 	}

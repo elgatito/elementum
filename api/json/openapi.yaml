@@ -67,6 +67,25 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
 
+  /system/theme:
+    put:
+      tags: [system]
+      operationId: setAppTheme
+      summary: Choose the theme of every app connected to this Elementum
+      description: |
+        Kept by Elementum. Apps read it from `app_theme` of `/system/info` when they start, and from the
+        `X-UI-Theme` header of `/ui/events` while they run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppTheme" }
+      responses:
+        "204": { description: Saved }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        default: { $ref: "#/components/responses/Error" }
+
   /system/changelog:
     get:
       tags: [system]
@@ -1484,6 +1503,7 @@ paths:
           headers:
             X-UI-Epoch: { $ref: "#/components/headers/UIEpoch" }
             X-UI-Language: { $ref: "#/components/headers/UILanguage" }
+            X-UI-Theme: { $ref: "#/components/headers/UITheme" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UIEventBatch" }
@@ -1492,6 +1512,7 @@ paths:
           headers:
             X-UI-Epoch: { $ref: "#/components/headers/UIEpoch" }
             X-UI-Language: { $ref: "#/components/headers/UILanguage" }
+            X-UI-Theme: { $ref: "#/components/headers/UITheme" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         default: { $ref: "#/components/responses/Error" }
@@ -1734,6 +1755,9 @@ components:
     UILanguage:
       description: The language chosen for the apps, as `app_language` of `/system/info`; missing until one is chosen.
       schema: { type: string }
+    UITheme:
+      description: The theme chosen for the apps, as `app_theme` of `/system/info`; missing until one is chosen.
+      schema: { $ref: "#/components/schemas/ThemeName" }
     UIEpoch:
       description: Random id of the Elementum process. When it changes Elementum restarted; drop `since` and start from 0.
       schema: { type: string }
@@ -1902,6 +1926,15 @@ components:
           type: string
           description: "`ll` or `ll-CC`, or `auto`: every app follows its own device."
           example: de-DE
+    ThemeName:
+      type: string
+      description: "`auto`: every app follows its own device."
+      enum: [auto, dark, light]
+    AppTheme:
+      type: object
+      required: [theme]
+      properties:
+        theme: { $ref: "#/components/schemas/ThemeName" }
     SystemInfo:
       type: object
       required: [version, auth_required, language, tracker, kodi_connected, settings_source]
@@ -1916,6 +1949,7 @@ components:
           type: string
           description: The language chosen for the apps (`/system/language`); missing until one is chosen.
           example: de-DE
+        app_theme: { $ref: "#/components/schemas/ThemeName" }
         kodi_connected:
           type: boolean
           description: Kodi answers. Without it provider search, dialogs and Kodi-launched playback are unavailable.

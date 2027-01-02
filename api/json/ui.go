@@ -45,6 +45,9 @@ func getUiEvents(c *gin.Context, p GetUiEventsParams, poll pollFunc) {
 	if l := appLanguage(); l != "" {
 		c.Header("X-UI-Language", l)
 	}
+	if t := appTheme(); t != "" {
+		c.Header("X-UI-Theme", string(t))
+	}
 	if len(events) == 0 {
 		c.Status(http.StatusNoContent)
 		return
