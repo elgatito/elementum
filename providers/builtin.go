@@ -57,6 +57,9 @@ func ProvidersDir() string {
 
 var importMu sync.Mutex
 
+// BurstAddon is the id of the Burst add-on in Kodi.
+const BurstAddon = "script.elementum.burst"
+
 // BurstSettingsPath is the settings file of the Burst add-on: Kodi keeps every add-on's settings next to
 // each other in addon_data. "" without a profile.
 func BurstSettingsPath() string {
@@ -64,14 +67,27 @@ func BurstSettingsPath() string {
 	if dir == "" {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(filepath.Dir(dir)), "script.elementum.burst", "settings.xml")
+	return filepath.Join(filepath.Dir(filepath.Dir(dir)), BurstAddon, "settings.xml")
 }
 
 // ImportBurstSettings takes over the settings of the Burst add-on and tells how it went.
 func ImportBurstSettings(host ui.Host) {
 	if enabled, imported := burst.ImportBurst(ProvidersDir(), BurstSettingsPath()); imported {
 		ui.ToastOn(host, ui.Localized("Burst settings imported, %d providers enabled", enabled))
+	} else {
+		ui.ToastOn(host, ui.Localized("The settings of the Burst add-on are not available"))
 	}
+}
+
+// ExportBurstSettings gives the settings of the built-in search to the Burst add-on of a Kodi and tells how it went.
+// Kodi has to write them: it keeps the settings of add-ons in memory, and would overwrite a file changed by us.
+func ExportBurstSettings(xbmcHost *xbmc.XBMCHost, host ui.Host) {
+	if err := xbmcHost.SetAddonSettings(BurstAddon, burst.BurstValues(ProvidersDir())); err != nil {
+		log.Warningf("Could not change the settings of Burst: %s", err)
+		ui.ToastOn(host, ui.Localized("The settings of the Burst add-on are not available"))
+		return
+	}
+	ui.ToastOn(host, ui.Localized("Burst settings updated"))
 }
 
 // OfferBurstImport asks, on the first run of the built-in search, whether to take over the

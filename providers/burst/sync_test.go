@@ -1,11 +1,14 @@
 package burst
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -261,6 +264,60 @@ func TestImportBurst(t *testing.T) {
 	// asked once, but it can always be made again from the settings
 	if _, again := ImportBurst(dir, burstSettings); !again {
 		t.Error("an import asked for again did not run")
+	}
+}
+
+// What is exported to Burst gives the same settings when it is imported again.
+func TestBurstValues(t *testing.T) {
+	t.Cleanup(Reload)
+	dir := filepath.Join(t.TempDir(), "providers")
+	on, off := true, false
+	want := map[string]Settings{
+		"rutracker": {Enabled: &on, Username: "me", Password: "p<&>w", Alias: "http://mirror.example", Contains: "shows", Cookies: "sid=1"},
+		"yts":       {Enabled: &off, Contains: "movies"},
+	}
+	for id, s := range want {
+		if err := SaveSettings(dir, id, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, v := range map[string]any{"max_size": 12.25, "filter_cam": true, "accept": "Remux", "cookie_sync_token": "SECRET", "cookie_sync_password": "SECRET"} {
+		if err := SaveOption(dir, id, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	values := BurstValues(dir)
+	for id, v := range map[string]string{
+		"use_rutracker": "true", "rutracker_contains": "2", "use_yts": "false", "yts_contains": "1", "use_knaben": "true", // on by default
+		"max_size": "12.25", "max_results": "10", "filter_cam": "true", "filter_3d": "false", "sort_by": "3",
+	} {
+		if values[id] != v {
+			t.Errorf("%s: %q, want %q", id, values[id], v)
+		}
+	}
+	for id, v := range values {
+		if v == "" || v == "SECRET" || strings.HasPrefix(id, "cookie_sync") || strings.Contains(v, "sid=1") {
+			t.Errorf("%s must not be exported", id)
+		}
+	}
+
+	var xmlFile bytes.Buffer
+	xmlFile.WriteString("<settings>")
+	for id, v := range values {
+		fmt.Fprintf(&xmlFile, `<setting id="%s">`, id)
+		_ = xml.EscapeText(&xmlFile, []byte(v))
+		xmlFile.WriteString("</setting>")
+	}
+	xmlFile.WriteString("</settings>")
+	burstSettings, other := filepath.Join(t.TempDir(), "settings.xml"), filepath.Join(t.TempDir(), "providers")
+	if err := os.WriteFile(burstSettings, xmlFile.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, imported := ImportBurst(other, burstSettings); !imported {
+		t.Fatal("not imported")
+	}
+	if again := BurstValues(other); !maps.Equal(again, values) {
+		t.Errorf("another result after an import: %v, want %v", again, values)
 	}
 }
 

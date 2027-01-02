@@ -82,4 +82,8 @@ var textIDs = map[string]int{
 	"Request failed: %s":                    30918,
 	"No answer in time: %s":                 30919,
 	"Maximum magnets per provider":          30928,
+	"Export settings to the Burst add-on":   30933,
+	"Replace the settings of the Burst add-on with those of the built-in search?": 30934,
+	"Burst settings updated":                             30935,
+	"The settings of the Burst add-on are not available": 30936,
 }

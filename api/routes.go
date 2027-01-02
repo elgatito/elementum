@@ -465,6 +465,8 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 		allproviders.GET("/disable", ProviderSwitchAll(false))
 		allproviders.GET("/diagnose", ProvidersDiagnose)
 		allproviders.GET("/builtin", BuiltinSettings)
+		allproviders.GET("/builtin/import", BuiltinBurst(builtinDialog.importBurst))
+		allproviders.GET("/builtin/export", BuiltinBurst(builtinDialog.exportBurst))
 	}
 
 	repo := r.Group("/repository")

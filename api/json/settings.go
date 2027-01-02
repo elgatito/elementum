@@ -64,7 +64,7 @@ func actionRoute(action string) string {
 }
 
 // kodiActions are the buttons that work on Kodi itself: its library, its provider add-ons and its log.
-var kodiActions = []string{"/library/unduplicate", "/providers/diagnose", "/cmd/paste/bundle"}
+var kodiActions = []string{"/library/unduplicate", "/providers/diagnose", "/providers/builtin/import", "/providers/builtin/export", "/cmd/paste/bundle"}
 
 // options lists the choices of an enum (indexes) or a select (the values themselves).
 func options(lang string, d config.SettingDef) []string {

@@ -65,6 +65,7 @@ func BuiltinSettings(ctx *gin.Context) {
 			ui.ToastOn(ui.For(xbmcHost), err.Error())
 		}
 	}
+	hasBurst := xbmcHost.IsAddonEnabled(providers.BurstAddon)
 	groups := []string{}
 	for _, o := range burst.Options {
 		if len(groups) == 0 || groups[len(groups)-1] != o.Group {
@@ -86,6 +87,9 @@ func BuiltinSettings(ctx *gin.Context) {
 		menu = append(menu, menuEntry{"[B]" + d.t("Cookie sync") + "[/B]", d.cookieSyncSummary(), d.cookieSync})
 		if burst.HasBurstSettings(providers.BurstSettingsPath()) {
 			menu = append(menu, menuEntry{d.t("Import settings from the Burst add-on"), "", d.importBurst})
+		}
+		if hasBurst {
+			menu = append(menu, menuEntry{d.t("Export settings to the Burst add-on"), "", d.exportBurst})
 		}
 		choice := d.pick(d.title(""), menu)
 		if choice < 0 {
@@ -243,10 +247,30 @@ func (d builtinDialog) icon(id string) string {
 
 // importBurst takes over the Burst add-on's settings, after asking.
 func (d builtinDialog) importBurst() error {
-	if yes, _ := ui.Kodi(d.h).Confirm(context.Background(), ui.Question{Title: "Elementum", Message: d.t("Import settings of the Burst add-on into the built-in search?"), Style: ui.ConfirmNonTimed}); yes {
-		providers.ImportBurstSettings(ui.Kodi(d.h))
+	host := ui.For(d.h)
+	if yes, _ := host.Confirm(context.Background(), ui.Question{Title: "Elementum", Message: ui.Localized("Import settings of the Burst add-on into the built-in search?"), Style: ui.ConfirmNonTimed}); yes {
+		providers.ImportBurstSettings(host)
 	}
 	return nil
+}
+
+// exportBurst gives the settings to the Burst add-on, after asking.
+func (d builtinDialog) exportBurst() error {
+	host := ui.For(d.h)
+	if yes, _ := host.Confirm(context.Background(), ui.Question{Title: "Elementum", Message: ui.Localized("Replace the settings of the Burst add-on with those of the built-in search?"), Style: ui.ConfirmNonTimed}); yes {
+		providers.ExportBurstSettings(d.h, host)
+	}
+	return nil
+}
+
+// BuiltinBurst runs importBurst or exportBurst for a button of the add-on's settings.
+func BuiltinBurst(run func(builtinDialog) error) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		if xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx); xbmcHost != nil && providers.ProvidersDir() != "" {
+			_ = run(builtinDialog{h: xbmcHost}) // they tell themselves what went wrong
+		}
+		ctx.String(200, "")
+	}
 }
 
 // selectGist lists the gists with the cookies file and makes the cookie sync use the chosen one.

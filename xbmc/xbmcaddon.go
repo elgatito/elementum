@@ -86,6 +86,12 @@ func (h *XBMCHost) SetSettings(values map[string]string) error {
 	return h.executeJSONRPCEx("SetSettings", &ok, Args{values})
 }
 
+// SetAddonSettings changes settings of another add-on, those it has. It fails if the add-on is missing or disabled.
+func (h *XBMCHost) SetAddonSettings(addonID string, values map[string]string) error {
+	var ok bool
+	return h.executeJSONRPCEx("SetAddonSettings", &ok, Args{addonID, values})
+}
+
 // GetCurrentView ...
 func (h *XBMCHost) GetCurrentView() (viewMode string) {
 	h.executeJSONRPCEx("GetCurrentView", &viewMode, nil)
