@@ -127,6 +127,9 @@ func (r *Request) CacheRead() error {
 	}
 
 	if r.CacheForceExpire {
+		// The caller knows that the entry is outdated, but does not tell again: nobody may get it while the new one
+		// is on its way, or after that failed
+		cache.NewDBStore().Delete(r.CacheKey)
 		return errors.New("cache read forced")
 	}
 
@@ -238,10 +241,6 @@ func (r *Request) Do() (err error) {
 				}
 			}()
 		} else {
-			if err != nil && r.Cache && r.CacheForceExpire && r.CacheKey != "" {
-				// The caller knows that the entry is outdated, but does not tell again
-				cache.NewDBStore().Delete(r.CacheKey)
-			}
 			r.Error(err)
 			r.Unlock()
 			r.LogStatus()
@@ -259,7 +258,7 @@ func (r *Request) Do() (err error) {
 	}
 
 	// Not under the lock: the background refresh of this entry holds it while it waits for the network.
-	if r.Cache && r.AllowStale {
+	if r.Cache && r.AllowStale && !r.CacheForceExpire {
 		if ok, err := r.cached(); ok {
 			return err
 		}

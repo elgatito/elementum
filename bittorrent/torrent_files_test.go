@@ -172,3 +172,17 @@ func TestDownloadingFiles(t *testing.T) {
 		t.Fatal("switched off file is still chosen")
 	}
 }
+
+// A list of torrents has all that are open, as libtorrent sees them now.
+func TestFreshTorrents(t *testing.T) {
+	tor := newTestTorrent(t)
+	tor.Service.q.Add(tor)
+	tor.status.Store(&TorrentStatus{})
+	if got := tor.Service.FreshTorrents(); len(got) != 1 || got[0].Name() != "show" {
+		t.Errorf("open: %v", got)
+	}
+	tor.Closer.Set()
+	if got := tor.Service.FreshTorrents(); len(got) != 0 {
+		t.Errorf("closed: %v", got)
+	}
+}

@@ -72,6 +72,9 @@ func (s *ActivityState) Changed(b Bucket) bool {
 	return s.Current.Buckets[b].After(s.Previous.Buckets[b])
 }
 
+// ProgressView is the source of everything that reads the progress of shows: what one has read again is new for the others.
+const ProgressView = "view.progress"
+
 // Changed reports whether one of the buckets of p moved since source asked before. Unknown state counts as changed.
 func Changed(p Provider, source string, buckets ...Bucket) bool {
 	activities, err := GetActivities(p, source)

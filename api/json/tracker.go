@@ -329,7 +329,7 @@ func (Server) ListTrackerProgress(c *gin.Context, params ListTrackerProgressPara
 		return
 	}
 	// as the Kodi progress view does
-	items, err := pr.Progress(tracker.Changed(p, "view.progress", tracker.EpisodesWatched))
+	items, err := pr.Progress(tracker.Changed(p, tracker.ProgressView, tracker.EpisodesWatched))
 	if err != nil {
 		fail(c, trackerFailure(p, err))
 		return

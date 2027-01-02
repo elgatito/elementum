@@ -11,7 +11,8 @@ const (
 	CacheExpireExtra  = 7 * 24 * time.Hour
 
 	// CacheStaleKeep is how long after its expiry an entry is kept, for lists that show it while it is refreshed.
-	CacheStaleKeep = 3 * 24 * time.Hour
+	// A week, for lists that are opened once a week.
+	CacheStaleKeep = 7 * 24 * time.Hour
 
 	TMDBKey          = "com.tmdb."
 	TVDBKey          = "com.tvdb."

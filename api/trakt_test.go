@@ -229,10 +229,11 @@ func TestTraktMoviePages(t *testing.T) {
 			})
 		}
 	})
-	all, next := []string{"M1", "M2", "M3", "M4", "M5"}, "LOCALIZE[30415];;"
+	next := "LOCALIZE[30415];;"
 	for path, want := range map[string][]string{
-		"/movies/trakt/watchlist":          all, // has no pages
-		"/movies/tracker/watchlist":        all,
+		"/movies/trakt/watchlist":          {"M1", "M2", "M3", next + "2"},
+		"/movies/trakt/watchlist?page=2":   {"M4", "M5"},
+		"/movies/tracker/watchlist":        {"M1", "M2", "M3", next + "2"},
 		"/movies/trakt/history":            {"M1", "M2", "M3", next + "2"},
 		"/movies/trakt/history?page=2":     {"M4", "M5"},
 		"/movies/trakt/history?page=9":     nil,
@@ -411,5 +412,40 @@ func TestProgress(t *testing.T) {
 	config.Get().TraktProgressSort = trakt.ProgressSortWatched
 	if got := open("/shows/trakt/progress")[0].menuPaths(); !slices.Equal(got, want) {
 		t.Errorf("menu:\n%v, want\n%v", got, want)
+	}
+}
+
+// fakeTracker has a watchlist of five movies.
+type fakeTracker struct{ tracker.Provider }
+
+func (fakeTracker) ID() string                                   { return "fake" }
+func (fakeTracker) Name() string                                 { return "Fake" }
+func (fakeTracker) Authorized() bool                             { return true }
+func (fakeTracker) LastActivities() (*tracker.Activities, error) { return tracker.NewActivities(), nil }
+func (fakeTracker) Watchlist(tracker.MediaType, bool) (items []*tracker.Item, err error) {
+	for i := range 5 {
+		items = append(items, &tracker.Item{Title: fmt.Sprintf("M%d", i+1), IDs: tracker.IDs{TMDB: 900 + i}})
+	}
+	return items, nil
+}
+
+// The watchlist of any tracker has pages.
+func TestTrackerPages(t *testing.T) {
+	open := stubKodi(t, http.NotFound)
+	tracker.Register(fakeTracker{})
+	config.Get().TrackerProvider = "fake"
+	for path, want := range map[string][]string{
+		"/movies/tracker/watchlist":        {"M1", "M2", "M3", "/movies/tracker/watchlist?page=2"},
+		"/movies/tracker/watchlist?page=2": {"M4", "M5"},
+		"/shows/tracker/watchlist":         {"M1", "M2", "M3", "/shows/tracker/watchlist?page=2"},
+	} {
+		items := open(path)
+		got := labels(items)
+		if n := len(got) - 1; n >= 0 && strings.Contains(items[n].Path, "?page=") {
+			got[n] = strings.TrimPrefix(items[n].Path, "plugin://test")
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", path, got, want)
+		}
 	}
 }

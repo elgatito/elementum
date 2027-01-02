@@ -328,8 +328,13 @@ func (d *StormDatabase) UpdateBTItem(infoHash string, mediaID int, mediaType str
 	}
 
 	var saved BTItem
-	if db.One("InfoHash", infoHash, &saved) == nil && reflect.DeepEqual(saved, item) {
-		return nil
+	if db.One("InfoHash", infoHash, &saved) == nil {
+		if saved.Type == item.Type && saved.ID == item.ID && saved.ShowID == item.ShowID && saved.Season == item.Season && saved.Episode == item.Episode {
+			item.Title = saved.Title
+		}
+		if reflect.DeepEqual(saved, item) {
+			return nil
+		}
 	}
 	err := db.Save(&item)
 	if err != nil {
@@ -357,6 +362,16 @@ func (d *StormDatabase) UpdateBTItemFiles(infoHash string, files []string) error
 
 	item.Files = files
 	return db.Save(&item)
+}
+
+// UpdateBTItemTitle ...
+func (d *StormDatabase) UpdateBTItemTitle(infoHash, title string) error {
+	db := d.get()
+	if db == nil {
+		return errors.New("Database not initialized")
+	}
+
+	return db.UpdateField(&BTItem{InfoHash: infoHash}, "Title", title)
 }
 
 // DeleteBTItem ...

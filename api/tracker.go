@@ -57,12 +57,21 @@ func trackerListView(kind tracker.ListKind, t tracker.MediaType, bucket tracker.
 			notifyTrackerError(xbmcHost, p, err)
 		}
 
-		page, _ := strconv.Atoi(ctx.DefaultQuery("page", "0"))
 		if t == tracker.MovieType {
-			renderTraktMovies(ctx, trakt.MoviesOf(items), -1, page)
+			renderPaged(ctx, trakt.MoviesOf(items), renderTraktMovies)
 		} else {
-			renderTraktShows(ctx, trakt.ShowsOf(items), -1, page)
+			renderPaged(ctx, trakt.ShowsOf(items), renderTraktShows)
 		}
+	}
+}
+
+// renderPaged shows the page of a whole list that Kodi asks for.
+func renderPaged[T any](ctx *gin.Context, entries []*T, render traktRender[T]) {
+	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "1"))
+	render(ctx, entries, -1, page)
+	if _, hasNext := pageOf(entries, -1, page); hasNext {
+		next, _ := pageOf(entries, -1, page+1)
+		loadNextPage(func() []*T { return next })
 	}
 }
 
@@ -119,7 +128,7 @@ func trackerProgressView(ctx *gin.Context) {
 		return
 	}
 
-	items, err := pr.Progress(tracker.Changed(p, "view.progress", tracker.EpisodesWatched))
+	items, err := pr.Progress(tracker.Changed(p, tracker.ProgressView, tracker.EpisodesWatched))
 	if err != nil {
 		notifyTrackerError(xbmcHost, p, err)
 	}

@@ -88,10 +88,11 @@ func pageOf[T any](entries []*T, total, page int) ([]*T, bool) {
 		return entries, false
 	}
 	perPage := config.Get().ResultsPerPage
-	if total == -1 {
+	isWhole := total == -1
+	if isWhole {
 		total = len(entries)
 	}
-	if len(entries) > perPage {
+	if isWhole || len(entries) > perPage {
 		start := min((page-1)*perPage, len(entries))
 		entries = entries[start:min(start+perPage, len(entries))]
 	}

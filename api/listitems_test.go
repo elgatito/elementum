@@ -29,6 +29,7 @@ func TestPageOf(t *testing.T) {
 		{all, -1, 1, all[:2], true},
 		{all, -1, 2, all[2:], false},
 		{all, -1, 9, nil, false},       // past the end
+		{all[:2], -1, 2, nil, false},   // what was on the second page is gone
 		{all[:2], 3, 1, all[:2], true}, // Trakt sent only the page
 	} {
 		if got, next := pageOf(c.entries, c.total, c.page); !slices.Equal(got, c.want) || next != c.next {

@@ -17,6 +17,7 @@ import (
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/trakt"
 	"github.com/elgatito/elementum/ui"
+	"github.com/elgatito/elementum/util"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -196,8 +197,31 @@ func refreshTracker(force bool) error {
 	} else {
 		syncLists(failedLists, true)
 	}
+	if isFirstRun || activities.Changed(tracker.EpisodesWatched) {
+		go loadProgress(p)
+	}
 
 	return nil
+}
+
+// loadProgress gets what the progress of shows is made of, for it to open at once. One after another: the user can be
+// waiting for something else.
+func loadProgress(p tracker.Provider) {
+	defer util.LogPanic("Could not load the progress of shows")
+
+	pr, ok := p.(tracker.ProgressReader)
+	if !ok || config.Get().ForceUseTrakt {
+		return
+	}
+	episodes, err := pr.Progress(tracker.Changed(p, tracker.ProgressView, tracker.EpisodesWatched))
+	if err != nil {
+		log.Warningf("Could not load the progress of shows from %s: %s", p.Name(), err)
+	}
+	for _, e := range episodes {
+		if e.IDs.TMDB != 0 {
+			tmdb.ListedEpisodeWithShow(e.IDs.TMDB, e.Season, e.Episode, config.Get().Language)
+		}
+	}
 }
 
 // RefreshTrackerWatched ...

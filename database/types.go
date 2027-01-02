@@ -53,6 +53,7 @@ type BTItem struct {
 	Season   int      `json:"season"`
 	Episode  int      `json:"episode"`
 	Query    string   `json:"query"`
+	Title    string   `json:"title"` // the original one of the movie or episode, empty until it was needed
 }
 
 // LibraryItem ...

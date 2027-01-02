@@ -169,30 +169,14 @@ func ListTorrents(s *bittorrent.Service) gin.HandlerFunc {
 
 		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 
-		torrents := s.GetTorrents()
-		items := make(xbmc.ListItems, 0, len(torrents))
-		if len(torrents) == 0 {
-			ctx.JSON(200, xbmc.NewViewFor(ctx, "", items))
-			return
-		}
+		language := ui.LanguageOf(xbmcHost)
 
-		// Each Translate is a JSON-RPC round trip to Kodi, so do it once per status, not per torrent
-		translated := map[int]string{}
-
-		for _, t := range torrents {
-			if t == nil || t.Closer.IsSet() || s.Closer.IsSet() {
-				continue
-			}
-
-			t.FreshStatus()
+		// At the same time: the address to play a torrent has the name of its movie or show, which may have to come from TMDB
+		items := listItems(s.FreshTorrents(), func(t *bittorrent.Torrent) *xbmc.ListItem {
 			torrentName := t.Name()
 			progress := t.GetProgress()
 			statusCode := t.GetSmartState()
-			status, ok := translated[statusCode]
-			if !ok {
-				status = ui.Translate(ui.LanguageOf(xbmcHost), bittorrent.StatusStrings[statusCode])
-				translated[statusCode] = status
-			}
+			status := ui.Translate(language, bittorrent.StatusStrings[statusCode])
 
 			torrentAction := runPlugin("30231", "/torrents/pause/%s", t.InfoHash())
 			sessionAction := runPlugin("30233", "/torrents/pause")
@@ -222,7 +206,7 @@ func ListTorrents(s *bittorrent.Service) gin.HandlerFunc {
 
 			playURL := t.GetPlayURL("")
 
-			item := xbmc.ListItem{
+			item := &xbmc.ListItem{
 				Label: fmt.Sprintf("%.2f%% - %s - %s", progress, util.ApplyColor(status, color), torrentName),
 				Path:  playURL,
 				Info: &xbmc.ListItemInfo{
@@ -254,8 +238,8 @@ func ListTorrents(s *bittorrent.Service) gin.HandlerFunc {
 			item.ContextMenu = append(item.ContextMenu, runPlugin("30232", "/torrents/delete/%s?confirmation=true", t.InfoHash()))
 
 			item.IsPlayable = true
-			items = append(items, &item)
-		}
+			return item
+		})
 
 		ctx.JSON(200, xbmc.NewViewFor(ctx, "", items))
 	}
@@ -272,22 +256,18 @@ func ListTorrentsWeb(s *bittorrent.Service) gin.HandlerFunc {
 
 		xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
 
-		torrents := s.GetTorrents()
+		language := ui.LanguageOf(xbmcHost)
+		torrents := s.FreshTorrents()
 		items := make([]*TorrentsWeb, 0, len(torrents))
-		if len(torrents) == 0 {
-			ctx.JSON(200, items)
-			return
-		}
 
 		seedTimeLimit := config.Get().SeedTimeLimit
-		translated := map[int]string{}
 
 		for _, t := range torrents {
-			if !t.HasMetadata() || t.Closer.IsSet() || s.Closer.IsSet() {
+			if !t.HasMetadata() {
 				continue
 			}
 
-			torrentStatus := t.FreshStatus()
+			torrentStatus := t.GetStatus()
 
 			torrentName := torrentStatus.Name
 			addedTime := t.GetAddedTime().Unix()
@@ -298,12 +278,7 @@ func ListTorrentsWeb(s *bittorrent.Service) gin.HandlerFunc {
 			statusCode := t.GetSmartState()
 			status := bittorrent.StatusStrings[statusCode]
 			if !config.Get().ServerMode {
-				if tr, ok := translated[statusCode]; ok {
-					status = tr
-				} else {
-					status = ui.Translate(ui.LanguageOf(xbmcHost), status)
-					translated[statusCode] = status
-				}
+				status = ui.Translate(language, status)
 			}
 
 			ratio := float64(0)

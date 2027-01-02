@@ -123,8 +123,8 @@ func traktSynced[T any](fetch func(refresh bool) ([]*T, error), source string, b
 	return func() ([]*T, error) { return fetch(tracker.Changed(trakt.NewProvider(), source, bucket)) }
 }
 
-// traktHistory pages a list Trakt returns whole.
-func traktHistory[T any](fetch func() ([]*T, error), render traktRender[T]) gin.HandlerFunc {
+// traktPagedView pages a list Trakt returns whole.
+func traktPagedView[T any](fetch func() ([]*T, error), render traktRender[T]) gin.HandlerFunc {
 	return traktView(func(*gin.Context, int) ([]*T, int, error) {
 		entries, err := fetch()
 		return entries, -1, err
@@ -158,11 +158,11 @@ func traktCalendar[T any](fetch func(path string, page int) ([]*T, int, error), 
 
 // The lists that are both under /trakt and, while Trakt is the tracker, under /tracker.
 var (
-	traktMoviesWatchlist  = traktWholeView(traktSynced(trakt.WatchlistMovies, "WatchlistMovies", tracker.MoviesWatchlisted), renderTraktMovies)
-	traktMoviesCollection = traktWholeView(traktSynced(trakt.CollectionMovies, "CollectionMovies", tracker.MoviesCollected), renderTraktMovies)
-	traktShowsWatchlist   = traktWholeView(traktSynced(trakt.WatchlistShows, "WatchlistShows", tracker.ShowsWatchlisted), renderTraktShows)
-	traktShowsCollection  = traktWholeView(traktSynced(trakt.CollectionShows, "CollectionShows", tracker.EpisodesCollected), renderTraktShows)
-	traktShowsProgress    = traktWholeView(traktSynced(trakt.WatchedShowsProgress, "WatchedShowsProgress", tracker.EpisodesWatched), renderProgressShows)
+	traktMoviesWatchlist  = traktPagedView(traktSynced(trakt.WatchlistMovies, "WatchlistMovies", tracker.MoviesWatchlisted), renderTraktMovies)
+	traktMoviesCollection = traktPagedView(traktSynced(trakt.CollectionMovies, "CollectionMovies", tracker.MoviesCollected), renderTraktMovies)
+	traktShowsWatchlist   = traktPagedView(traktSynced(trakt.WatchlistShows, "WatchlistShows", tracker.ShowsWatchlisted), renderTraktShows)
+	traktShowsCollection  = traktPagedView(traktSynced(trakt.CollectionShows, "CollectionShows", tracker.EpisodesCollected), renderTraktShows)
+	traktShowsProgress    = traktWholeView(traktSynced(trakt.WatchedShowsProgress, tracker.ProgressView, tracker.EpisodesWatched), renderProgressShows)
 )
 
 func renderTrakt[T any](ctx *gin.Context, view string, entries []*T, total, page int, toItem func(*T) *xbmc.ListItem) {

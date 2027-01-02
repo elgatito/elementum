@@ -151,6 +151,33 @@ func TestFailedForcedRequest(t *testing.T) {
 	}
 }
 
+// While a changed list is read again, somebody else who opens it waits for the new one.
+func TestForcedRequestHidesOldEntry(t *testing.T) {
+	s := newServer(t)
+	get := func(force bool) int {
+		var p page
+		(&reqapi.Request{API: s.api, URL: "hidden", Result: &p, Cache: true, CacheExpire: time.Hour, AllowStale: true, CacheForceExpire: force}).Do()
+		return p.Version
+	}
+	get(false)
+	forced, other := make(chan int), make(chan int)
+	go func() { forced <- get(true) }()
+	for s.hits.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	go func() { other <- get(false) }()
+	select {
+	case v := <-other:
+		close(s.hold)
+		t.Fatalf("got version %d while the new one was on its way", v)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(s.hold)
+	if a, b := <-forced, <-other; a != 2 || b != 2 {
+		t.Errorf("got versions %d and %d", a, b)
+	}
+}
+
 func TestStaleNotFoundIsNotKept(t *testing.T) {
 	s := newServer(t)
 	close(s.hold)

@@ -284,7 +284,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 			traktGroup.GET("/collected", traktChart(trakt.TopMovies, "collected", renderTraktMovies))
 			traktGroup.GET("/anticipated", traktChart(trakt.TopMovies, "anticipated", renderTraktMovies))
 			traktGroup.GET("/boxoffice", traktTopOf(trakt.TopMovies, "boxoffice", 1, renderTraktMovies))
-			traktGroup.GET("/history", traktHistory(traktSynced(trakt.HistoryMovies, "HistoryMovies", tracker.MoviesWatched), renderTraktMovies))
+			traktGroup.GET("/history", traktPagedView(traktSynced(trakt.HistoryMovies, "HistoryMovies", tracker.MoviesWatched), renderTraktMovies))
 
 			lists := traktGroup.Group("/lists")
 			{
@@ -367,7 +367,7 @@ func Routes(s *bittorrent.Service, shutdown func(code int), logs ...io.Writer) *
 			traktGroup.GET("/collected", traktChart(trakt.TopShows, "collected", renderTraktShows))
 			traktGroup.GET("/anticipated", traktChart(trakt.TopShows, "anticipated", renderTraktShows))
 			traktGroup.GET("/progress", traktShowsProgress)
-			traktGroup.GET("/history", traktHistory(traktSynced(trakt.HistoryShows, "HistoryShows", tracker.EpisodesWatched), renderTraktShows))
+			traktGroup.GET("/history", traktPagedView(traktSynced(trakt.HistoryShows, "HistoryShows", tracker.EpisodesWatched), renderTraktShows))
 
 			lists := traktGroup.Group("/lists")
 			{

@@ -29,6 +29,7 @@ import (
 	natpmp "github.com/jackpal/go-nat-pmp"
 	"github.com/shirou/gopsutil/v4/mem"
 	"github.com/zeebo/bencode"
+	"golang.org/x/sync/errgroup"
 
 	lt "github.com/ElementumOrg/libtorrent-go"
 
@@ -1773,6 +1774,22 @@ func (s *Service) HasTorrentByFakeID(id string) *Torrent {
 // GetTorrents return all active torrents
 func (s *Service) GetTorrents() []*Torrent {
 	return s.q.All()
+}
+
+// FreshTorrents returns the torrents with a status that is good enough to show. Each request for one waits for libtorrent's
+// thread and takes a thread of the system meanwhile, so only some are made at once.
+func (s *Service) FreshTorrents() []*Torrent {
+	torrents := slices.DeleteFunc(s.GetTorrents(), func(t *Torrent) bool { return t == nil || t.Closer.IsSet() || s.Closer.IsSet() })
+	var g errgroup.Group
+	g.SetLimit(8)
+	for _, t := range torrents {
+		g.Go(func() error {
+			t.FreshStatus()
+			return nil
+		})
+	}
+	g.Wait()
+	return torrents
 }
 
 // TorrentsLoaded reports whether the saved torrents are in the session, which takes a while after the start.

@@ -2182,26 +2182,32 @@ type playTitle struct {
 	title string
 }
 
-// getPlayTitle returns movie/episode name for the play URL, fetching TMDB only once per DBItem,
-// so listing many torrents does not reload (or refetch, once cache expired) whole movies/shows.
+// getPlayTitle returns movie/episode name for the play URL. It is saved with the torrent: a list of torrents must not wait
+// for TMDB, each torrent takes a request.
 func (t *Torrent) getPlayTitle() string {
 	item := t.DBItem
+	if item.Title != "" {
+		return item.Title
+	}
 	if pt := t.playTitle.Load(); pt != nil && pt.item == item {
 		return pt.title
 	}
 
 	title := ""
 	if item.Type == movieType {
-		if movie := tmdb.GetMovie(item.ID, config.Get().Language); movie != nil {
+		if movie := tmdb.ListedMovie(item.ID, config.Get().Language); movie != nil {
 			title = fmt.Sprintf("%s (%d)", movie.OriginalTitle, movie.Year())
 		}
-	} else if show := tmdb.GetShow(item.ShowID, config.Get().Language); show != nil {
+	} else if show := tmdb.ListedShow(item.ShowID, config.Get().Language); show != nil {
 		title = fmt.Sprintf("%s S%02dE%02d", show.OriginalName, item.Season, item.Episode)
 	}
 
 	// Failed lookups are not remembered, so they are retried next time
 	if title != "" {
 		t.playTitle.Store(&playTitle{item: item, title: title})
+		if err := database.GetStorm().UpdateBTItemTitle(t.infoHash, title); err != nil {
+			log.Warningf("Could not save the title of torrent %s: %s", t.infoHash, err)
+		}
 	}
 	return title
 }
