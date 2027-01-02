@@ -44,6 +44,9 @@ func TestToTorrentRatios(t *testing.T) {
 	if n := toTorrent(torrentInfo{}); n.Ratio != 0 || n.TimeRatio != 0 { // no division by zero
 		t.Fatalf("%+v", n)
 	}
+	if n := toTorrent(torrentInfo{stats: torrentStats{activeSeconds: 25, finishedSeconds: 23}}); n.TimeRatio != 0 { // the files were there
+		t.Fatalf("%+v", n)
+	}
 }
 
 func TestTorrentStatesMatchStatusConstants(t *testing.T) {

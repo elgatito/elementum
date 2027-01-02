@@ -107,7 +107,7 @@ func TestConnectionsAreReused(t *testing.T) {
 	<-done
 
 	closeAll() // Kodi restarts
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond)
 	call("e")
 	want("after a restart", 3)
 

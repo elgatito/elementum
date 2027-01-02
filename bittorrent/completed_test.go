@@ -81,8 +81,9 @@ func TestSeedLimitReached(t *testing.T) {
 		{cfg: config.Configuration{SeedTimeLimit: 60}, tor: disk, ts: TorrentStatus{SeedingTime: 59}},
 		{cfg: config.Configuration{SeedTimeLimit: 60, SeedForever: true}, tor: disk, ts: TorrentStatus{SeedingTime: 60}},
 		{cfg: config.Configuration{SeedTimeLimit: 60}, tor: &Torrent{DownloadStorage: config.StorageMemory}, ts: TorrentStatus{SeedingTime: 60}},
-		{cfg: config.Configuration{SeedTimeRatioLimit: 100}, tor: disk, ts: TorrentStatus{SeedingTime: 50, ActiveTime: 100}, want: "Seeding time ratio reached"},
-		{cfg: config.Configuration{SeedTimeRatioLimit: 100}, tor: disk, ts: TorrentStatus{SeedingTime: 40, ActiveTime: 100}},
+		{cfg: config.Configuration{SeedTimeRatioLimit: 100}, tor: disk, ts: TorrentStatus{SeedingTime: 50, ActiveTime: 100, AllTimeDownload: 1}, want: "Seeding time ratio reached"},
+		{cfg: config.Configuration{SeedTimeRatioLimit: 100}, tor: disk, ts: TorrentStatus{SeedingTime: 40, ActiveTime: 100, AllTimeDownload: 1}},
+		{cfg: config.Configuration{SeedTimeRatioLimit: 100}, tor: disk, ts: TorrentStatus{SeedingTime: 50, ActiveTime: 52}}, // files that were there
 		{cfg: config.Configuration{ShareRatioLimit: 200}, tor: disk, ts: TorrentStatus{AllTimeDownload: 10, AllTimeUpload: 20}, want: "Share ratio reached"},
 		{cfg: config.Configuration{ShareRatioLimit: 200}, tor: disk, ts: TorrentStatus{AllTimeDownload: 10, AllTimeUpload: 19}},
 	}

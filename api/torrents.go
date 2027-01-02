@@ -291,7 +291,7 @@ func ListTorrentsWeb(s *bittorrent.Service) gin.HandlerFunc {
 			timeRatio := float64(0)
 			finishedTime := float64(torrentStatus.FinishedTime)
 			downloadTime := float64(torrentStatus.ActiveTime) - finishedTime
-			if downloadTime > 1 {
+			if allTimeDownload > 0 && downloadTime > 1 { // as seedLimitReached
 				timeRatio = finishedTime / downloadTime
 			}
 			seedingTime := time.Duration(torrentStatus.SeedingTime) * time.Second

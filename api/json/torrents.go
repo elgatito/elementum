@@ -65,9 +65,9 @@ func toTorrent(i torrentInfo) Torrent {
 	t.DownloadedBytes, t.UploadedBytes, t.SeedsTotal, t.PeersTotal, t.SeedingTimeS = s.downloaded, s.uploaded, s.seedsTotal, s.peersTotal, s.seedingSeconds
 	if s.downloaded > 0 {
 		t.Ratio = float64(s.uploaded) / float64(s.downloaded)
-	}
-	if active := s.activeSeconds - s.finishedSeconds; active > 1 {
-		t.TimeRatio = float64(s.finishedSeconds) / float64(active)
+		if active := s.activeSeconds - s.finishedSeconds; active > 1 {
+			t.TimeRatio = float64(s.finishedSeconds) / float64(active)
+		}
 	}
 	if t.Progress == 1 && t.SeedingTimeS == 0 {
 		t.SeedingTimeS = s.finishedSeconds

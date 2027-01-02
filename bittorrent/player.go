@@ -472,11 +472,11 @@ func (btp *Player) processMetadata() error {
 	// Before the resume question: Close deletes the data of a torrent without chosen files, without asking.
 	files := []string{}
 	if btp.chosenFile != nil {
-		btp.t.DownloadFileWithPriority(btp.chosenFile, 2)
+		btp.t.DownloadFileWithPriority(btp.chosenFile, 4)
 		files = append(files, btp.chosenFile.Path)
 	}
 	if btp.subtitlesFile != nil {
-		btp.t.DownloadFileWithPriority(btp.subtitlesFile, 2)
+		btp.t.DownloadFileWithPriority(btp.subtitlesFile, 4)
 		files = append(files, btp.subtitlesFile.Path)
 	}
 
@@ -544,13 +544,7 @@ func (btp *Player) processMetadata() error {
 		return nil
 	}
 
-	// For non-memory storage prioritize current files
 	if !btp.t.IsMemoryStorage() {
-		for _, f := range []*File{btp.chosenFile, btp.subtitlesFile} {
-			if f != nil {
-				btp.t.prioritizeFile(f, 4)
-			}
-		}
 		btp.t.SaveDBFiles()
 	}
 
@@ -848,6 +842,9 @@ func (btp *Player) updateBufferDialog() (bool, error) {
 				btp.s.RestoreLimits()
 				btp.bufferEvents.Broadcast(nil)
 				return false, fmt.Errorf("File already exists")
+			}
+			if err := btp.t.flushFiles(); err != nil { // the last blocks may be in libtorrent's cache only
+				log.Warningf("Could not write %s completely before it is unpacked: %s", archivePath, err)
 			}
 			os.MkdirAll(destPath, 0755)
 

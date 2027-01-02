@@ -53,6 +53,8 @@ type TorrentFSEntry struct {
 
 	isActive atomic.Bool
 	isHead   bool
+
+	written int // the number after the last piece that isReady found on the disk
 }
 
 // PieceRange ...
@@ -324,8 +326,25 @@ func (tf *TorrentFSEntry) Seek(offset int64, whence int) (int64, error) {
 	return ret, err
 }
 
+// isReady reports whether the piece can be read. libtorrent has a piece as soon as its hash is right, while the last blocks
+// are still on their way to the disk: a slow one has zeros in their place until then.
+func (tf *TorrentFSEntry) isReady(piece int) bool {
+	if !tf.t.hasPiece(piece) {
+		return false
+	}
+	if tf.storageType != config.StorageMemory && tf.written != piece+1 {
+		isWritten := false
+		tf.t.withHandle(func(th lt.TorrentHandle) { isWritten = th.HavePiece(piece) })
+		if !isWritten {
+			return false
+		}
+		tf.written = piece + 1
+	}
+	return true
+}
+
 func (tf *TorrentFSEntry) waitForPiece(piece int) error {
-	if tf.t.hasPiece(piece) {
+	if tf.isReady(piece) {
 		return nil
 	}
 
@@ -346,7 +365,7 @@ func (tf *TorrentFSEntry) waitForPiece(piece int) error {
 
 	removed := tf.removed.C()
 
-	for !tf.t.hasPiece(piece) {
+	for !tf.isReady(piece) {
 		select {
 		case <-removed:
 			log.Warningf("Unable to wait for piece %d as file was closed", piece)

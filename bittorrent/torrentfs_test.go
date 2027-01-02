@@ -14,6 +14,8 @@ import (
 
 	"github.com/RoaringBitmap/roaring/v2"
 	"github.com/anacrolix/sync"
+
+	"github.com/elgatito/elementum/config"
 )
 
 // A client that closes the connection stops the wait for a piece that does not come.
@@ -34,6 +36,20 @@ func TestWaitForPieceStopsWhenClientLeaves(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("still waiting after the client left")
+	}
+}
+
+// A piece whose hash is right is not read before it is written: a slow disk has zeros in its place.
+func TestWaitForPieceIsWritten(t *testing.T) {
+	tor := newTestTorrent(t) // it has no data
+	tor.status.Store(&TorrentStatus{State: StatusDownloading, Pieces: Bitfield{0xff}, UpdatedAt: time.Now().Add(time.Hour)})
+	for storage, want := range map[int]error{config.StorageFile: context.DeadlineExceeded, config.StorageMemory: nil} {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		tf := &TorrentFSEntry{t: tor, f: tor.files[0], tfs: &TorrentFS{ctx: ctx}, storageType: storage}
+		if err := tf.waitForPiece(0); !errors.Is(err, want) {
+			t.Errorf("storage %d: err=%v, want %v", storage, err, want)
+		}
 	}
 }
 

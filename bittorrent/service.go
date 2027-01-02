@@ -1527,7 +1527,8 @@ func (s *Service) seedLimitReached(t *Torrent, ts *TorrentStatus, progress int) 
 	if s.config.SeedTimeLimit > 0 && seedingTime >= s.config.SeedTimeLimit {
 		return "Seeding time limit reached"
 	}
-	if s.config.SeedTimeRatioLimit > 0 {
+	// When nothing was downloaded the files were there already, and only their check took time
+	if s.config.SeedTimeRatioLimit > 0 && ts.AllTimeDownload > 0 {
 		timeRatio := 0
 		if downloadTime := ts.ActiveTime - seedingTime; downloadTime > 1 {
 			timeRatio = seedingTime * 100 / downloadTime

@@ -9,6 +9,7 @@ import (
 
 	"github.com/anacrolix/sync"
 
+	"github.com/elgatito/elementum/broadcast"
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/ui"
 )
@@ -94,7 +95,7 @@ func TestCancelledUnpackingLeavesNoFile(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	tor := &Torrent{BufferProgress: 100, muBuffer: &sync.RWMutex{}}
+	tor := &Torrent{BufferProgress: 100, muBuffer: &sync.RWMutex{}, muHandle: &sync.RWMutex{}, Service: &Service{alertsBroadcaster: broadcast.New[*Alert]()}}
 	tor.status.Store(&TorrentStatus{SavePath: dir})
 	tor.IsRarArchive.Store(true)
 	tor.IsBufferingFinished.Set()
