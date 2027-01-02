@@ -222,7 +222,10 @@ func PaginatedRequest[T any](endPoint string, params napping.Params, refresh boo
 	paramsEncoded, _ := url.QueryUnescape(params.AsUrlValues().Encode())
 	cacheKey := fmt.Sprintf(cache.TraktPaginatedRequestKey, endPoint, paramsEncoded)
 
-	if !refresh {
+	if refresh {
+		// Callers ask for it once per change: nobody may get the old list while the new one is on its way, or after that failed
+		cacheStore.Delete(cacheKey)
+	} else {
 		var ret []*T
 		if err := cacheStore.Get(cacheKey, &ret); err == nil {
 			return ret, nil

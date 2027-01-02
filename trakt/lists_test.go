@@ -17,7 +17,8 @@ func titles(movies []*Movie) (ret []string) {
 	return
 }
 
-// All pages are read with the page size Trakt allows, sorted by date and kept until a refresh. A failed page keeps the list as it was.
+// All pages are read with the page size Trakt allows, sorted by date and kept until a refresh. After a failed
+// one the old list is not shown: the change that asked for the refresh is not told again.
 func TestWatchlistPages(t *testing.T) {
 	name, fail := "old", ""
 	seen := stubTrakt(t, func(w http.ResponseWriter, r *http.Request) {
@@ -46,9 +47,9 @@ func TestWatchlistPages(t *testing.T) {
 	check("cached", false, true, []string{"old 2", "old 1"}, nil)
 	fail = "2"
 	check("failed", true, false, nil, []string{first, second})
-	check("still cached", false, true, []string{"old 2", "old 1"}, nil)
 	fail = ""
-	check("refreshed", true, true, []string{"new 2", "new 1"}, []string{first, second})
+	check("read after the failure", false, true, []string{"new 2", "new 1"}, []string{first, second})
+	check("cached again", false, true, []string{"new 2", "new 1"}, nil)
 }
 
 func TestTopMovies(t *testing.T) {
