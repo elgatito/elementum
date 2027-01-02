@@ -47,8 +47,8 @@ func newDatabase(dir, name string, isCaching bool) Database {
 	}
 }
 
-// guard runs f and turns a crash into an error: bolt does that on damaged pages, and on missing ones.
-func guard(f func() error) (err error) {
+// Guard runs f and turns a crash into an error: bolt does that on damaged pages, and on missing ones.
+func Guard(f func() error) (err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	defer func() {
 		if r := recover(); r != nil {
@@ -64,7 +64,7 @@ func openBolt(path string) (db *bolt.DB, err error) {
 	}
 
 	var file *os.File
-	err = guard(func() (err error) {
+	err = Guard(func() (err error) {
 		db, err = bolt.Open(path, 0600, &bolt.Options{
 			Timeout: lockTimeout,
 			NoSync:  true,
@@ -95,7 +95,7 @@ func check(db *bolt.DB) error {
 		} else if fi.Size() < tx.Size() {
 			return fmt.Errorf("%w: a part of the file is missing", errDamaged)
 		}
-		return guard(func() error {
+		return Guard(func() error {
 			if err := checkTree(tx); err != nil {
 				return err
 			}
@@ -228,7 +228,7 @@ func (d *Database) tryOpen() (*bolt.DB, error) {
 	// old Android kernels a file can lose its end after a power cut without it.
 	db.NoGrowSync = d.isCaching
 	var pages error
-	if err := guard(func() error {
+	if err := Guard(func() error {
 		closed := d.wasClosed(db)
 		if d.isCaching { // it can be too big to read all the values, see BoltDatabase.use for the other damage
 			if !closed {

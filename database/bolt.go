@@ -65,7 +65,7 @@ func (d *BoltDatabase) use(f func(db *bolt.DB) error) error {
 
 	d.mu.RLock()
 	db := d.db
-	err := guard(func() error { return f(db) })
+	err := Guard(func() error { return f(db) })
 	d.mu.RUnlock()
 
 	if errors.Is(err, errDamaged) {

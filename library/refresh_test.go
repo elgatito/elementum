@@ -12,6 +12,7 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library/playcount"
 	"github.com/elgatito/elementum/library/uid"
+	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/xbmc"
 )
 
@@ -285,5 +286,31 @@ func TestSlowKodiIsReadOnce(t *testing.T) {
 	}
 	if n := reads.Load(); n != 1 {
 		t.Errorf("the movies were read %d times", n)
+	}
+}
+
+type brokenTracker struct{ *fakeTracker }
+
+func (brokenTracker) LastActivities() (*tracker.Activities, error) {
+	panic("an answer nobody expected")
+}
+
+// The same answer comes after a restart too, so it must not end the program.
+func TestFailedJob(t *testing.T) {
+	listWorld(t)
+	tracker.Register(brokenTracker{&fakeTracker{}})
+	IsTrackerInitialized = false // it does not wait for the next time
+	initialized.Store(true)
+	defer initialized.Store(false)
+	l := uid.Get()
+	l.Pending.IsTracker.Store(true)
+	startPending(xbmc.XBMCLocalHost)
+	for deadline := time.Now().Add(5 * time.Second); isJobStarted.Load(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the job does not end")
+		}
+	}
+	if l.Pending.IsTracker.Load() || l.Running.IsAny() {
+		t.Error("the next jobs wait for the one that failed")
 	}
 }

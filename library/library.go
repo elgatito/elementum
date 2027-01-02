@@ -125,6 +125,9 @@ func InitKodi() {
 	uid.Get().Restore()
 
 	go func() {
+		defer util.LogPanic("Could not load the library")
+		defer initialized.Store(true)
+
 		// Give time to Kodi to start its JSON-RPC service
 		time.Sleep(5 * time.Second)
 
@@ -135,7 +138,6 @@ func InitKodi() {
 
 		RefreshLocal()
 		Refresh()
-		initialized.Store(true)
 	}()
 
 	updateDelay := config.Get().UpdateDelay
@@ -207,6 +209,7 @@ func startPending(xbmcHost *xbmc.XBMCHost) {
 		return
 	}
 	go func() {
+		defer util.LogPanic("A job of the library failed") // else the same data ends the program after each start
 		defer isJobStarted.Store(false)
 		switch {
 		case l.Pending.IsKodi.Load():

@@ -535,18 +535,13 @@ func (t *Torrent) Buffer(file *File, isStartup bool) {
 		if !config.Get().DisableDHT {
 			th.ForceDhtAnnounce()
 		}
-
-		// As long as file storage has many enabled pieces, we make sure buffer pieces are sent immediately.
-		// The file that is playing goes before the next one.
-		if !t.IsMemoryStorage() && !t.IsPlaying() {
-			for curPiece = preBufferStart; curPiece <= preBufferEnd; curPiece++ { // get this part
-				th.SetPieceDeadline(curPiece, 0)
-			}
-			for curPiece = postBufferStart; curPiece <= postBufferEnd; curPiece++ { // get this part
-				th.SetPieceDeadline(curPiece, 0)
-			}
-		}
 	})
+
+	// The peers may already be busy with other pieces of file storage: the buffer goes before those. Without a download
+	// it only takes longer, see urgeBuffer. The file that is playing goes before the next one.
+	if down, _ := t.GetSpeeds(); down > 0 && !t.IsMemoryStorage() && !t.IsPlaying() {
+		t.urgeBuffer()
+	}
 }
 
 // AdjustMemorySize ...

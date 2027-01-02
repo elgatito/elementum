@@ -16,6 +16,8 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 	"golang.org/x/net/html/charset"
+
+	"github.com/elgatito/elementum/database"
 )
 
 // Programme is a part of a channel's schedule.
@@ -225,18 +227,21 @@ func readGuide(file string, f func(programmes *bolt.Cursor, names *bolt.Bucket))
 	if _, err := os.Stat(file); err != nil {
 		return err // Open would make a new one
 	}
-	db, err := bolt.Open(file, 0600, &bolt.Options{ReadOnly: true, Timeout: 5 * time.Second})
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	return db.View(func(tx *bolt.Tx) error {
-		p, n := tx.Bucket(programmesBucket), tx.Bucket(namesBucket)
-		if p == nil || n == nil {
-			return errGuideDamaged
+	// After a power cut a part of the file can be missing
+	return database.Guard(func() error {
+		db, err := bolt.Open(file, 0600, &bolt.Options{ReadOnly: true, Timeout: 5 * time.Second})
+		if err != nil {
+			return err
 		}
-		f(p.Cursor(), n)
-		return nil
+		defer db.Close()
+		return db.View(func(tx *bolt.Tx) error {
+			p, n := tx.Bucket(programmesBucket), tx.Bucket(namesBucket)
+			if p == nil || n == nil {
+				return errGuideDamaged
+			}
+			f(p.Cursor(), n)
+			return nil
+		})
 	})
 }
 

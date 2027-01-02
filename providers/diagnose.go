@@ -83,7 +83,10 @@ func (d *Diagnosis) check(torrents []*bittorrent.TorrentFile) {
 		// Copy before Resolve starts writing into t
 		d.Results = append(d.Results, &Result{Name: t.Name, URI: t.URI, Size: t.Size, Provider: t.Provider, Seeds: t.Seeds, Peers: t.Peers})
 		errs[i] = make(chan error, 1)
-		go func() { errs[i] <- t.Resolve() }()
+		go func() {
+			defer util.LogPanic("Could not read a torrent file")
+			errs[i] <- t.Resolve()
+		}()
 	}
 	expired := make(chan struct{})
 	time.AfterFunc(trackerTimeout*2, func() { close(expired) })

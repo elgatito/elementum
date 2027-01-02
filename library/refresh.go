@@ -58,11 +58,12 @@ func RefreshKodi() error {
 		return nil
 	}
 
+	defer l.Running.IsKodi.Store(false)
+
 	l.Pending.IsKodi.Store(false)
 	if xbmcHost, err := xbmc.GetLocalXBMCHost(); xbmcHost != nil && err == nil {
 		scanKodi(xbmcHost)
 	}
-	l.Running.IsKodi.Store(false)
 
 	return nil
 }

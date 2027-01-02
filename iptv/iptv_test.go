@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -285,11 +286,18 @@ func TestDamagedGuide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(contentFile(g.ID), []byte("<tv>not a database</tv>"), 0600)
-	sources = nil
-	loadAll()
-	if s := Sources(); len(s) != 1 || !s[0].Updated.IsZero() || s[0].Count() != 0 {
-		t.Errorf("%+v", s)
+	good, _ := os.ReadFile(contentFile(g.ID))
+	for name, damaged := range map[string][]byte{
+		"no database":          []byte("<tv>not a database</tv>"),
+		"cut by a power loss":  good[:2*os.Getpagesize()],
+		"zeros after the loss": append(slices.Clone(good[:2*os.Getpagesize()]), make([]byte, len(good)-2*os.Getpagesize())...),
+	} {
+		os.WriteFile(contentFile(g.ID), damaged, 0600)
+		sources = nil
+		loadAll()
+		if s := Sources(); len(s) != 1 || !s[0].Updated.IsZero() || s[0].Count() != 0 {
+			t.Errorf("%s: %+v", name, s)
+		}
 	}
 }
 
