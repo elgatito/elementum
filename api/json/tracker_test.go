@@ -480,7 +480,7 @@ func TestLibraryAddRemoveAdd(t *testing.T) {
 	conf.LibraryPath, conf.Info = t.TempDir(), &xbmc.AddonInfo{ID: "plugin.video.elementum", Profile: t.TempDir()}
 	t.Cleanup(func() {
 		conf.LibraryPath, conf.Info = oldPath, oldInfo
-		library.RemoveMovie(41, false)
+		library.Remove(library.MovieType, 41, false)
 		database.GetStormDB().Drop(&database.LibraryItem{})
 	})
 	e := newEngine()

@@ -60,10 +60,10 @@ func TestLibraryFilters(t *testing.T) {
 		{61, library.MovieType, 2}, {62, library.MovieType, 1}, {63, library.MovieType, 0}, {64, library.ShowType, 1}, {65, library.ShowType, 2},
 	} {
 		li := database.LibraryItem{ID: i.id, MediaType: i.mediaType, State: library.StateActive, Key: database.LibraryItemKey(i.mediaType, i.id)}
-		root, link := library.MoviesLibraryPath(), fmt.Sprintf("plugin://plugin.video.elementum/library/movie/play/%d", i.id)
+		root, link := library.Path(library.MovieType), fmt.Sprintf("plugin://plugin.video.elementum/library/movie/play/%d", i.id)
 		if i.mediaType == library.ShowType {
 			li.ShowID = i.id
-			root, link = library.ShowsLibraryPath(), fmt.Sprintf("plugin://plugin.video.elementum/library/show/play/%d/1/1", i.id)
+			root, link = library.Path(library.ShowType), fmt.Sprintf("plugin://plugin.video.elementum/library/show/play/%d/1/1", i.id)
 		}
 		if err := database.GetStormDB().Save(&li); err != nil {
 			t.Fatal(err)

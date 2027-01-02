@@ -249,8 +249,8 @@ func watchedWorld(t *testing.T) (*kodiLibrary, *watchTracker) {
 	reqapi.TMDBAPI.Endpoint = srv.URL
 	c := config.Get()
 	c.TrackerProvider, c.LibraryPath = "faketest", t.TempDir()
-	os.Mkdir(MoviesLibraryPath(), 0755)
-	os.Mkdir(ShowsLibraryPath(), 0755)
+	os.Mkdir(Path(MovieType), 0755)
+	os.Mkdir(Path(ShowType), 0755)
 	c.TraktSyncEnabled, c.TraktSyncPlaybackEnabled, c.TraktSyncWatched, c.TraktSyncWatchedBack = true, true, true, true
 	tracker.ClearState("faketest")
 	IsTrackerInitialized, lastTrackerSync = false, time.Time{}

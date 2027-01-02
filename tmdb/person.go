@@ -10,7 +10,6 @@ import (
 
 	"github.com/elgatito/elementum/cache"
 	"github.com/elgatito/elementum/util"
-	"github.com/elgatito/elementum/util/reqapi"
 )
 
 // Person is TMDB's /person/{id} answer.
@@ -28,17 +27,7 @@ type Person struct {
 // GetPerson returns a person's details, nil when TMDB has none.
 func GetPerson(id int, language string) *Person {
 	var p *Person
-	req := reqapi.Request{
-		API:         reqapi.TMDBAPI,
-		URL:         fmt.Sprintf("/person/%d", id),
-		Params:      napping.Params{"api_key": apiKey, "language": language}.AsUrlValues(),
-		Result:      &p,
-		Description: "person",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
-	}
-	if req.Do(); p == nil || p.ID == 0 {
+	if get(fmt.Sprintf("/person/%d", id), "person", napping.Params{"language": language}, &p, cache.CacheExpireLong); p == nil || p.ID == 0 {
 		return nil
 	}
 	return p
@@ -58,17 +47,7 @@ type combinedCredits struct {
 
 func fetchCredits(id int, language string) (*combinedCredits, error) {
 	var raw *combinedCredits
-	req := reqapi.Request{
-		API:         reqapi.TMDBAPI,
-		URL:         fmt.Sprintf("/person/%d/combined_credits", id),
-		Params:      napping.Params{"api_key": apiKey, "language": language}.AsUrlValues(),
-		Result:      &raw,
-		Description: "person credits",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireMedium,
-	}
-	if err := req.Do(); err != nil {
+	if err := get(fmt.Sprintf("/person/%d/combined_credits", id), "person credits", napping.Params{"language": language}, &raw, cache.CacheExpireMedium); err != nil {
 		return nil, err
 	}
 	if raw == nil {

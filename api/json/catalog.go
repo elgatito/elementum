@@ -329,13 +329,13 @@ func (Server) GetSeason(c *gin.Context, id TmdbIdParam, number SeasonParam, p Ge
 	}
 	d := season(s)
 	watched, known := episodeWatched(id)
-	show, err := uid.GetShowByTMDB(id) // Kodi library resume points
+	show := uid.GetShowByTMDB(id) // Kodi library resume points
 	for n := range d.Episodes {
 		e := &d.Episodes[n]
 		if known {
 			e.Watched = ptr(watched(e.SeasonNumber, e.EpisodeNumber))
 		}
-		if err == nil && show != nil {
+		if show != nil {
 			if le := show.GetEpisode(e.SeasonNumber, e.EpisodeNumber); le != nil && le.Resume != nil && le.Resume.Position > 0 {
 				e.ResumeS = ptr(float32(le.Resume.Position))
 			}

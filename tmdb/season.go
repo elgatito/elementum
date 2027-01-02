@@ -208,7 +208,7 @@ func (season *Season) ToListItem(show *Show) *xbmc.ListItem {
 		item.Info.IMDBNumber = show.ExternalIDs.IMDBId
 	}
 
-	if ls, err := uid.GetShowByTMDB(show.ID); ls != nil && err == nil {
+	if ls := uid.GetShowByTMDB(show.ID); ls != nil {
 		if lse := ls.GetSeason(season.Season); lse != nil {
 			item.Info.DBID = lse.UIDs.Kodi
 		}
@@ -307,24 +307,11 @@ func (season *Season) CountEpisodesNumber(show *Show) int {
 
 // HasEpisode checks if episode with specific number is available in the episodes list
 func (season *Season) HasEpisode(episode int) bool {
-	if len(season.Episodes) <= 0 {
-		return false
-	}
-
-	for _, e := range season.Episodes {
-		if e != nil && e.EpisodeNumber == episode {
-			return true
-		}
-	}
-	return false
+	return season.GetEpisode(episode) != nil
 }
 
 // GetEpisode gets episode with specific number from Episodes list
 func (season *Season) GetEpisode(episode int) *Episode {
-	if len(season.Episodes) <= 0 {
-		return nil
-	}
-
 	for _, e := range season.Episodes {
 		if e != nil && e.EpisodeNumber == episode {
 			return e

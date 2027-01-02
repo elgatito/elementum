@@ -213,10 +213,6 @@ func getShow(tvdbID int, language string) (*Show, error) {
 
 // GetSeason ...
 func (s *Show) GetSeason(number int) *Season {
-	if len(s.Seasons) == 0 {
-		return nil
-	}
-
 	for _, season := range s.Seasons {
 		if season.Season == number {
 			return season
@@ -228,10 +224,6 @@ func (s *Show) GetSeason(number int) *Season {
 
 // GetEpisode ...
 func (s *Season) GetEpisode(number int) *Episode {
-	if len(s.Episodes) == 0 {
-		return nil
-	}
-
 	for _, episode := range s.Episodes {
 		if episode.EpisodeNumber == number {
 			return episode

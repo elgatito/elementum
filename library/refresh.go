@@ -830,8 +830,8 @@ func RefreshLocal() error {
 	}()
 
 	if config.Get().LibraryEnabled {
-		refreshLocal(MovieType, MoviesLibraryPath(), movieRegexp)
-		refreshLocal(ShowType, ShowsLibraryPath(), showRegexp)
+		refreshLocal(MovieType, Path(MovieType), movieRegexp)
+		refreshLocal(ShowType, Path(ShowType), showRegexp)
 	}
 
 	return nil

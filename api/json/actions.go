@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library"
 	"github.com/elgatito/elementum/library/uid"
-	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/xbmc"
@@ -49,51 +46,25 @@ func (Server) AddToLibrary(c *gin.Context, media MediaParam, tmdbID TmdbIdParam,
 		fail(c, f)
 		return
 	}
-	id, lang := strconv.Itoa(tmdbID), config.Get().Language
-	duplicate := uid.IsDuplicateShow
-	title := ""
-	known := func() bool {
-		s := tmdb.GetShow(tmdbID, lang)
-		if s == nil || s.ID == 0 {
-			return false
-		}
-		title = s.GetName()
-		return true
-	}
-	add := func(force bool) error { _, err := library.AddShow(id, force); return err }
-	if mediaType == library.MovieType {
-		duplicate = uid.IsDuplicateMovie
-		known = func() bool {
-			m := tmdb.GetMovie(tmdbID, lang)
-			if m == nil || m.ID == 0 {
-				return false
-			}
-			title = m.GetTitle()
-			return true
-		}
-		add = func(force bool) error { _, err := library.AddMovie(id, force); return err }
-	}
-
-	switch {
-	case library.IsInLibrary(tmdbID, mediaType):
-	case duplicate(id):
-		f = alreadyInLibrary
-	case !known():
-		f = tmdbNotFound
-	default:
-		err := add(false)
-		if errors.Is(err, library.ErrVideoRemoved) {
+	if !library.IsInLibrary(tmdbID, mediaType) {
+		title, err := library.Add(mediaType, tmdbID, false)
+		if err == library.ErrVideoRemoved {
 			if p.ClientId != nil && !confirmAddAgain(c.Request.Context(), *p.ClientId, title) {
-				f = addDeclined
-				break
+				fail(c, addDeclined)
+				return
 			}
-			err = add(true)
+			_, err = library.Add(mediaType, tmdbID, true)
 		}
-		if err != nil {
-			log.Warningf("Adding %s %s to the library failed: %v", media, id, err)
-			f = libraryFailed
-		} else {
+		switch err {
+		case nil:
 			go library.SyncTracker(mediaType, tmdbID, true)
+		case library.ErrDuplicate:
+			f = alreadyInLibrary
+		case library.ErrUnknown:
+			f = tmdbNotFound
+		default:
+			log.Warningf("Adding %s %d to the library failed: %v", media, tmdbID, err)
+			f = libraryFailed
 		}
 	}
 	if f != nil {
@@ -116,13 +87,7 @@ func (Server) RemoveFromLibrary(c *gin.Context, media MediaParam, tmdbID TmdbIdP
 		return
 	}
 	if library.IsInLibrary(tmdbID, mediaType) {
-		var err error
-		if mediaType == library.MovieType {
-			_, _, err = library.RemoveMovie(tmdbID, false)
-		} else {
-			_, _, err = library.RemoveShow(strconv.Itoa(tmdbID), false)
-		}
-		if err != nil {
+		if _, _, err := library.Remove(mediaType, tmdbID, false); err != nil {
 			// The database row is dropped even when the files are gone already, so the item is out of the library.
 			log.Warningf("Removing %s %d from the library: %v", media, tmdbID, err)
 		}

@@ -88,9 +88,21 @@ func newFilter(opts General, q Query) *filter {
 	return f
 }
 
-// regexp2, as in episodes.go: \W must not take Cyrillic letters for separators, as Go's regexp does
-var keysRx = compiled[*regexp2.Regexp]{compile: func(patterns string) (*regexp2.Regexp, error) {
-	return regexp2.Compile(`\W+((?:`+patterns+`))\W+`, regexp2.None)
+// notWord is what \W is in regexp2, and was in Burst: for Go's regexp Cyrillic letters are no part of a word.
+const notWord = `[^\p{L}\p{Mn}\p{Nd}\p{Pc}]`
+
+// What Go's regexp reads in another way than regexp2; only the keywords of a user can have it.
+var otherInGoRe = regexp.MustCompile(`\\[a-zA-VX-Z0-9]|\[[^\]]*\\W`)
+
+// keys compiles patterns for included, with regexp2 only if needed: it takes 3 times as long.
+var keys = compiled[func(name string) bool]{compile: func(patterns string) (func(string) bool, error) {
+	if !otherInGoRe.MatchString(patterns) {
+		if re, err := regexp.Compile(strings.ReplaceAll(`\W(?:`+patterns+`)\W`, `\W`, notWord)); err == nil {
+			return re.MatchString, nil
+		}
+	}
+	re, err := regexp2.Compile(`\W(?:`+patterns+`)\W`, regexp2.None)
+	return func(name string) bool { found, _ := re.MatchString(name); return found }, err
 }}
 
 // included reports whether a name has one of the patterns as a word of its own.
@@ -98,12 +110,8 @@ func included(name string, patterns []string) bool {
 	if len(patterns) == 0 {
 		return false
 	}
-	re := keysRx.get(strings.Join(patterns, ")|(?:"))
-	if re == nil {
-		return false
-	}
-	found, _ := re.MatchString(" " + strings.ToLower(name) + " ")
-	return found
+	has := keys.get(strings.Join(patterns, "|"))
+	return has != nil && has(" "+strings.ToLower(name)+" ")
 }
 
 // resolution returns the resolution of a name (480p when it names none) and its rank, lowest 0.

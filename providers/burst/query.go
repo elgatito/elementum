@@ -5,6 +5,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -185,7 +186,7 @@ func (q Query) withOptions(opts General) Query {
 		if l = strings.TrimSpace(l); l == "kodi" {
 			l = q.Language
 		}
-		if l != "" && !contains(langs, l) {
+		if l != "" && !slices.Contains(langs, l) {
 			langs = append(langs, l)
 		}
 	}
@@ -289,7 +290,7 @@ func (q Query) title(d Definition, parts []string) (title string, ok bool) {
 	if (lang == "" && providerLang == "" && q.titleLanguage == "") || len(q.Titles) == 0 {
 		return q.Title, true
 	}
-	if lang == "" && q.Titles[q.titleLanguage] != "" && !contains(q.exceptions, d.str("id")) {
+	if lang == "" && q.Titles[q.titleLanguage] != "" && !slices.Contains(q.exceptions, d.str("id")) {
 		lang = q.titleLanguage
 	}
 	if lang == "" && q.Titles[providerLang] != "" {
@@ -303,7 +304,7 @@ func (q Query) title(d Definition, parts []string) (title string, ok bool) {
 	}
 	title = normalize(q.Titles[lang])
 	// Translated titles lose their accents, unless the language is one of the tracker's own.
-	if lang != "original" && (lang == "en" || !contains(strings.Split(strings.ReplaceAll(d.str("languages"), " ", ""), ","), lang)) {
+	if lang != "original" && (lang == "en" || !slices.Contains(strings.Split(strings.ReplaceAll(d.str("languages"), " ", ""), ","), lang)) {
 		title = removeAccents(title)
 	}
 	if chars := d.str("remove_special_characters"); chars != "" {
@@ -313,15 +314,6 @@ func (q Query) title(d Definition, parts []string) (title string, ok bool) {
 		title = strings.Join(strings.Fields(title), " ")
 	}
 	return title, true
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 // normalize is Burst's normalize_string: no control characters, unquoted, unescaped, lower case.

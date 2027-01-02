@@ -113,13 +113,13 @@ func isAired(e *tmdb.Episode) bool {
 // The caller supplies the host selected for its request.
 func KodiWatchedSetter(item tracker.Item) func(h *xbmc.XBMCHost, playcount int) {
 	if item.Type == tracker.MovieType {
-		if m, err := uid.GetMovieByTMDB(item.IDs.TMDB); err == nil && m != nil {
+		if m := uid.GetMovieByTMDB(item.IDs.TMDB); m != nil {
 			return func(h *xbmc.XBMCHost, pc int) { h.SetMovieDetails(m.ID, xbmc.Watched(pc, time.Now())) }
 		}
 		return nil
 	}
-	show, err := uid.GetShowByTMDB(item.IDs.TMDB)
-	if err != nil || show == nil {
+	show := uid.GetShowByTMDB(item.IDs.TMDB)
+	if show == nil {
 		return nil
 	}
 	// Kodi rejects a play count of a season, and ignores that of a show

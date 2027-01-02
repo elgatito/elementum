@@ -1,6 +1,7 @@
 package library
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,6 +86,9 @@ var (
 
 	ErrVideoRemoved    = errors.New("Video is marked as removed")
 	ErrLibraryReadOnly = errors.New("Library is in readonly mode")
+	ErrUnknown         = errors.New("Not found on TMDB")
+	ErrDuplicate       = errors.New("Already in the Kodi library")
+	ErrNoFiles         = errors.New("LOCALIZE[30282]")
 )
 
 // InitDB ...
@@ -232,13 +236,11 @@ func startPending(xbmcHost *xbmc.XBMCHost) {
 	}()
 }
 
-// MoviesLibraryPath contains calculated path for saving Movies strm files
-func MoviesLibraryPath() string {
-	return filepath.Join(config.Get().LibraryPath, "Movies")
-}
-
-// ShowsLibraryPath contains calculated path for saving Shows strm files
-func ShowsLibraryPath() string {
+// Path returns the folder for the .strm files of the movies or shows.
+func Path(mediaType int) string {
+	if mediaType == MovieType {
+		return filepath.Join(config.Get().LibraryPath, "Movies")
+	}
 	return filepath.Join(config.Get().LibraryPath, "Shows")
 }
 
@@ -259,7 +261,7 @@ func updateLibraryShows(xbmcHost *xbmc.XBMCHost) error {
 		l.Running.IsKodiShows.Store(false)
 	}()
 
-	if err := checkShowsPath(); err != nil {
+	if err := checkPath(ShowType); err != nil {
 		return err
 	}
 
@@ -304,16 +306,12 @@ func checkLibraryPath() error {
 	return nil
 }
 
-func checkMoviesPath() error { return checkPath(MoviesLibraryPath()) }
-
-func checkShowsPath() error { return checkPath(ShowsLibraryPath()) }
-
-// checkPath makes a folder of the library, if the library is there.
-func checkPath(path string) error {
+// checkPath makes the folder of the movies or shows, if the library is there.
+func checkPath(mediaType int) error {
 	if err := checkLibraryPath(); err != nil {
 		return err
 	}
-	return makeDir(path, false)
+	return makeDir(Path(mediaType), false)
 }
 
 // makeDir makes a folder that is not there. With force one that is there gets a new time, for Kodi to scan it.
@@ -334,9 +332,9 @@ func makeDir(path string, force bool) error {
 // It returns false if Elementum is closed before.
 func waitForPaths(retry time.Duration) bool {
 	for isFirst := true; ; isFirst = false {
-		err := checkMoviesPath()
+		err := checkPath(MovieType)
 		if err == nil {
-			err = checkShowsPath()
+			err = checkPath(ShowType)
 		}
 		if err == nil {
 			return true
@@ -356,7 +354,7 @@ func waitForPaths(retry time.Duration) bool {
 // Writers
 //
 
-func writeMovieStrm(tmdbID string, force bool) error {
+func writeMovieStrm(movieID int, force bool) error {
 	defer perf.ScopeTimer()()
 
 	if config.Get().LibraryReadOnly {
@@ -364,12 +362,11 @@ func writeMovieStrm(tmdbID string, force bool) error {
 	}
 
 	// We should not write strm files for movies that are marked as deleted
-	ID, _ := strconv.Atoi(tmdbID)
-	if wasRemoved(ID, MovieType) && !force {
+	if wasRemoved(movieID, MovieType) && !force {
 		return ErrVideoRemoved
 	}
 
-	movie := tmdb.GetMovieByID(tmdbID, config.GetStrmLanguage())
+	movie := tmdb.GetMovie(movieID, config.GetStrmLanguage())
 	if movie == nil {
 		return errors.New("Can't find the movie")
 	}
@@ -384,7 +381,7 @@ func writeMovieStrm(tmdbID string, force bool) error {
 		writeMovieNFO(movie, filepath.Join(moviePath, fmt.Sprintf("%s.nfo", movieStrm)))
 	}
 
-	playLink := config.URLForXBMC("/library/movie/play/%s", tmdbID)
+	playLink := config.URLForXBMC("/library/movie/play/%d", movieID)
 	if !force && hasContent(movieStrmPath) {
 		// log.Debugf("Movie strm file already exists at %s", movieStrmPath)
 		// return fmt.Errorf("LOCALIZE[30287];;%s", movie.Title)
@@ -628,79 +625,71 @@ https://www.themoviedb.org/tv/%v
 // Removers
 //
 
-// RemoveMovie removes movie from the library
-func RemoveMovie(tmdbID int, purge bool) (*tmdb.Movie, []string, error) {
-	if err := checkMoviesPath(); err != nil {
-		return nil, nil, err
+// Remove removes a movie or show from the library. It returns the title, "" when TMDB does not know it, and the folders its
+// files were in. ErrNoFiles can be for one that Kodi still has.
+func Remove(mediaType, tmdbID int, purge bool) (title string, paths []string, err error) {
+	if err := checkPath(mediaType); err != nil {
+		return "", nil, err
 	}
-	defer func() {
-		deleteDBItem(tmdbID, MovieType, true, purge)
-	}()
+	defer deleteDBItem(tmdbID, mediaType, true, purge)
 
 	if config.Get().LibraryReadOnly {
-		return nil, nil, ErrLibraryReadOnly
+		return "", nil, ErrLibraryReadOnly
 	}
 
-	ID := strconv.Itoa(tmdbID)
-	movie := tmdb.GetMovieByID(ID, config.GetStrmLanguage())
-	if movie == nil {
-		return nil, nil, errors.New("Can't resolve movie")
+	var inKodi, names []string
+	if mediaType == MovieType {
+		movie := tmdb.GetMovie(tmdbID, config.GetStrmLanguage())
+		if movie == nil {
+			return "", nil, ErrUnknown
+		}
+		title = movie.GetTitle()
+		names = []string{titleWithYear(movie.Title, movie.ReleaseDate), titleWithYear(movie.OriginalTitle, movie.ReleaseDate)}
+		if m := uid.GetMovieByTMDB(tmdbID); m != nil {
+			inKodi = []string{m.File}
+		}
+	} else {
+		show := tmdb.GetShow(tmdbID, config.GetStrmLanguage())
+		if show == nil {
+			return "", nil, ErrUnknown
+		}
+		title = show.GetName()
+		names = []string{titleWithYear(show.Name, show.FirstAirDate), titleWithYear(show.OriginalName, show.FirstAirDate)}
+		inKodi = episodeFiles(uid.GetShowByTMDB(tmdbID))
 	}
 
-	var inKodi []string
-	if m, err := uid.GetMovieByTMDB(movie.ID); err == nil && m != nil {
-		inKodi = append(inKodi, m.File)
-	}
-	files, folders := strmFiles(inKodi, MoviesLibraryPath(), titleWithYear(movie.Title, movie.ReleaseDate), titleWithYear(movie.OriginalTitle, movie.ReleaseDate))
-
+	files, folders := strmFiles(inKodi, Path(mediaType), names...)
 	if len(files) == 0 && len(folders) == 0 {
 		log.Warningf("Cannot find directories with strm files")
-		return movie, nil, errors.New("LOCALIZE[30282]")
+		return title, nil, ErrNoFiles
 	}
-	paths, err := removeStrm(files, folders)
-	if err != nil {
-		return movie, nil, err
+	if paths, err = removeStrm(files, folders); err != nil {
+		return title, nil, err
 	}
 
-	log.Warningf("%s removed from library", movie.GetTitle())
-	return movie, paths, nil
+	log.Warningf("%s removed from library", title)
+	return title, paths, nil
 }
 
-// RemoveShow removes show from the library
-func RemoveShow(tmdbID string, purge bool) (*tmdb.Show, []string, error) {
-	if err := checkShowsPath(); err != nil {
-		return nil, nil, err
+// RemoveFromKodi removes a movie or show from Kodi's own library, after Remove, which gives its paths.
+func RemoveFromKodi(h *xbmc.XBMCHost, mediaType, tmdbID int, paths []string) {
+	content, remove := "", func() {}
+	// Found before Kodi cleans: that refreshes our copy of its library
+	if mediaType == MovieType {
+		content = "movies"
+		if m := uid.GetMovieByTMDB(tmdbID); m != nil {
+			remove = func() { h.VideoLibraryRemoveMovie(m.UIDs.Kodi) }
+		}
+	} else {
+		content = "tvshows"
+		if s := uid.GetShowByTMDB(tmdbID); s != nil {
+			remove = func() { h.VideoLibraryRemoveTVShow(s.UIDs.Kodi) }
+		}
 	}
-	ID, _ := strconv.Atoi(tmdbID)
-	defer func() {
-		deleteDBItem(ID, ShowType, true, purge)
-	}()
-
-	if config.Get().LibraryReadOnly {
-		return nil, nil, ErrLibraryReadOnly
+	for _, path := range paths {
+		h.VideoLibraryCleanDirectory(path, content, false)
 	}
-
-	show := tmdb.GetShow(ID, config.GetStrmLanguage())
-
-	if show == nil {
-		return nil, nil, errors.New("Unable to find show to remove")
-	}
-
-	kodiShow, _ := uid.GetShowByTMDB(show.ID)
-	files, folders := strmFiles(episodeFiles(kodiShow), ShowsLibraryPath(), titleWithYear(show.Name, show.FirstAirDate), titleWithYear(show.OriginalName, show.FirstAirDate))
-
-	if len(files) == 0 && len(folders) == 0 {
-		log.Warningf("Cannot find directories with strm files")
-		return show, nil, errors.New("LOCALIZE[30282]")
-	}
-	paths, err := removeStrm(files, folders)
-	if err != nil {
-		return show, nil, err
-	}
-
-	log.Warningf("%s removed from library", show.GetName())
-
-	return show, paths, nil
+	remove()
 }
 
 //
@@ -912,10 +901,10 @@ func SyncList(listID string, t tracker.MediaType, updating, isUpdateNeeded bool)
 		label, addEnabled = "LOCALIZE[30257]", config.Get().TraktSyncCollections
 	}
 
-	container, checkPath, add, removeBack := containers[0], checkMoviesPath, SyncMoviesListAdded, syncMoviesRemovedBack
+	mediaType, container, add := MovieType, containers[0], SyncMoviesListAdded
 	removeEnabled := config.Get().TraktSyncRemovedMoviesBack
 	if t != tracker.MovieType {
-		container, checkPath, add, removeBack = containers[1], checkShowsPath, SyncShowsListAdded, syncShowsRemovedBack
+		mediaType, container, add = ShowType, containers[1], SyncShowsListAdded
 		// Trackers remove a whole show from the watchlist once any episode is watched
 		removeEnabled = config.Get().TraktSyncRemovedShowsBack && kind != tracker.KindWatchlist
 	}
@@ -929,7 +918,7 @@ func SyncList(listID string, t tracker.MediaType, updating, isUpdateNeeded bool)
 	}
 	ItemsToUID(container, current)
 
-	if err := checkPath(); err != nil || config.Get().LibraryReadOnly {
+	if err := checkPath(mediaType); err != nil || config.Get().LibraryReadOnly {
 		return err
 	}
 
@@ -952,7 +941,7 @@ func SyncList(listID string, t tracker.MediaType, updating, isUpdateNeeded bool)
 
 	// Sync back removed items, meaning removing them from Kodi library.
 	if removeEnabled && len(removed) > 0 {
-		if err := removeBack(removed); err != nil {
+		if err := removeBack(mediaType, removed); err != nil {
 			log.Warningf("Could not sync back items removed from list %s (%s): %s", listID, ItemTypes[t], err)
 		}
 		log.Infof("List %s (%s) removed %d items", listID, ItemTypes[t], len(removed))
@@ -982,13 +971,11 @@ func SyncMoviesListAdded(movies []*tracker.Item, updating, isUpdateNeeded bool, 
 			continue
 		}
 
-		tmdbID := strconv.Itoa(id)
-
-		if uid.IsDuplicateMovie(tmdbID) {
+		if uid.IsDuplicate(uid.MovieType, id) {
 			continue
 		}
 
-		if err := writeMovieStrm(tmdbID, false); err == ErrVideoRemoved {
+		if err := writeMovieStrm(id, false); err == ErrVideoRemoved {
 			continue
 		} else if err != nil {
 			log.Warningf("Could not write movie %s: %s", movie.Title, err)
@@ -1050,13 +1037,12 @@ func SyncShowsListAdded(shows []*tracker.Item, updating, isUpdateNeeded bool, la
 			continue
 		}
 
-		tmdbID := strconv.Itoa(id)
-		if t, ok := showsLastUpdates[show.Key()]; ok && uid.IsDuplicateShow(tmdbID) && t.After(show.UpdatedAt) {
+		if t, ok := showsLastUpdates[show.Key()]; ok && uid.IsDuplicate(uid.ShowType, id) && t.After(show.UpdatedAt) {
 			continue
 		}
 		showsLastUpdates[show.Key()] = show.UpdatedAt
 
-		if !updating && !isUpdateNeeded && uid.IsDuplicateShow(tmdbID) {
+		if !updating && !isUpdateNeeded && uid.IsDuplicate(uid.ShowType, id) {
 			continue
 		}
 
@@ -1123,65 +1109,45 @@ func DiffTrackerItems(previous, current []*tracker.Item) []*tracker.Item {
 // External handlers
 //
 
-// AddMovie is adding movie to the library
-func AddMovie(tmdbID string, force bool) (*tmdb.Movie, error) {
-	if err := checkMoviesPath(); err != nil {
-		return nil, err
+// Title returns the title of a movie or show, "" when TMDB does not know it.
+func Title(mediaType, tmdbID int) string {
+	if mediaType == MovieType {
+		if m := tmdb.GetMovie(tmdbID, config.Get().Language); m != nil && m.ID != 0 {
+			return cmp.Or(m.GetTitle(), m.OriginalTitle)
+		}
+	} else if s := tmdb.GetShow(tmdbID, config.Get().Language); s != nil && s.ID != 0 {
+		return cmp.Or(s.GetName(), s.OriginalName)
 	}
-
-	movie := tmdb.GetMovieByID(tmdbID, config.Get().Language)
-	if movie == nil {
-		return nil, fmt.Errorf("Movie with TMDB %s not found", tmdbID)
-	}
-
-	if !force && uid.IsDuplicateMovie(tmdbID) {
-		ui.Toast(fmt.Sprintf("LOCALIZE[30287];;%s", movie.GetTitle()))
-		return nil, fmt.Errorf("Movie already added")
-	}
-
-	if err := writeMovieStrm(tmdbID, force); err != nil {
-		return movie, err
-	}
-
-	ID, _ := strconv.Atoi(tmdbID)
-	if err := updateDBItem(ID, StateActive, MovieType, 0); err != nil {
-		return movie, err
-	}
-
-	log.Noticef("%s added to library", movie.GetTitle())
-	return movie, nil
+	return ""
 }
 
-// AddShow is adding show to the library
-func AddShow(tmdbID string, force bool) (*tmdb.Show, error) {
-	if err := checkShowsPath(); err != nil {
-		return nil, err
+// Add adds a movie or show to the library, and returns its title. Without force it is not added when Kodi has it
+// (ErrDuplicate), or when it was removed from the library before (ErrVideoRemoved).
+func Add(mediaType, tmdbID int, force bool) (title string, err error) {
+	if err := checkPath(mediaType); err != nil {
+		return "", err
 	}
 
-	ID, _ := strconv.Atoi(tmdbID)
-	show := tmdb.GetShowByID(tmdbID, config.Get().Language)
-
-	if !force && uid.IsDuplicateShow(tmdbID) {
-		if show != nil {
-			ui.Toast(fmt.Sprintf("LOCALIZE[30287];;%s", show.GetName()))
-		}
-		return show, fmt.Errorf("Show already added")
+	if title = Title(mediaType, tmdbID); title == "" {
+		return "", ErrUnknown
+	}
+	if !force && uid.IsDuplicate(uid.MediaItemType(mediaType), tmdbID) {
+		return title, ErrDuplicate
 	}
 
-	if !force && wasRemoved(ID, ShowType) { // before the row turns active, which hides the removal from writeShowStrm
-		return show, ErrVideoRemoved
+	write := writeShowStrm
+	if mediaType == MovieType {
+		write = writeMovieStrm
+	}
+	if err := write(tmdbID, force); err != nil {
+		return title, err
+	}
+	if err := updateDBItem(tmdbID, StateActive, mediaType, 0); err != nil {
+		return title, err
 	}
 
-	if err := updateDBItem(ID, StateActive, ShowType, ID); err != nil {
-		return show, err
-	}
-
-	if err := writeShowStrm(ID, force); err != nil {
-		log.Errorf("Error writing strm for a show: %s", err)
-		return show, err
-	}
-
-	return show, nil
+	log.Noticef("%s added to library", title)
+	return title, nil
 }
 
 func GetMoviePathTitle(movie *tmdb.Movie) string {
@@ -1197,13 +1163,13 @@ func GetMoviePathTitle(movie *tmdb.Movie) string {
 // GetMovieLibraryPath returns the folder of a movie and the name of its file, without the extension. Those of a movie that
 // Kodi has already are its own, to avoid having duplicates: the folder can have other movies too.
 func GetMovieLibraryPath(movie *tmdb.Movie) (moviePath, movieStrm string) {
-	if m, err := uid.GetMovieByTMDB(movie.ID); err == nil {
+	if m := uid.GetMovieByTMDB(movie.ID); m != nil {
 		if f := localStrm(m.File); f != "" {
 			return filepath.Dir(f), strings.TrimSuffix(filepath.Base(f), ".strm")
 		}
 	}
 	movieStrm = GetMoviePathTitle(movie)
-	return filepath.Join(MoviesLibraryPath(), movieStrm), movieStrm
+	return filepath.Join(Path(MovieType), movieStrm), movieStrm
 }
 
 func GetShowPathTitle(show *tmdb.Show) string {
@@ -1219,7 +1185,7 @@ func GetShowPathTitle(show *tmdb.Show) string {
 // GetShowLibraryPath returns the folder of a show and its name, which the files of the episodes begin with. For a show that
 // Kodi has already it is the folder of its first episode, to avoid having duplicates.
 func GetShowLibraryPath(show *tmdb.Show) (showPath, showStrm string) {
-	kodiShow, _ := uid.GetShowByTMDB(show.ID)
+	kodiShow := uid.GetShowByTMDB(show.ID)
 	for _, e := range episodeFiles(kodiShow) {
 		if f := localStrm(e); f != "" {
 			showPath = filepath.Dir(f)
@@ -1227,7 +1193,7 @@ func GetShowLibraryPath(show *tmdb.Show) (showPath, showStrm string) {
 		}
 	}
 	showStrm = GetShowPathTitle(show)
-	return filepath.Join(ShowsLibraryPath(), showStrm), showStrm
+	return filepath.Join(Path(ShowType), showStrm), showStrm
 }
 
 // localStrm returns the path of a file of Kodi on this machine, empty if it is not a .strm or cannot be reached here.
@@ -1546,7 +1512,7 @@ func removeShowDuplicates(xbmcHost *xbmc.XBMCHost) (int, error) {
 
 		log.Debugf("Removing duplicate show '%s' from '%s'", s.Title, filepath.Dir(s.Episodes[0].File))
 
-		if _, err := removeStrm(strmFiles(episodeFiles(s), ShowsLibraryPath())); err != nil {
+		if _, err := removeStrm(strmFiles(episodeFiles(s), Path(ShowType))); err != nil {
 			continue
 		}
 

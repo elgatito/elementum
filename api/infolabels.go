@@ -254,7 +254,7 @@ func GetEpisodeLabels(showID, seasonNumber, episodeNumber int) (item *xbmc.ListI
 	}
 
 	item = episode.ToListItem(show, season)
-	if ls, err := uid.GetShowByTMDB(show.ID); ls != nil && err == nil {
+	if ls := uid.GetShowByTMDB(show.ID); ls != nil {
 		log.Debugf("Found show in library: %s", litter.Sdump(ls.UIDs))
 		if le := ls.GetEpisode(episode.SeasonNumber, episodeNumber); le != nil && item.Info != nil {
 			item.Info.DBID = le.UIDs.Kodi
@@ -272,7 +272,7 @@ func GetMovieLabels(tmdbID string) (item *xbmc.ListItem, err error) {
 	}
 
 	item = movie.ToListItem()
-	if lm, err := uid.GetMovieByTMDB(movie.ID); lm != nil && err == nil && item.Info != nil {
+	if lm := uid.GetMovieByTMDB(movie.ID); lm != nil && item.Info != nil {
 		log.Debugf("Found movie in library: %s", litter.Sdump(lm))
 		item.Info.DBID = lm.UIDs.Kodi
 	}

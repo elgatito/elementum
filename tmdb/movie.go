@@ -203,12 +203,7 @@ func (movie *Movie) ToListItem() *xbmc.ListItem {
 		},
 	}
 
-	var resume *uid.Resume
-	if lm, err := uid.GetMovieByTMDB(movie.ID); lm != nil && err == nil {
-		item.Info.DBID = lm.UIDs.Kodi
-		resume = lm.Resume
-	}
-	uid.MovieResumeOrTracker(resume, movie.ID, item.Info.Duration).SetProperties(item.Properties)
+	uid.FillMovie(item, movie.ID)
 
 	movie.SetArt(item)
 

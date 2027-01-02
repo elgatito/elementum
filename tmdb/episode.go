@@ -173,14 +173,7 @@ func (episode *Episode) ToListItem(show *Show, season *Season) *xbmc.ListItem {
 		item.Info.IMDBNumber = show.ExternalIDs.IMDBId
 	}
 
-	var resume *uid.Resume
-	if ls, err := uid.GetShowByTMDB(show.ID); ls != nil && err == nil {
-		if le := ls.GetEpisode(episode.SeasonNumber, episode.EpisodeNumber); le != nil {
-			item.Info.DBID = le.UIDs.Kodi
-			resume = le.Resume
-		}
-	}
-	uid.EpisodeResumeOrTracker(resume, show.ID, episode.SeasonNumber, episode.EpisodeNumber, item.Info.Duration).SetProperties(item.Properties)
+	uid.FillEpisode(item, show.ID, episode.SeasonNumber, episode.EpisodeNumber)
 
 	episode.SetArt(show, season, item)
 

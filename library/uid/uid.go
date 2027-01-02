@@ -109,22 +109,3 @@ func HasShows() bool {
 	defer mu.RUnlock()
 	return len(l.Shows) > 0
 }
-
-// GetUIDsFromKodi returns UIDs object for provided Kodi ID, which only is unique for one media type
-func GetUIDsFromKodi(kodiID int, mediaType MediaItemType) *UniqueIDs {
-	if kodiID == 0 {
-		return nil
-	}
-
-	mu := l.GetMutex(UIDsMutex)
-	mu.RLock()
-	defer mu.RUnlock()
-
-	for _, u := range l.UIDs {
-		if u.Kodi == kodiID && u.MediaType == mediaType {
-			return u
-		}
-	}
-
-	return nil
-}

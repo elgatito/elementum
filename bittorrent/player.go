@@ -1267,17 +1267,14 @@ func (btp *Player) GetIdent() {
 	defer perf.ScopeTimer()()
 
 	if btp.p.ContentType == movieType {
-		movie, _ := uid.GetMovieByTMDB(btp.p.TMDBId)
-		if movie != nil {
+		if movie := uid.GetMovieByTMDB(btp.p.TMDBId); movie != nil {
 			btp.p.KodiID = movie.UIDs.Kodi
 			btp.p.Resume = movie.Resume
 			btp.p.UIDs = movie.UIDs
 		}
 	} else if btp.p.ContentType == episodeType && btp.p.Episode > 0 {
-		show, _ := uid.GetShowByTMDB(btp.p.ShowID)
-		if show != nil {
-			episode := show.GetEpisode(btp.p.Season, btp.p.Episode)
-			if episode != nil {
+		if show := uid.GetShowByTMDB(btp.p.ShowID); show != nil {
+			if episode := show.GetEpisode(btp.p.Season, btp.p.Episode); episode != nil {
 				btp.p.KodiID = episode.UIDs.Kodi
 				btp.p.Resume = episode.Resume
 				btp.p.UIDs = episode.UIDs

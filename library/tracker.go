@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -318,10 +317,10 @@ func RefreshTrackerPaused(xbmcHost *xbmc.XBMCHost, p tracker.Provider, itemType 
 
 		var set func(details xbmc.Object)
 		if mediaType == tracker.MovieType {
-			if m, err := uid.GetMovieByTMDB(i.IDs.TMDB); err == nil {
+			if m := uid.GetMovieByTMDB(i.IDs.TMDB); m != nil {
 				set = func(details xbmc.Object) { xbmcHost.SetMovieDetails(m.UIDs.Kodi, details) }
 			}
-		} else if s, err := uid.GetShowByTMDB(i.IDs.TMDB); err == nil {
+		} else if s := uid.GetShowByTMDB(i.IDs.TMDB); s != nil {
 			if e := s.GetEpisode(i.Season, i.Episode); e != nil {
 				set = func(details xbmc.Object) { xbmcHost.SetEpisodeDetails(e.UIDs.Kodi, details) }
 			}
@@ -409,57 +408,23 @@ func syncLists(lists []listOfType, isRefreshNeeded bool) {
 	}
 }
 
-func syncMoviesRemovedBack(movies []*tracker.Item) error {
+// removeBack removes what was removed from a list of the tracker, if Kodi has it.
+func removeBack(mediaType int, items []*tracker.Item) error {
 	xbmcHost, err := xbmc.GetLocalXBMCHost()
 	if xbmcHost == nil || err != nil {
 		return errors.New("No Kodi instance found")
 	}
 
-	for _, m := range movies {
-		if m == nil || m.IDs.TMDB == 0 {
+	for _, i := range items {
+		if i == nil || !uid.IsDuplicate(uid.MediaItemType(mediaType), i.IDs.TMDB) {
 			continue
 		}
-
-		if kodiMovie, err := uid.GetMovieByTMDB(m.IDs.TMDB); err == nil && kodiMovie != nil {
-			movie, paths, err := RemoveMovie(m.IDs.TMDB, true)
-			if err != nil {
-				log.Warningf("Could not remove movie from Kodi library: %s", err)
-			} else if movie != nil && paths != nil {
-				for _, path := range paths {
-					xbmcHost.VideoLibraryCleanDirectory(path, "movies", false)
-				}
-				xbmcHost.VideoLibraryRemoveMovie(kodiMovie.XbmcUIDs.Kodi)
-			}
+		if title, paths, err := Remove(mediaType, i.IDs.TMDB, true); err != nil {
+			log.Warningf("Could not remove %s (TMDB %d) from the library: %s", title, i.IDs.TMDB, err)
+		} else {
+			RemoveFromKodi(xbmcHost, mediaType, i.IDs.TMDB, paths)
 		}
 	}
-
-	return nil
-}
-
-func syncShowsRemovedBack(shows []*tracker.Item) error {
-	xbmcHost, err := xbmc.GetLocalXBMCHost()
-	if xbmcHost == nil || err != nil {
-		return errors.New("No Kodi instance found")
-	}
-
-	for _, s := range shows {
-		if s == nil || s.IDs.TMDB == 0 {
-			continue
-		}
-
-		if kodiShow, err := uid.GetShowByTMDB(s.IDs.TMDB); err == nil && kodiShow != nil {
-			show, paths, err := RemoveShow(strconv.Itoa(s.IDs.TMDB), true)
-			if err != nil {
-				log.Warningf("Could not remove show from Kodi library: %s", err)
-			} else if show != nil && paths != nil {
-				for _, path := range paths {
-					xbmcHost.VideoLibraryCleanDirectory(path, "tvshows", false)
-				}
-				xbmcHost.VideoLibraryRemoveTVShow(kodiShow.XbmcUIDs.Kodi)
-			}
-		}
-	}
-
 	return nil
 }
 

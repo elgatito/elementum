@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -417,7 +418,8 @@ func TestLinkOnPage(t *testing.T) {
 		`<a href="/download/abc123">`:                                      "https://x.to/download/abc123",
 		`Hash: 0123456789abcdef0123456789abcdef01234567 `:                  "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
 		`<a href="/hash/0123456789abcdef0123456789abcdef01234567?name=x">`: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
-		`nothing here`: "",
+		`<a href="http://x.to/rules">.torrent files</a> my.torrent <a href='/a.torrent'><a href='http://x.to/b c.torrent.torrent'>`: "http://x.to/b c.torrent.torrent",
+		`nothing here .torrent`: "",
 	} {
 		if got := linkOnPage(d, content); got != want {
 			t.Errorf("%s: %q, want %q", content, got, want)
@@ -515,7 +517,7 @@ func TestPrivate(t *testing.T) {
 		t.Fatalf("results: %+v", got)
 	}
 	parts := strings.Split(got[0].URI, "|")
-	if parts[0] != srv.URL+"/download/1.torrent" || !contains(parts, "Cookie=session=ok") || !contains(parts, "Referer="+srv.URL+"/browse?q=private+movie") {
+	if parts[0] != srv.URL+"/download/1.torrent" || !slices.Contains(parts, "Cookie=session=ok") || !slices.Contains(parts, "Referer="+srv.URL+"/browse?q=private+movie") {
 		t.Errorf("link: %q", got[0].URI)
 	}
 	if form.str("base_url") != "https://old.example/browse?q=QUERY" {
@@ -555,7 +557,7 @@ func TestSettings(t *testing.T) {
 	}
 	t.Cleanup(Reload)
 	// settings.json is not read as a definitions file, and switches a provider that is off by default on
-	if ids := Enabled(Load(dir), got, ""); !contains(ids, "rutor") || contains(ids, "x") {
+	if ids := Enabled(Load(dir), got, ""); !slices.Contains(ids, "rutor") || slices.Contains(ids, "x") {
 		t.Errorf("enabled: %v", ids)
 	}
 	for _, st := range List(dir) {
@@ -598,6 +600,11 @@ func TestFilters(t *testing.T) {
 	check(keywords, movie, Result{Name: "Movie 1080p x265 HDR"}, "")
 	check(keywords, movie, Result{Name: "Movie 1080p x265"}, "missing required keyword")
 	check(keywords, movie, Result{Name: "Movie 1080p x265 HDR Hindi"}, "blocked by release type")
+	// what only regexp2 knows, or reads like Python
+	special := General{"additional_filters": true, "require": `dolby\svision, hevc(?!-)`, "block": `\bрус\b`}
+	check(special, movie, Result{Name: "Movie 1080p Dolby\u2003Vision HEVC"}, "")
+	check(special, movie, Result{Name: "Movie 1080p Dolby Vision HEVC-"}, "missing required keyword")
+	check(special, movie, Result{Name: "Movie 1080p Dolby Vision HEVC рус"}, "blocked by release type")
 	episode := General{"require_episode": true}
 	check(episode, Query{Method: "episode", Season: 2, Episode: 9}, Result{Name: "Show S02E09 720p"}, "")
 	check(episode, Query{Method: "episode", Season: 2, Episode: 9}, Result{Name: "Show S02E10 720p"}, "other season or episode")

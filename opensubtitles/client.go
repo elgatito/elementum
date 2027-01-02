@@ -336,7 +336,7 @@ func GetPayloads(xbmcHost *xbmc.XBMCHost, searchString string, languages []strin
 	}
 
 	// If there is preferred language - we should use it
-	if preferredLanguage != "" && preferredLanguage != "Unknown" && !contains(languages, preferredLanguage) {
+	if preferredLanguage != "" && preferredLanguage != "Unknown" && !slices.Contains(languages, preferredLanguage) {
 		languages = append([]string{preferredLanguage}, languages...)
 		preferredLanguage = strings.ToLower(preferredLanguage)
 	} else {
@@ -508,8 +508,4 @@ func appendEpisodePayloads(showID int, labels map[string]string, payloads *[]Sea
 	}
 
 	return fmt.Errorf("Cannot collect episode information")
-}
-
-func contains(s []string, e string) bool {
-	return slices.Contains(s, e)
 }

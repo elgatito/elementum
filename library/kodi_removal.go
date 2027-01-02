@@ -2,7 +2,6 @@ package library
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,14 +60,8 @@ func removeKodiRemoved(removed uid.UniqueIDs, mediaType int) {
 		return
 	}
 
-	if mediaType == MovieType {
-		if _, _, err := RemoveMovie(tmdbID, false); err != nil {
-			log.Warningf("Could not remove movie %d deleted from Kodi library: %s", tmdbID, err)
-		}
-	} else {
-		if _, _, err := RemoveShow(strconv.Itoa(tmdbID), false); err != nil {
-			log.Warningf("Could not remove show %d deleted from Kodi library: %s", tmdbID, err)
-		}
+	if _, _, err := Remove(mediaType, tmdbID, false); err != nil {
+		log.Warningf("Could not remove %s with TMDB %d deleted from Kodi library: %s", ItemTypes[mediaType], tmdbID, err)
 	}
 	SyncTracker(mediaType, tmdbID, false)
 }

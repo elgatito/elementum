@@ -192,11 +192,24 @@ func renderTMDB[T any](ctx *gin.Context, view string, entries []*T, page, total 
 
 // setMovieItemProgress saves the resume point in the Kodi that shows the item, it can be a remote one.
 func setMovieItemProgress(xbmcHost *xbmc.XBMCHost, path string, movieID int) {
-	if lm, err := uid.GetMovieByTMDB(movieID); lm != nil && lm.Resume != nil && lm.Resume.Position > 0 && err == nil {
-		if xbmcHost != nil {
-			log.Debugf("SetFileProgress: %s %d %d", path, int(lm.Resume.Position), int(lm.Resume.Total))
-			xbmcHost.SetFileProgress(path, int(lm.Resume.Position), int(lm.Resume.Total))
+	if lm := uid.GetMovieByTMDB(movieID); lm != nil {
+		setItemProgress(xbmcHost, path, lm.Resume)
+	}
+}
+
+// setEpisodeItemProgress is setMovieItemProgress for an episode.
+func setEpisodeItemProgress(xbmcHost *xbmc.XBMCHost, path string, showID, seasonNumber, episodeNumber int) {
+	if ls := uid.GetShowByTMDB(showID); ls != nil {
+		if le := ls.GetEpisode(seasonNumber, episodeNumber); le != nil {
+			setItemProgress(xbmcHost, path, le.Resume)
 		}
+	}
+}
+
+func setItemProgress(xbmcHost *xbmc.XBMCHost, path string, resume *uid.Resume) {
+	if xbmcHost != nil && resume != nil && resume.Position > 0 {
+		log.Debugf("SetFileProgress: %s %d %d", path, int(resume.Position), int(resume.Total))
+		xbmcHost.SetFileProgress(path, int(resume.Position), int(resume.Total))
 	}
 }
 

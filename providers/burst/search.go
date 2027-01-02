@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -545,9 +546,8 @@ func (s *session) subpages(ctx context.Context, results []Result) {
 
 // The links Burst looks for on a result's page, in its order.
 var (
-	pageMagnetRe  = regexp.MustCompile(`magnet:\?[^'"\s<>\[\]]+`)
-	pageTorrentRe = regexp.MustCompile(`http(.*?).torrent["']`)
-	pagePathRes   = []*regexp.Regexp{
+	pageMagnetRe = regexp.MustCompile(`magnet:\?[^'"\s<>\[\]]+`)
+	pagePathRes  = []*regexp.Regexp{
 		regexp.MustCompile(`/download\?token=[A-Za-z0-9%]+`),
 		regexp.MustCompile(`"(/download/[A-Za-z0-9]+)"`),
 		regexp.MustCompile(`/torrents/download/\?id=[a-z0-9-_.]+`),
@@ -563,6 +563,26 @@ var (
 	}
 )
 
+// torrentLink finds the first quoted link to a .torrent file. Not with a regular expression, as in Burst: that took 20 ms for
+// a page on a fast computer, and began at any other link before it in the line.
+func torrentLink(content string) string {
+	const ext = ".torrent"
+	for end := 0; ; {
+		n := strings.Index(content[end:], ext)
+		if n < 0 {
+			return ""
+		}
+		end += n + len(ext)
+		if end == len(content) || (content[end] != '"' && content[end] != '\'') {
+			continue
+		}
+		link := content[strings.LastIndexAny(content[:end], "\"'<>\n")+1 : end]
+		if i := strings.Index(link, "http"); i >= 0 {
+			return link[i:]
+		}
+	}
+}
+
 // linkOnPage finds the magnet or torrent link of a result's page, "" when there is none.
 // shortcut: Burst's animaunt case (a Referer header appended to the link) is left out with the other
 // header-carrying links, until private trackers are ported.
@@ -571,8 +591,8 @@ func linkOnPage(d Definition, content string) string {
 	if m := pageMagnetRe.FindString(content); m != "" {
 		return strings.ReplaceAll(m, "xt.1=", "xt=") // libtorrent does not support xt groups
 	}
-	if m := pageTorrentRe.FindStringSubmatch(content); m != nil {
-		return strings.ReplaceAll("http"+m[1]+".torrent", "torcache.net", "itorrents.org")
+	if link := torrentLink(content); link != "" {
+		return strings.ReplaceAll(link, "torcache.net", "itorrents.org")
 	}
 	for _, re := range pagePathRes {
 		if m := re.FindStringSubmatch(content); m != nil {
@@ -722,7 +742,7 @@ func fromAPI(id string, d Definition, content string, languages []string) []Resu
 				wanted := false
 				for _, l := range languages {
 					for _, f := range flags(l) {
-						wanted = wanted || contains(found, f)
+						wanted = wanted || slices.Contains(found, f)
 					}
 				}
 				if !wanted {

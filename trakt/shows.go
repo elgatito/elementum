@@ -242,7 +242,7 @@ func (show *Show) ToListItem() (item *xbmc.ListItem) {
 		}
 	}
 
-	if ls, err := uid.GetShowByTMDB(show.IDs.TMDB); ls != nil && err == nil {
+	if ls := uid.GetShowByTMDB(show.IDs.TMDB); ls != nil {
 		item.Info.DBID = ls.UIDs.Kodi
 	}
 
@@ -332,14 +332,7 @@ func (episode *Episode) ToListItem(show *Show) (item *xbmc.ListItem) {
 		}
 	}
 
-	var resume *uid.Resume
-	if ls, err := uid.GetShowByTMDB(show.IDs.TMDB); ls != nil && err == nil {
-		if le := ls.GetEpisode(episode.Season, episode.Number); le != nil {
-			item.Info.DBID = le.UIDs.Kodi
-			resume = le.Resume
-		}
-	}
-	uid.EpisodeResumeOrTracker(resume, show.IDs.TMDB, episode.Season, episode.Number, item.Info.Duration).SetProperties(item.Properties)
+	uid.FillEpisode(item, show.IDs.TMDB, episode.Season, episode.Number)
 
 	return item
 }

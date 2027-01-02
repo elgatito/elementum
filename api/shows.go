@@ -16,7 +16,6 @@ import (
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/database"
 	"github.com/elgatito/elementum/library"
-	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/providers"
 	"github.com/elgatito/elementum/tmdb"
 	"github.com/elgatito/elementum/ui"
@@ -340,18 +339,6 @@ func ShowEpisodes(ctx *gin.Context) {
 	episodes := slices.Concat(episodesCollection...)
 
 	ctx.JSON(200, xbmc.NewViewFor(ctx, "episodes", filterListItems(episodes)))
-}
-
-// setEpisodeItemProgress is setMovieItemProgress for an episode.
-func setEpisodeItemProgress(xbmcHost *xbmc.XBMCHost, path string, showID, seasonNumber, episodeNumber int) {
-	if ls, err := uid.GetShowByTMDB(showID); ls != nil && err == nil {
-		if le := ls.GetEpisode(seasonNumber, episodeNumber); le != nil && le.Resume != nil && le.Resume.Position > 0 {
-			if xbmcHost != nil {
-				log.Debugf("SetFileProgress: %s %d %d", path, int(le.Resume.Position), int(le.Resume.Total))
-				xbmcHost.SetFileProgress(path, int(le.Resume.Position), int(le.Resume.Total))
-			}
-		}
-	}
 }
 
 func showSeasonLinks(xbmcHost *xbmc.XBMCHost, callbackHost string, show *tmdb.Show, season *tmdb.Season) []*bittorrent.TorrentFile {

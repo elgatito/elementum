@@ -52,7 +52,7 @@ func annotate(items []MediaItem) []MediaItem {
 			}
 			i.InLibrary = ptr(libMovies[i.TmdbId])
 			i.setState(sync, uid.MovieType, uid.WatchlistedMoviesContainer, uid.CollectedMoviesContainer, playcount.GetWatchedMovieByTMDB(i.TmdbId))
-			if m, err := uid.GetMovieByTMDB(i.TmdbId); err == nil && m != nil {
+			if m := uid.GetMovieByTMDB(i.TmdbId); m != nil {
 				i.Progress = fraction(m.Resume)
 			}
 			if i.Progress == nil {

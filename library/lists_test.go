@@ -98,7 +98,7 @@ func listWorld(t *testing.T) (l *listTracker, isDown *bool) {
 }
 
 func hasFile(id int) bool {
-	_, err := os.Stat(filepath.Join(MoviesLibraryPath(), fmt.Sprintf("M%d (2000)", id), fmt.Sprintf("M%d (2000).strm", id)))
+	_, err := os.Stat(filepath.Join(Path(MovieType), fmt.Sprintf("M%d (2000)", id), fmt.Sprintf("M%d (2000).strm", id)))
 	return err == nil
 }
 
@@ -241,5 +241,40 @@ func TestFullSync(t *testing.T) {
 	defer mu.Unlock()
 	if want := []string{"VideoLibrary.SetMovieDetails 31 3636/7200", "VideoLibrary.SetEpisodeDetails 42 3636/7200"}; !slices.Equal(sent, want) {
 		t.Errorf("sent to Kodi: %q, want %q", sent, want)
+	}
+}
+
+// A show that could not be added was in the library all the same.
+func TestAdd(t *testing.T) {
+	_, isDown := listWorld(t)
+	c := config.Get()
+	for n, mediaType := range []int{MovieType, ShowType} {
+		id := 9301 + n
+		*isDown = true
+		if title, err := Add(mediaType, id, false); err != ErrUnknown || title != "" {
+			t.Errorf("%s without TMDB: %q, %v", ItemTypes[mediaType], title, err)
+		}
+		*isDown, c.LibraryReadOnly = false, true
+		if _, err := Add(mediaType, id, false); err != ErrLibraryReadOnly || IsInLibrary(id, mediaType) {
+			t.Errorf("%s in a read-only library: %v, added %v", ItemTypes[mediaType], err, IsInLibrary(id, mediaType))
+		}
+		c.LibraryReadOnly = false
+
+		uid.Get().UIDs = []*uid.UniqueIDs{{MediaType: uid.MediaItemType(mediaType), TMDB: id}}
+		if title, err := Add(mediaType, id, false); err != ErrDuplicate || title != fmt.Sprintf("M%d", id) {
+			t.Errorf("%s that Kodi has: %q, %v", ItemTypes[mediaType], title, err)
+		}
+		uid.Get().UIDs = nil
+		for _, step := range []struct {
+			force bool
+			err   error
+		}{{false, nil}, {false, ErrVideoRemoved}, {true, nil}} {
+			if _, err := Add(mediaType, id, step.force); err != step.err || IsInLibrary(id, mediaType) != (err == nil) {
+				t.Errorf("%s, force %v: %v, want %v", ItemTypes[mediaType], step.force, err, step.err)
+			}
+			if _, _, err := Remove(mediaType, id, false); err != nil && step.err == nil && err != ErrNoFiles {
+				t.Errorf("removing the %s: %v", ItemTypes[mediaType], err)
+			}
+		}
 	}
 }

@@ -43,7 +43,7 @@ func TestUpdateShowFiles(t *testing.T) {
 	config.Args.DisableCacheGet = true // each read is a request
 	defer func() { config.Args.DisableCacheGet = false }()
 
-	dir := filepath.Join(ShowsLibraryPath(), "Files (2000)")
+	dir := filepath.Join(Path(ShowType), "Files (2000)")
 	write := func(want ...string) {
 		t.Helper()
 		asked = nil
@@ -129,7 +129,7 @@ func TestPathOfMovieKodiHas(t *testing.T) {
 		{File: "/mine/C.mkv", UIDs: &uid.UniqueIDs{TMDB: 3}},
 	}
 	l.Shows = []*uid.Show{{UIDs: &uid.UniqueIDs{TMDB: 4}, Episodes: []*uid.Episode{{File: "/tv/a.mkv"}, {File: "/tv/Show/1.strm"}, {File: "/tv/Other/2.strm"}}}}
-	for id, want := range map[int][2]string{1: {"/mine", "A"}, 2: {"/mine", "B"}, 3: {filepath.Join(MoviesLibraryPath(), "T (2001)"), "T (2001)"}} {
+	for id, want := range map[int][2]string{1: {"/mine", "A"}, 2: {"/mine", "B"}, 3: {filepath.Join(Path(MovieType), "T (2001)"), "T (2001)"}} {
 		movie := &tmdb.Movie{OriginalTitle: "T", ReleaseDate: "2001-02-03"}
 		movie.ID = id
 		if dir, name := GetMovieLibraryPath(movie); dir != want[0] || name != want[1] {
@@ -175,7 +175,7 @@ func TestWaitForPaths(t *testing.T) {
 	}
 	os.Remove(path)
 	time.AfterFunc(50*time.Millisecond, func() { os.Mkdir(path, 0755) })
-	if !waitForPaths(10*time.Millisecond) || !isDir(MoviesLibraryPath()) || !isDir(ShowsLibraryPath()) {
+	if !waitForPaths(10*time.Millisecond) || !isDir(Path(MovieType)) || !isDir(Path(ShowType)) {
 		t.Error("the library is not used after its drive was mounted")
 	}
 }

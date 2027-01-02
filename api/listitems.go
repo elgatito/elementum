@@ -142,14 +142,13 @@ func setDefaultView(contentType string) []string {
 // mediaMenu is the context menu of a movie or show, in a list of contentType. watched is its watched action, extra goes
 // before the view mode.
 func mediaMenu(media string, id int, contentType string, watched []string, extra ...[]string) [][]string {
-	tmdbID := strconv.Itoa(id)
 	inLibrary := false
 	inWatchlist, inCollection := inMoviesWatchlist, inMoviesCollection
 	home := containerUpdate("LOCALIZE[30619];;LOCALIZE[30214]", "/movies/")
 	if media == movieType {
-		inLibrary = uid.IsDuplicateMovie(tmdbID) || library.IsInLibrary(id, library.MovieType)
+		inLibrary = uid.IsDuplicate(uid.MovieType, id) || library.IsInLibrary(id, library.MovieType)
 	} else {
-		inLibrary = uid.IsDuplicateShow(tmdbID) || library.IsInLibrary(id, library.ShowType)
+		inLibrary = uid.IsDuplicate(uid.ShowType, id) || library.IsInLibrary(id, library.ShowType)
 		inWatchlist, inCollection = inShowsWatchlist, inShowsCollection
 		home = containerUpdate("LOCALIZE[30619];;LOCALIZE[30215]", "/shows/")
 	}

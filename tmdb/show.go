@@ -18,18 +18,11 @@ import (
 	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tvdb"
 	"github.com/elgatito/elementum/util"
-	"github.com/elgatito/elementum/util/reqapi"
 	"github.com/elgatito/elementum/xbmc"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/jmcvetta/napping"
 )
-
-// GetShowByID ...
-func GetShowByID(tmdbID string, language string) *Show {
-	id, _ := strconv.Atoi(tmdbID)
-	return GetShow(id, language)
-}
 
 // GetShow ...
 func GetShow(showID int, language string) *Show {
@@ -127,18 +120,7 @@ func PersonShows(personID int) []int {
 		Crew []credit `json:"crew"`
 	}
 
-	req := reqapi.Request{
-		API:         reqapi.TMDBAPI,
-		URL:         fmt.Sprintf("/person/%d/tv_credits", personID),
-		Params:      napping.Params{"api_key": apiKey}.AsUrlValues(),
-		Result:      &results,
-		Description: "person tv credits",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireMedium,
-	}
-
-	if err := req.Do(); err != nil {
+	if err := get(fmt.Sprintf("/person/%d/tv_credits", personID), "person tv credits", napping.Params{}, &results, cache.CacheExpireMedium); err != nil {
 		return nil
 	}
 
@@ -338,7 +320,7 @@ func (show *Show) ToListItem() *xbmc.ListItem {
 		item.Info.Duration = show.EpisodeRunTime[len(show.EpisodeRunTime)-1] * 60 * show.NumberOfEpisodes
 	}
 
-	if ls, err := uid.GetShowByTMDB(show.ID); ls != nil && err == nil {
+	if ls := uid.GetShowByTMDB(show.ID); ls != nil {
 		item.Info.DBID = ls.UIDs.Kodi
 	}
 
@@ -480,10 +462,6 @@ func (show *Show) NextEpisode() (season, episode int) {
 
 // GetSeasonByRealNumber returns season object corresponding to real season number.
 func (show *Show) GetSeasonByRealNumber(season int) *Season {
-	if len(show.Seasons) <= 0 {
-		return nil
-	}
-
 	for _, s := range show.Seasons {
 		if s != nil && s.Season == season {
 			return s
@@ -494,10 +472,6 @@ func (show *Show) GetSeasonByRealNumber(season int) *Season {
 
 // CountRealSeasons counts real seasons, meaning without specials.
 func (show *Show) CountRealSeasons() int {
-	if len(show.Seasons) <= 0 {
-		return 0
-	}
-
 	c := config.Get()
 
 	ret := 0

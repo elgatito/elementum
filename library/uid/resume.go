@@ -90,6 +90,28 @@ func resumeOrTracker(resume *Resume, t tracker.MediaType, key string, total int)
 	return &Resume{Position: float64(total) * i.Progress / 100, Total: float64(total)}
 }
 
+// FillMovie gives a list item what Kodi knows of the movie: its ID, and where to resume it.
+func FillMovie(item *xbmc.ListItem, tmdbID int) {
+	var resume *Resume
+	if m := GetMovieByTMDB(tmdbID); m != nil {
+		item.Info.DBID = m.UIDs.Kodi
+		resume = m.Resume
+	}
+	MovieResumeOrTracker(resume, tmdbID, item.Info.Duration).SetProperties(item.Properties)
+}
+
+// FillEpisode is FillMovie for an episode of a show.
+func FillEpisode(item *xbmc.ListItem, showID, season, episode int) {
+	var resume *Resume
+	if s := GetShowByTMDB(showID); s != nil {
+		if e := s.GetEpisode(season, episode); e != nil {
+			item.Info.DBID = e.UIDs.Kodi
+			resume = e.Resume
+		}
+	}
+	EpisodeResumeOrTracker(resume, showID, season, episode, item.Info.Duration).SetProperties(item.Properties)
+}
+
 // SetProperties sets ListItem resume properties
 func (r *Resume) SetProperties(p *xbmc.ListItemProperties) {
 	if r == nil || p == nil {

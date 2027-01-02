@@ -45,9 +45,9 @@ func TestRemovingKeepsOtherFiles(t *testing.T) {
 	t.Cleanup(func() { reqapi.TMDBAPI.Endpoint = oldEndpoint })
 
 	movie := func(id int) func() error {
-		return func() error { _, _, err := RemoveMovie(id, false); return err }
+		return func() error { _, _, err := Remove(MovieType, id, false); return err }
 	}
-	show := func() error { _, _, err := RemoveShow("21", false); return err }
+	show := func() error { _, _, err := Remove(ShowType, 21, false); return err }
 	for _, c := range []struct {
 		name         string
 		remove       func() error

@@ -674,10 +674,10 @@ func tmdbID(t tracker.MediaType, ids tracker.IDs) int {
 		return ids.TMDB
 	}
 	if t == tracker.MovieType {
-		if m, err := uid.GetMovieByIMDB(ids.IMDB); err == nil {
+		if m := uid.GetMovieByIMDB(ids.IMDB); m != nil {
 			return m.UIDs.TMDB
 		}
-	} else if s, err := uid.GetShowByIMDB(ids.IMDB); err == nil {
+	} else if s := uid.GetShowByIMDB(ids.IMDB); s != nil {
 		return s.UIDs.TMDB
 	}
 	return 0

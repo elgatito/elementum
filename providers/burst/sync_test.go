@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -246,7 +247,7 @@ func TestImportBurst(t *testing.T) {
 	if set["toloka"].Username != "mine" || set["toloka"].Cookies != "a=b" || general.raw("cookie_sync_user") != "octocat" {
 		t.Errorf("settings Burst does not have were lost: %+v %v", set["toloka"], general)
 	}
-	if ids := Enabled(Load(dir), set, "episode"); !contains(ids, "rutor") || !contains(ids, "rutracker") || contains(ids, "yts") {
+	if ids := Enabled(Load(dir), set, "episode"); !slices.Contains(ids, "rutor") || !slices.Contains(ids, "rutracker") || slices.Contains(ids, "yts") {
 		t.Errorf("enabled: %v", ids)
 	}
 	// declining leaves an empty settings file, and nothing is offered again

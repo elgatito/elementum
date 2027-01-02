@@ -1,17 +1,14 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"strconv"
 
 	"github.com/anacrolix/missinggo/perf"
 	"github.com/gin-gonic/gin"
 
 	"github.com/elgatito/elementum/config"
 	"github.com/elgatito/elementum/library"
-	"github.com/elgatito/elementum/library/uid"
 	"github.com/elgatito/elementum/tracker"
 	"github.com/elgatito/elementum/ui"
 	"github.com/elgatito/elementum/util"
@@ -56,29 +53,13 @@ func libraryHost(xbmcHost *xbmc.XBMCHost) *xbmc.XBMCHost {
 }
 
 // AddMovie ...
-func AddMovie(ctx *gin.Context) {
-	addToLibrary(ctx, library.MovieType, library.MoviesLibraryPath, func(tmdbID string, force bool) (string, error) {
-		movie, err := library.AddMovie(tmdbID, force)
-		if movie == nil {
-			return "", err
-		}
-		return movie.GetTitle(), err
-	})
-}
+func AddMovie(ctx *gin.Context) { addToLibrary(ctx, library.MovieType) }
 
 // AddShow ...
-func AddShow(ctx *gin.Context) {
-	addToLibrary(ctx, library.ShowType, library.ShowsLibraryPath, func(tmdbID string, force bool) (string, error) {
-		show, err := library.AddShow(tmdbID, force)
-		if show == nil {
-			return "", err
-		}
-		return show.GetName(), err
-	})
-}
+func AddShow(ctx *gin.Context) { addToLibrary(ctx, library.ShowType) }
 
-// addToLibrary adds the movie or show of the address. add returns its title, empty for an unknown one.
-func addToLibrary(ctx *gin.Context, mediaType int, path func() string, add func(tmdbID string, force bool) (string, error)) {
+// addToLibrary adds the movie or show of the address.
+func addToLibrary(ctx *gin.Context, mediaType int) {
 	defer perf.ScopeTimer()()
 
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
@@ -86,29 +67,32 @@ func addToLibrary(ctx *gin.Context, mediaType int, path func() string, add func(
 		return
 	}
 
-	tmdbID := ctx.Params.ByName("tmdbId")
+	tmdbID := util.StrInterfaceToInt(ctx.Params.ByName("tmdbId"))
 	force := ctx.Query("force") == trueType
 
-	title, err := add(tmdbID, force)
-	if err == library.ErrVideoRemoved && title != "" && confirmOn(xbmcHost, ui.ConfirmFocused, "LOCALIZE[30279];;"+title) {
-		title, err = add(tmdbID, true)
+	title, err := library.Add(mediaType, tmdbID, force)
+	if err == library.ErrVideoRemoved && confirmOn(xbmcHost, ui.ConfirmFocused, "LOCALIZE[30279];;"+title) {
+		title, err = library.Add(mediaType, tmdbID, true)
+	}
+	if err == library.ErrDuplicate {
+		ui.ToastOn(ui.For(xbmcHost), "LOCALIZE[30287];;"+title)
 	}
 	if err != nil {
+		log.Warningf("Could not add %s (TMDB %d) to the library: %s", title, tmdbID, err)
 		ctx.String(200, err.Error())
 		return
 	}
-	go library.SyncTracker(mediaType, util.StrInterfaceToInt(tmdbID), true)
+	go library.SyncTracker(mediaType, tmdbID, true)
 
 	label, done := "LOCALIZE[30277]", "added"
 	if force {
 		label, done = "LOCALIZE[30286]", "merged"
 	}
-	title = cmp.Or(title, tmdbID)
-	log.Noticef("%s (%s) %s to library", title, tmdbID, done)
+	log.Noticef("%s (%d) %s to library", title, tmdbID, done)
 
 	if config.Get().LibraryUpdate == 0 || (config.Get().LibraryUpdate == 1 && confirmKodi(xbmcHost, ui.ConfirmFocused, label+";;"+title)) {
 		lh := libraryHost(xbmcHost)
-		lh.VideoLibraryScanDirectory(util.GetKodiPath(path(), &config.LibrarySubstitutions, lh.GetPlatform()), true)
+		lh.VideoLibraryScanDirectory(util.GetKodiPath(library.Path(mediaType), &config.LibrarySubstitutions, lh.GetPlatform()), true)
 	} else {
 		library.ClearPageCache(xbmcHost)
 	}
@@ -128,41 +112,13 @@ func addList(ctx *gin.Context, t tracker.MediaType) {
 }
 
 // RemoveMovie ...
-func RemoveMovie(ctx *gin.Context) {
-	defer perf.ScopeTimer()()
-
-	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
-	if xbmcHost == nil {
-		return
-	}
-
-	tmdbID, _ := strconv.Atoi(ctx.Params.ByName("tmdbId"))
-	tmdbStr := ctx.Params.ByName("tmdbId")
-	movie, paths, err := library.RemoveMovie(tmdbID, false)
-	if err != nil {
-		ctx.String(200, err.Error())
-	}
-	go library.SyncTracker(library.MovieType, util.StrInterfaceToInt(tmdbStr), false)
-
-	if ctx != nil {
-		if movie != nil && confirmKodi(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("LOCALIZE[30278];;%s", movie.GetTitle())) {
-			lh := libraryHost(xbmcHost)
-			for _, path := range paths {
-				lh.VideoLibraryCleanDirectory(path, "movies", false)
-			}
-			if m, err := uid.GetMovieByTMDB(movie.ID); err == nil && m != nil {
-				lh.VideoLibraryRemoveMovie(m.XbmcUIDs.Kodi)
-			}
-		} else {
-			ctx.Abort()
-			library.ClearPageCache(xbmcHost)
-		}
-	}
-
-}
+func RemoveMovie(ctx *gin.Context) { removeFromLibrary(ctx, library.MovieType) }
 
 // RemoveShow ...
-func RemoveShow(ctx *gin.Context) {
+func RemoveShow(ctx *gin.Context) { removeFromLibrary(ctx, library.ShowType) }
+
+// removeFromLibrary removes the movie or show of the address, and asks whether to remove it from Kodi's own library too.
+func removeFromLibrary(ctx *gin.Context, mediaType int) {
 	defer perf.ScopeTimer()()
 
 	xbmcHost, _ := xbmc.GetXBMCHostWithContext(ctx)
@@ -170,26 +126,18 @@ func RemoveShow(ctx *gin.Context) {
 		return
 	}
 
-	tmdbID := ctx.Params.ByName("tmdbId")
-	show, paths, err := library.RemoveShow(tmdbID, false)
+	tmdbID := util.StrInterfaceToInt(ctx.Params.ByName("tmdbId"))
+	title, paths, err := library.Remove(mediaType, tmdbID, false)
 	if err != nil {
 		ctx.String(200, err.Error())
 	}
-	go library.SyncTracker(library.ShowType, util.StrInterfaceToInt(tmdbID), false)
+	go library.SyncTracker(mediaType, tmdbID, false)
 
-	if ctx != nil {
-		if show != nil && paths != nil && confirmKodi(xbmcHost, ui.ConfirmFocused, fmt.Sprintf("LOCALIZE[30278];;%s", show.GetName())) {
-			lh := libraryHost(xbmcHost)
-			for _, path := range paths {
-				lh.VideoLibraryCleanDirectory(path, "tvshows", false)
-			}
-			if s, err := uid.GetShowByTMDB(show.ID); err == nil && s != nil {
-				lh.VideoLibraryRemoveTVShow(s.XbmcUIDs.Kodi)
-			}
-		} else {
-			ctx.Abort()
-			library.ClearPageCache(xbmcHost)
-		}
+	// Without files Kodi can still have it. Files that could not be removed would bring it back.
+	if (err == nil || err == library.ErrNoFiles) && confirmKodi(xbmcHost, ui.ConfirmFocused, "LOCALIZE[30278];;"+title) {
+		library.RemoveFromKodi(libraryHost(xbmcHost), mediaType, tmdbID, paths)
+	} else {
+		library.ClearPageCache(xbmcHost)
 	}
 }
 

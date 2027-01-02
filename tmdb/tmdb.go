@@ -273,25 +273,27 @@ func idName(e *IDName) string       { return e.Name }
 func logoName(e *IDNameLogo) string { return e.Name }
 func countryName(e *Country) string { return e.Name }
 
+// get asks TMDB for path. The answer is kept for expire, 0 is not at all.
+func get(path, description string, params napping.Params, result any, expire time.Duration) error {
+	params["api_key"] = apiKey
+	req := reqapi.Request{
+		API:         reqapi.TMDBAPI,
+		URL:         path,
+		Params:      params.AsUrlValues(),
+		Result:      result,
+		Description: description,
+
+		Cache:       expire > 0,
+		CacheExpire: expire,
+	}
+	return req.Do()
+}
+
 // Find ...
 func Find(externalID string, externalSource string) *FindResult {
 	var result *FindResult
 
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: fmt.Sprintf("/find/%s", externalID),
-		Params: napping.Params{
-			"api_key":         apiKey,
-			"external_source": externalSource,
-		}.AsUrlValues(),
-		Result:      &result,
-		Description: "find",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
-	}
-
-	req.Do()
+	get(fmt.Sprintf("/find/%s", externalID), "find", napping.Params{"external_source": externalSource}, &result, cache.CacheExpireLong)
 
 	return result
 }
@@ -316,21 +318,7 @@ func FindID(imdbID string, movie bool) int {
 func GetCountries(language string) []*Country {
 	countries := CountryList{}
 
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: "/configuration/countries",
-		Params: napping.Params{
-			"api_key":  apiKey,
-			"language": language,
-		}.AsUrlValues(),
-		Result:      &countries,
-		Description: "countries",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
-	}
-
-	if err := req.Do(); err == nil {
+	if err := get("/configuration/countries", "countries", napping.Params{"language": language}, &countries, cache.CacheExpireLong); err == nil {
 		for _, c := range countries {
 			if c.NativeName != "" {
 				c.EnglishName = c.NativeName
@@ -350,20 +338,7 @@ func SearchPeople(query string, language string) []*IDName {
 		Results []*IDName `json:"results"`
 	}
 
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: "/search/person",
-		Params: napping.Params{
-			"api_key":       apiKey,
-			"query":         query,
-			"language":      language,
-			"include_adult": "false",
-		}.AsUrlValues(),
-		Result:      &results,
-		Description: "search person",
-	}
-
-	if err := req.Do(); err != nil {
+	if err := get("/search/person", "search person", napping.Params{"query": query, "language": language, "include_adult": "false"}, &results, 0); err != nil {
 		return nil
 	}
 	return results.Results
@@ -376,22 +351,7 @@ func PopularPeople(language string, page int) (people []*Cast, totalPages int) {
 		TotalPages int     `json:"total_pages"`
 	}
 
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: "/person/popular",
-		Params: napping.Params{
-			"api_key":  apiKey,
-			"language": language,
-			"page":     strconv.Itoa(page),
-		}.AsUrlValues(),
-		Result:      &results,
-		Description: "popular people",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireShort,
-	}
-
-	if err := req.Do(); err != nil {
+	if err := get("/person/popular", "popular people", napping.Params{"language": language, "page": strconv.Itoa(page)}, &results, cache.CacheExpireShort); err != nil {
 		return nil, 0
 	}
 	// TMDB reports more pages than it serves, requests past page 500 fail
@@ -402,21 +362,7 @@ func PopularPeople(language string, page int) (people []*Cast, totalPages int) {
 func GetLanguages(language string) []*Language {
 	languages := []*Language{}
 
-	req := reqapi.Request{
-		API: reqapi.TMDBAPI,
-		URL: "/configuration/languages",
-		Params: napping.Params{
-			"api_key":  apiKey,
-			"language": language,
-		}.AsUrlValues(),
-		Result:      &languages,
-		Description: "languages",
-
-		Cache:       true,
-		CacheExpire: cache.CacheExpireLong,
-	}
-
-	if err := req.Do(); err == nil {
+	if err := get("/configuration/languages", "languages", napping.Params{"language": language}, &languages, cache.CacheExpireLong); err == nil {
 		for _, l := range languages {
 			if l.Name == "" {
 				l.Name = l.EnglishName

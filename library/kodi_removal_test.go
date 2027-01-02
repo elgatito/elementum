@@ -37,7 +37,7 @@ func TestShowRemovedFromKodi(t *testing.T) {
 				t.Fatal(err)
 			}
 			updateDBItem(testShow, StateActive, ShowType, testShow)
-			dir := filepath.Join(ShowsLibraryPath(), "M501 (2000)")
+			dir := filepath.Join(Path(ShowType), "M501 (2000)")
 			if _, err := os.Stat(dir); err != nil {
 				t.Fatal(err)
 			}

@@ -26,10 +26,7 @@ type addedItem struct {
 // date of the item's first .strm file, which Elementum writes once. An item without files has no date.
 // shortcut: an item removed and added again keeps its old date until a restart; store the date in LibraryItem if that matters.
 func AddedDates(mediaType int) map[int]time.Time {
-	root := MoviesLibraryPath()
-	if mediaType == ShowType {
-		root = ShowsLibraryPath()
-	}
+	root := Path(mediaType)
 	addedMu.Lock()
 	defer addedMu.Unlock()
 

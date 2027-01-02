@@ -247,8 +247,8 @@ func (s librarySource) filter(ids []int, p ListLibraryMoviesParams) []int {
 				_, ok := seen[id]
 				return ok
 			}
-			m, err := uid.GetMovieByTMDB(id)
-			return (err == nil && m != nil && fraction(m.Resume) != nil) || storedResume(bittorrent.TMDBResumeKey(false, id, 0, 0)) != nil
+			m := uid.GetMovieByTMDB(id)
+			return (m != nil && fraction(m.Resume) != nil) || storedResume(bittorrent.TMDBResumeKey(false, id, 0, 0)) != nil
 		})
 	}
 	return ids

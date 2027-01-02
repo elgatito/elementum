@@ -150,12 +150,7 @@ func (movie *Movie) ToListItem() (item *xbmc.ListItem) {
 		}
 	}
 
-	var resume *uid.Resume
-	if lm, err := uid.GetMovieByTMDB(movie.IDs.TMDB); lm != nil && err == nil {
-		item.Info.DBID = lm.UIDs.Kodi
-		resume = lm.Resume
-	}
-	uid.MovieResumeOrTracker(resume, movie.IDs.TMDB, item.Info.Duration).SetProperties(item.Properties)
+	uid.FillMovie(item, movie.IDs.TMDB)
 
 	if item != nil && item.Info != nil && len(item.Info.Trailer) == 0 {
 		item.Info.Trailer = util.TrailerURL(movie.Trailer)
