@@ -135,11 +135,11 @@ type ListItemInfo struct {
 
 // ListItemArt, see https://kodi.wiki/view/Artwork_types
 type ListItemArt struct {
-	Thumbnail         string    `json:"thumb,omitempty"`        //used for episodes only
-	Poster            string    `json:"poster,omitempty"`       //poster + a clearly visible logo or name of the video
-	TvShowPoster      string    `json:"tvshowposter,omitempty"` //TODO: something very old or skin specific? remove it?
-	Banner            string    `json:"banner,omitempty"`       //contain recognizable characters and typically includes a clearly visible logo or name
-	FanArt            string    `json:"fanart,omitempty"`       //for full screen displays, Fanart has no text on the image
+	Thumbnail         string    `json:"thumb,omitempty"`         //used for episodes only
+	Poster            string    `json:"poster,omitempty"`        //poster + a clearly visible logo or name of the video
+	TvShowPoster      string    `json:"tvshow.poster,omitempty"` //poster of the show, also for its seasons and episodes. Kodi sets it only for its own library
+	Banner            string    `json:"banner,omitempty"`        //contain recognizable characters and typically includes a clearly visible logo or name
+	FanArt            string    `json:"fanart,omitempty"`        //for full screen displays, Fanart has no text on the image
 	FanArts           []string  `json:"fanarts,omitempty"`
 	ClearArt          string    `json:"clearart,omitempty"`
 	ClearLogo         string    `json:"clearlogo,omitempty"` //has the distinctive font associated with the video and is uncluttered by other images

@@ -154,7 +154,11 @@ func (season *Season) SetArt(show *Show, item *xbmc.ListItem) {
 		sources = append(sources, source)
 	}
 	setArt(item, sources...)
-	item.Art.TvShowPoster = item.Art.Poster
+	if show != nil {
+		if posters := sources[1].posters(imageLanguages()).urls(GetImageQualities().Poster); len(posters) > 0 {
+			item.Art.TvShowPoster = posters[0]
+		}
+	}
 }
 
 // ToListItem ...

@@ -94,6 +94,23 @@ func imageLanguages() []string {
 	return append([]string{languages[0] + "-" + config.Get().Region}, languages...)
 }
 
+// posters collects the posters of a title.
+func (s artSource) posters(languages []string) *gallery {
+	g := &gallery{languages: languages}
+	for _, i := range s.fanart.Poster {
+		if i != nil {
+			g.addWithText(i.URL, i.Language(), config.Get().Region)
+		}
+	}
+	if s.Images != nil {
+		for _, i := range s.Images.Posters {
+			g.addWithText(i.FilePath, i.Iso639_1, i.Iso3166_1)
+		}
+	}
+	g.add(s.PosterPath, rankDefault)
+	return g
+}
+
 // setArt sets the images of an item. The sources go from the closest one, like a season and then its show: a poster
 // comes from the first that has any, other images from the one that has it in the best language.
 func setArt(item *xbmc.ListItem, sources ...artSource) {
@@ -123,11 +140,7 @@ func setArt(item *xbmc.ListItem, sources ...artSource) {
 			images = &Images{}
 		}
 		if len(poster.images) == 0 {
-			addFanart(poster, s.fanart.Poster)
-			for _, i := range images.Posters {
-				poster.addWithText(i.FilePath, i.Iso639_1, i.Iso3166_1)
-			}
-			poster.add(s.PosterPath, rankDefault)
+			poster = s.posters(languages)
 		}
 		for _, i := range s.fanart.Background {
 			if i != nil {

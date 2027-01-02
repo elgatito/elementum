@@ -61,7 +61,7 @@ var (
 
 		"ListItem.Art(thumb)",
 		"ListItem.Art(poster)",
-		"ListItem.Art(tvshowposter)",
+		"ListItem.Art(tvshow.poster)",
 		"ListItem.Art(banner)",
 		"ListItem.Art(fanart)",
 		"ListItem.Art(fanarts)",
@@ -146,7 +146,7 @@ func labelsToListItem(labels map[string]string) *xbmc.ListItem {
 		Art: &xbmc.ListItemArt{
 			Thumbnail:    labels["art(thumb)"],
 			Poster:       labels["art(poster)"],
-			TvShowPoster: labels["art(tvshowposter)"],
+			TvShowPoster: labels["art(tvshow.poster)"],
 			Banner:       labels["art(banner)"],
 			FanArt:       labels["art(fanart)"],
 			ClearArt:     labels["art(clearart)"],

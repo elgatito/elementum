@@ -130,7 +130,7 @@ func TestSeasonArt(t *testing.T) {
 	art := func(s *Season) *xbmc.ListItemArt {
 		item := &xbmc.ListItem{}
 		s.SetArt(show, item)
-		if item.Art.TvShowPoster != item.Art.Poster || item.Thumbnail != item.Art.Thumbnail || chosen(item.Thumbnail) != "show-backdrop.jpg" {
+		if chosen(item.Art.TvShowPoster) != "ru" || item.Thumbnail != item.Art.Thumbnail || chosen(item.Thumbnail) != "show-backdrop.jpg" {
 			t.Errorf("season %d: %+v", s.Season, item.Art)
 		}
 		return item.Art
@@ -149,7 +149,7 @@ func TestSeasonArt(t *testing.T) {
 	item := &xbmc.ListItem{}
 	episode := &Episode{StillPath: "/still.jpg", Entity: Entity{Images: &Images{Stills: tmdbImages("a", "b")}}}
 	episode.SetArt(show, &Season{Season: 1}, item)
-	if chosen(item.Thumbnail) != "still.jpg" || chosen(item.Art.Poster) != "1ru" || len(item.Art.AvailableArtworks.Thumbnail) != 2 {
+	if chosen(item.Thumbnail) != "still.jpg" || chosen(item.Art.Poster) != "1ru" || chosen(item.Art.TvShowPoster) != "ru" || len(item.Art.AvailableArtworks.Thumbnail) != 2 {
 		t.Errorf("episode: %s %+v", item.Thumbnail, item.Art)
 	}
 }

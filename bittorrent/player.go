@@ -1657,7 +1657,7 @@ func (btp *Player) processUpNextEpisode(show *tmdb.Show, season *tmdb.Season, ep
 			TVShowClearLogo: li.Art.ClearLogo,
 			TVShowFanart:    li.Art.FanArt,
 			TVShowLandscape: li.Art.Landscape,
-			TVShowPoster:    li.Art.TvShowPoster,
+			TVShowPoster:    cmp.Or(li.Art.TvShowPoster, li.Art.Poster),
 		},
 	}
 }
