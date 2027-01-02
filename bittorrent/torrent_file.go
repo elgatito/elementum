@@ -73,11 +73,25 @@ type TorrentFile struct {
 type torrent TorrentFile
 
 // TorrentFileRaw is what Elementum reads of a .torrent. To change one use editTorrent, which keeps its other fields.
+// Sites write other types than they should, the decoder would refuse the whole file for one of them.
 type TorrentFileRaw struct {
-	Title        string             `bencode:"title"`
-	Announce     string             `bencode:"announce"`
-	AnnounceList [][]string         `bencode:"announce-list"`
+	Title        any                `bencode:"title"`
+	Announce     any                `bencode:"announce"`
+	AnnounceList any                `bencode:"announce-list"`
 	Info         bencode.RawMessage `bencode:"info"`
+}
+
+// stringsIn returns the strings of a decoded value: of a list, of lists in it, or the value itself.
+func stringsIn(value any) (found []string) {
+	switch value := value.(type) {
+	case string:
+		found = append(found, value)
+	case []any:
+		for _, v := range value {
+			found = append(found, stringsIn(v)...)
+		}
+	}
+	return found
 }
 
 // editTorrent sets fields of a .torrent and keeps the others as they are: the info its hash is made of, web seeds.
@@ -465,8 +479,8 @@ func (t *TorrentFile) parse(in []byte) error {
 		t.Name = name
 	}
 	if t.Title == "" {
-		if len(torrentFile.Title) > 0 {
-			t.Title = torrentFile.Title
+		if title, _ := torrentFile.Title.(string); title != "" {
+			t.Title = title
 		} else {
 			t.Title = t.Name
 		}
@@ -478,11 +492,9 @@ func (t *TorrentFile) parse(in []byte) error {
 
 	// Also if the provider has sent some: UpdateTorrentTrackers replaces those in the file
 	t.Trackers = slices.Clip(t.Trackers) // a copy of t can have the same list, see processLinks
-	for _, trackers := range append([][]string{{torrentFile.Announce}}, torrentFile.AnnounceList...) {
-		for _, tracker := range trackers {
-			if tracker != "" && !slices.Contains(t.Trackers, tracker) {
-				t.Trackers = append(t.Trackers, tracker)
-			}
+	for _, tracker := range stringsIn([]any{torrentFile.Announce, torrentFile.AnnounceList}) {
+		if tracker != "" && !slices.Contains(t.Trackers, tracker) {
+			t.Trackers = append(t.Trackers, tracker)
 		}
 	}
 	return nil

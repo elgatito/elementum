@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -56,6 +57,29 @@ func TestMalformedTorrents(t *testing.T) {
 	}
 	NewTorrentFile("magnet:?xt=urn:btih:\x7f%zz")
 	NewTorrentFile("magnet:?")
+}
+
+// Some sites write an empty string or a flat list as the list of trackers, or other types. The torrent is good anyway.
+func TestFieldsOfOtherType(t *testing.T) {
+	for fields, want := range map[string][]string{
+		"8:announce1:a13:announce-list0:":              {"a"},
+		"8:announce1:a13:announce-listi1e":             {"a"},
+		"8:announce1:a13:announce-listd1:b1:ce":        {"a"},
+		"8:announce1:a13:announce-listle":              {"a"},
+		"8:announce1:a13:announce-listl1:b1:ce":        {"a", "b", "c"},
+		"8:announce1:a13:announce-listll1:bel1:c1:aee": {"a", "b", "c"},
+		"8:announcele13:announce-listll1:bee":          {"b"},
+		"8:announcei0e":                                nil,
+		"5:titlele":                                    nil,
+		"5:titlei1e":                                   nil,
+	} {
+		f := &TorrentFile{}
+		if err := f.parse([]byte("d" + fields + "4:infod4:name1:nee")); err != nil {
+			t.Errorf("%s: %s", fields, err)
+		} else if !slices.Equal(f.Trackers, want) || f.Title != "n" {
+			t.Errorf("%s: got the trackers %q and title %q, want %q", fields, f.Trackers, f.Title, want)
+		}
+	}
 }
 
 // The second search finds the .torrent that the first one has downloaded, by the link of the provider.

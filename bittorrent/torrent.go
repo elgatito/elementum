@@ -1164,11 +1164,15 @@ func (t *Torrent) Title() string {
 	}
 
 	var torrentFile *TorrentFileRaw
-	if errDec := bencode.DecodeBytes(b, &torrentFile); errDec != nil || torrentFile == nil || torrentFile.Title == "" {
+	if errDec := bencode.DecodeBytes(b, &torrentFile); errDec != nil || torrentFile == nil {
+		return t.Name()
+	}
+	title, _ := torrentFile.Title.(string)
+	if title == "" {
 		return t.Name()
 	}
 
-	t.title = torrentFile.Title
+	t.title = title
 	return t.title
 }
 
