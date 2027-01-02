@@ -1224,7 +1224,7 @@ func GetShowLibraryPath(show *tmdb.Show) (showPath, showStrm string) {
 
 // localStrm returns the path of a file of Kodi on this machine, empty if it is not a .strm or cannot be reached here.
 func localStrm(file string) string {
-	if !strings.HasSuffix(file, ".strm") || util.IsNetworkPath(file) {
+	if !strings.HasSuffix(file, ".strm") {
 		return ""
 	}
 	if file = util.GetRealPath(file, &config.LibrarySubstitutions); !util.IsValidPath(file) {

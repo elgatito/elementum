@@ -221,8 +221,14 @@ func SubstitutePathToFrom(pathOrigin string, substitutions *map[string]string, s
 			separator = WindowsPathSeparator
 		}
 
-		// Remove duplicate separators to make more "clean" path
-		return strings.ReplaceAll(strings.Join(append([]string{from}, dirs...), separator), separator+separator, separator)
+		// Addresses like smb:// have slashes also on Windows
+		if strings.Contains(from, "://") {
+			separator = LinuxPathSeparator
+		}
+
+		// Remove duplicate separators to make more "clean" path, but not in from: smb:// and \\server begin with two
+		rest := strings.ReplaceAll(strings.Join(dirs, separator), separator+separator, separator)
+		return strings.TrimRight(from, `/\`) + separator + strings.TrimPrefix(rest, separator)
 	}
 
 	return pathOrigin

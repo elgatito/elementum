@@ -28,3 +28,29 @@ func TestReplaceFile(t *testing.T) {
 		t.Fatalf("original changed: %s", b)
 	}
 }
+
+func TestSubstitutePaths(t *testing.T) {
+	const local = "/data/library/Movies/A (2020)/A (2020).strm"
+	for _, c := range []struct{ kodi, separator, want string }{
+		{"/storage/library", "/", "/storage/library/Movies/A (2020)/A (2020).strm"},
+		{"/storage/library/", "/", "/storage/library/Movies/A (2020)/A (2020).strm"},
+		{`C:\Library`, `\`, `C:\Library\Movies\A (2020)\A (2020).strm`},
+		{`C:\Library`, "/", `C:\Library\Movies\A (2020)\A (2020).strm`},
+		{`Z:\`, `\`, `Z:\Movies\A (2020)\A (2020).strm`},
+		{`\\nas\library`, `\`, `\\nas\library\Movies\A (2020)\A (2020).strm`},
+		{"smb://nas/library", "/", "smb://nas/library/Movies/A (2020)/A (2020).strm"},
+		{"smb://nas/library/", `\`, "smb://nas/library/Movies/A (2020)/A (2020).strm"}, // Kodi on Windows
+		{"nfs://192.168.0.40/library", "/", "nfs://192.168.0.40/library/Movies/A (2020)/A (2020).strm"},
+	} {
+		for _, to := range []string{"/data/library", "/data/library/"} {
+			substitutions := map[string]string{c.kodi: to}
+			got := SubstitutePathToFrom(local, &substitutions, c.separator)
+			if got != c.want {
+				t.Errorf("%s|%s, separator %s: got %s, want %s", c.kodi, to, c.separator, got, c.want)
+			}
+			if back := SubstitutePathFromTo(c.want, &substitutions); back != local {
+				t.Errorf("%s|%s: %s is %s, want %s", c.kodi, to, c.want, back, local)
+			}
+		}
+	}
+}
